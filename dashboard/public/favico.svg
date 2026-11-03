@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+<linearGradient id="bg" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0F766E"/><stop offset="0.55" stop-color="#0D9488"/><stop offset="1" stop-color="#2DD4BF"/></linearGradient>
+</defs>
+<rect x="1" y="1" width="62" height="62" rx="14" fill="url(#bg)"/>
+<rect x="1.75" y="1.75" width="60.5" height="60.5" rx="13.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+<path d="M32 26.2 C26.6 22.7 20.6 20.0 16.2 20.5 C12.4 20.9 10.3 23.5 10.3 27.2 L10.3 36.8 C10.3 40.5 12.4 43.1 16.2 43.5 C20.6 44.0 26.6 41.3 32 37.8 Z" fill="#FFFFFF"/>
+<path d="M32 26.2 C37.4 22.7 43.4 20.0 47.8 20.5 C51.6 20.9 53.7 23.5 53.7 27.2 L53.7 36.8 C53.7 40.5 51.6 43.1 47.8 43.5 C43.4 44.0 37.4 41.3 32 37.8 Z" fill="#FFFFFF"/>
+<rect x="26.8" y="26.8" width="10.4" height="10.4" rx="2.6" transform="rotate(45 32 32)" fill="#0D9488"/>
+<path d="M32 27.9 C32.55 29.75 33.75 30.95 35.9 31.8 C33.75 32.65 32.55 33.85 32 35.7 C31.45 33.85 30.25 32.65 28.1 31.8 C30.25 30.95 31.45 29.75 32 27.9 Z" fill="#CCFBF1"/>
+</svg>

@@ -1,0 +1,30 @@
+# Build artifacts
+/dist/
+/build/
+/README.pypi.md
+/src/octop/dashboard/
+
+# Frontend dependencies
+node_modules/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.testmondata
+
+# Desktop build output
+/desktop/src/bin/
+/desktop/portable/release/
+/desktop/portable/runtimes/
+/desktop/portable/wheels/
+/desktop/portable/.cache/
+
+# Misc
+*.log
+.DS_Store
