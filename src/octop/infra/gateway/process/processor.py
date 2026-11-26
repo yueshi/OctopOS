@@ -907,6 +907,10 @@ class GlobalProcessor:
                             thread_id=thread_id,
                             usage=usage_tracker.usage,
                         )
+                if not slash_outcome.visible_answer:
+                    from octop.i18n import tr  # noqa: PLC0415
+
+                    yield MessageEvent.text(tr("stream_guard.empty_reply", locale))
             yield MessageEvent.completed()
             return
 
@@ -957,6 +961,10 @@ class GlobalProcessor:
                             usage=usage_tracker.usage,
                         )
                     await self._record_turn_history(ask_record.thread_id, history_tracker)
+                    if not answer_outcome.visible_answer:
+                        from octop.i18n import tr  # noqa: PLC0415
+
+                        yield MessageEvent.text(tr("stream_guard.empty_reply", locale))
                 yield MessageEvent.completed()
                 return
 

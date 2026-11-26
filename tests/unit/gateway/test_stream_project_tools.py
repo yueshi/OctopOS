@@ -94,6 +94,53 @@ async def test_project_stream_skips_replayed_historical_media(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_project_resume_stream_emits_media_without_a_tool_call_chunk(tmp_path) -> None:
+    """HITL resume starts at the approved tool; its media must still reach the chat."""
+    import base64
+    from types import SimpleNamespace
+
+    from octop_gateway.models import ImageContent
+    from tests.support.fakes import FakeHarnessAgent
+
+    from octop.infra.gateway.process.stream_project import project_resume_stream
+
+    agent = FakeHarnessAgent(workspace_dir=tmp_path)
+    outbound = tmp_path / "outbound"
+    outbound.mkdir()
+    live_png = outbound / "live.png"
+    live_png.write_bytes(b"LIVE")
+    message = {
+        "tool_call_id": "call-approved",
+        "name": "send_file_to_user",
+        "content": {
+            "type": "image",
+            "source": {"type": "url", "url": live_png.as_uri(), "media_type": "image/png"},
+            "filename": "live.png",
+        },
+    }
+
+    async def _resume(*_args: object, **_kwargs: object):
+        # No tool_call_chunk: the call happened before the pause.
+        yield {"type": "tool_result", "node": "tools", "messages": [message]}
+        yield {"type": "token", "content": "done", "node": "model"}
+
+    manager = SimpleNamespace(get_agent=lambda _agent_id: agent, resume_hitl=_resume)
+    events = [
+        event
+        async for event in project_resume_stream(
+            manager,
+            "main",
+            "thr1",
+            [{"type": "approve"}],
+        )
+    ]
+    parts = [part for event in events for part in event.content if isinstance(part, ImageContent)]
+
+    assert len(parts) == 1
+    assert base64.b64decode(parts[0].data) == b"LIVE"
+
+
+@pytest.mark.asyncio
 async def test_project_stream_drops_memory_retention_json(tmp_path) -> None:
     """octop-memory's internal audit JSON must never reach the answer."""
     from types import SimpleNamespace

@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from octop_gateway.models import MessageEvent
+from octop_gateway.models import MessageEvent, MessageEventType, TextContent
 from octop_harness.slash import SlashCommand
 
 from octop.i18n.domains.slash import tr
@@ -50,6 +50,10 @@ class HitlSlashOutcome:
     """Filled by :meth:`HitlChannelCoordinator.iter_slash_resolution` for the caller."""
 
     completed_turn: bool = False
+    # True when the resumed turn produced something the channel can show
+    # (text or media). An approval ack alone does not count, so the caller can
+    # fall back instead of leaving the IM user with only "Approved".
+    visible_answer: bool = False
 
 
 @dataclass
@@ -58,6 +62,20 @@ class HitlAnswerOutcome:
 
     completed_turn: bool = False
     awaiting_more: bool = False
+    visible_answer: bool = False
+
+
+def _event_has_user_content(event: MessageEvent) -> bool:
+    """Whether an event carries text or media the IM user can actually see."""
+    if event.type == MessageEventType.ERROR:
+        return True
+    if event.type == MessageEventType.DELTA:
+        return any(isinstance(part, TextContent) and part.text.strip() for part in event.content)
+    if event.type == MessageEventType.MESSAGE:
+        return any(
+            not isinstance(part, TextContent) or bool(part.text.strip()) for part in event.content
+        )
+    return False
 
 
 def _action_allows_approve(request: dict[str, Any], name: str) -> bool:
@@ -426,6 +444,7 @@ class HitlChannelCoordinator:
         if next_card is not None:
             if outcome is not None:
                 outcome.awaiting_more = True
+                outcome.visible_answer = True
             yield MessageEvent.text(f"{tr('ask.answer_recorded', lang)}\n\n{next_card}")
             return
         if resume_message is None:
@@ -471,8 +490,12 @@ class HitlChannelCoordinator:
                 hitl_coordinator=self,
                 hitl_ctx=hitl_ctx,
             ):
+                if outcome is not None and _event_has_user_content(ev):
+                    outcome.visible_answer = True
                 yield ev
         except Exception as exc:
+            if outcome is not None:
+                outcome.visible_answer = True
             yield MessageEvent.error_event(tr("hitl.resume_failed", lang, error=str(exc)))
             return
         if outcome is not None:
@@ -583,10 +606,14 @@ class HitlChannelCoordinator:
                     )
                     yield MessageEvent.text(ack)
                     ack_sent = True
+                if outcome is not None and _event_has_user_content(ev):
+                    outcome.visible_answer = True
                 had_output = True
                 yield ev
             history_completed = True
         except Exception as exc:
+            if outcome is not None:
+                outcome.visible_answer = True
             if record is None and not had_output:
                 yield MessageEvent.text(tr("hitl.none_pending", lang))
             else:
@@ -598,6 +625,8 @@ class HitlChannelCoordinator:
                 await history_finalize(thread_id, history_tracker, completed=history_completed)
 
         if record is None and not had_output and not projection_state.hitl_paused:
+            if outcome is not None:
+                outcome.visible_answer = True
             yield MessageEvent.text(tr("hitl.none_pending", lang))
             return
 
@@ -611,6 +640,8 @@ class HitlChannelCoordinator:
                 await record_decision(thread_id, record, decisions, resolved_status)
 
         if projection_state.hitl_paused:
+            if outcome is not None:
+                outcome.visible_answer = True
             yield MessageEvent.text(tr("hitl.followup_pending", lang))
 
         if outcome is not None and (had_output or projection_state.hitl_paused):

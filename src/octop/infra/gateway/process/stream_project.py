@@ -345,7 +345,13 @@ async def _project_chunks(
                 tool_state.tool_name_buf.pop(idx, None)
                 tool_state.tool_started.discard(idx)
                 tool_state.active_tool_idx = None
-            if harness_workspace is not None and tool_state.saw_tool_call:
+            # A HITL resume starts at the approved tool, so its result chunk
+            # often has no preceding ``tool_call_chunk`` in this stream. The
+            # real ``tools`` node still carries the new result; accept that
+            # without opening the door to historical replays, which arrive
+            # from middleware nodes rather than ``tools``.
+            live_tools_result = node == "tools"
+            if harness_workspace is not None and (tool_state.saw_tool_call or live_tools_result):
                 chunk_for_media = dedup_tool_result_messages(chunk, tool_state.emitted_media_ids)
                 if chunk_for_media is not None:
                     async for media_event in media_events_from_tool_result(

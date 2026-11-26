@@ -176,6 +176,172 @@ async def test_coordinator_slash_approve_resumes() -> None:
 
 
 @pytest.mark.asyncio
+async def test_coordinator_marks_visible_answer_on_resume_text() -> None:
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+
+    async def _resume(*_args: object, **_kwargs: object):
+        yield {"type": "token", "content": "done", "node": "model"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    ctx = MagicMock()
+    ctx.session_key = "sk1"
+    ctx.agent_id = "agent1"
+    ctx.user_id = 1
+    ctx.channel_type = "feishu"
+    ctx.thread_registry = MagicMock()
+
+    from octop_harness.slash import SlashCommand
+
+    outcome = HitlSlashOutcome()
+    async for _ in coordinator.iter_slash_resolution(
+        SlashCommand(name="approve", args=""),
+        ctx,
+        agent_manager=agent_manager,
+        locale="en",
+        outcome=outcome,
+    ):
+        pass
+
+    assert outcome.completed_turn is True
+    assert outcome.visible_answer is True
+
+
+@pytest.mark.asyncio
+async def test_coordinator_marks_ack_only_approval_as_no_visible_answer() -> None:
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+
+    async def _resume(*_args: object, **_kwargs: object):
+        yield {
+            "type": "tool_call_chunk",
+            "id": "call-1",
+            "name": "execute",
+            "args": "{}",
+            "index": 0,
+        }
+        yield {"type": "tool_result", "messages": []}
+        # No final token: the channel would otherwise see only the ack.
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    ctx = MagicMock()
+    ctx.session_key = "sk1"
+    ctx.agent_id = "agent1"
+    ctx.user_id = 1
+    ctx.channel_type = "feishu"
+    ctx.thread_registry = MagicMock()
+
+    from octop_harness.slash import SlashCommand
+
+    outcome = HitlSlashOutcome()
+    async for _ in coordinator.iter_slash_resolution(
+        SlashCommand(name="approve", args=""),
+        ctx,
+        agent_manager=agent_manager,
+        locale="en",
+        outcome=outcome,
+    ):
+        pass
+
+    assert outcome.completed_turn is True
+    assert outcome.visible_answer is False
+
+
+@pytest.mark.asyncio
+async def test_im_approval_without_final_answer_gets_empty_reply_guard() -> None:
+    """An approved tool that produces no text must not leave the IM chat silent."""
+    from types import SimpleNamespace
+
+    from octop_gateway.models import ChannelSubject, InboundMessage
+
+    from octop.infra.gateway.process.message_keys import session_key_from_message
+    from octop.infra.gateway.process.processor import GlobalProcessor
+    from octop.infra.gateway.slash.dispatcher import SlashDispatcher
+
+    agent_row = SimpleNamespace(
+        user_id=1,
+        agent_id="agent1",
+        kind="agent",
+        config_json=None,
+        default_model=None,
+    )
+    agent_manager = MagicMock()
+    agent_manager.get_row.return_value = agent_row
+
+    async def _resume(*_args: object, **_kwargs: object):
+        yield {
+            "type": "tool_call_chunk",
+            "id": "call-1",
+            "name": "execute",
+            "args": "{}",
+            "index": 0,
+        }
+        yield {"type": "tool_result", "messages": []}
+
+    agent_manager.resume_hitl = _resume
+
+    thread_registry = MagicMock()
+    thread_registry.get_bound_thread_id.return_value = "thr1"
+    processor = GlobalProcessor(
+        agent_manager=agent_manager,
+        thread_registry=thread_registry,
+        audit_repo=MagicMock(),
+        agent_repo=MagicMock(get=MagicMock(return_value=agent_row)),
+        user_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(locale="zh"))),
+        connector_repo=MagicMock(),
+        dispatcher=SlashDispatcher(),
+        gateway=MagicMock(),
+    )
+
+    msg = InboundMessage(
+        channel_id="ch1",
+        channel_type="feishu",
+        tenant_id="agent1",
+        channel_subject=ChannelSubject(subject_id="ou_1", chat_type="dm"),
+        content=[TextContent(text="/approve")],
+        text="/approve",
+        metadata={"sender_id": "ou_1", "chat_type": "dm"},
+    )
+    session_key = session_key_from_message(msg, agent_id="agent1")
+    processor.hitl_coordinator.store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key=session_key,
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+
+    events = [event async for event in processor(msg)]
+    text = "".join(
+        part.text for event in events for part in event.content if isinstance(part, TextContent)
+    )
+
+    assert "没有生成可展示的文字回复" in text
+
+
+@pytest.mark.asyncio
 async def test_coordinator_slash_approve_wakes_team_member_without_host_resume() -> None:
     store = HitlPendingStore()
     coordinator = HitlChannelCoordinator(store=store)
