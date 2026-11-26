@@ -22,7 +22,7 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
 from octop.infra.agents.tool_scope import current_tool_context, current_tool_scope
-from octop.infra.apps.im_guard import im_tool_denial
+from octop.infra.apps.im_guard import chat_type_from_session_key, im_tool_denial
 from octop.infra.apps.tool_policy import (
     APP_HITL_TOOL_NAMES,
     APP_TOOL_CATEGORIES,
@@ -76,6 +76,27 @@ def _configurable() -> dict[str, Any]:
         return dict(get_config().get("configurable") or {})
     except RuntimeError:
         return {}
+
+
+def _resolved_chat_type(scope: Any, configurable: Mapping[str, Any]) -> str:
+    """Explicit chat type first, then the session key segment.
+
+    A scheduled cron request carries its delivery channel as ``source`` but no
+    chat type; the session key is authoritative there.
+    """
+    explicit = (
+        scope.chat_type
+        if scope is not None and scope.chat_type.strip()
+        else str(configurable.get("octop_chat_type") or "")
+    )
+    if explicit.strip():
+        return explicit.strip().lower()
+    session_key = (
+        scope.session_key
+        if scope is not None and scope.session_key.strip()
+        else str(configurable.get("session_key") or "")
+    )
+    return chat_type_from_session_key(session_key)
 
 
 def _actor(agent_id: str, configurable: dict[str, Any] | None = None) -> tuple[str, int | None]:
@@ -137,11 +158,7 @@ class ToolAuditMiddleware(AgentMiddleware[Any, Any]):
         owner_verified = bool(scope and scope.owner_verified) or bool(
             configurable.get("octop_owner_verified")
         )
-        chat_type = (
-            scope.chat_type
-            if scope is not None and scope.chat_type.strip()
-            else str(configurable.get("octop_chat_type") or "")
-        )
+        chat_type = _resolved_chat_type(scope, configurable)
         sender_id = (
             scope.sender_id
             if scope is not None and scope.sender_id.strip()
@@ -196,11 +213,7 @@ class ToolAuditMiddleware(AgentMiddleware[Any, Any]):
             if scope is not None and scope.source.strip()
             else str(configurable.get("octop_source") or "")
         )
-        chat_type = (
-            scope.chat_type
-            if scope is not None and scope.chat_type.strip()
-            else str(configurable.get("octop_chat_type") or "")
-        )
+        chat_type = _resolved_chat_type(scope, configurable)
         owner_verified = bool(scope and scope.owner_verified) or bool(
             configurable.get("octop_owner_verified")
         )

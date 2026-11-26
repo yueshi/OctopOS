@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+from octop.infra.apps.im_guard import im_tool_denial
 from octop.infra.cron.delivery import (
     CronDeliveryCommand,
     CronDeliveryService,
@@ -47,10 +48,16 @@ async def _run_locked(_agent_id: str, _session_key: str, operation) -> None:
     await operation()
 
 
-def _session(*, channel_type: str, thread_id: str = "thr1") -> MagicMock:
+def _session(
+    *,
+    channel_type: str,
+    thread_id: str = "thr1",
+    chat_type: str = "dm",
+) -> MagicMock:
     session = MagicMock()
     session.channel_type = channel_type
     session.thread_id = thread_id
+    session.chat_type = chat_type
     session.user_id = 1
     session.agent_id = "a1"
     session.session_key = "sk"
@@ -198,6 +205,89 @@ async def test_text_im_skips_checkpoint() -> None:
     agent_manager.get_agent.assert_not_called()
     gateway.push_session_text.assert_awaited_once()
     gateway.notify_dashboard_push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_agent_im_dm_run_acts_as_job_owner() -> None:
+    """A scheduled run in the owner's Feishu DM keeps app tools usable."""
+    session = _session(channel_type="feishu")
+    seen: dict[str, Any] = {}
+
+    async def _stream(_aid: str, _request: dict):
+        seen.update(_request.get("configurable") or {})
+        yield {"type": "token", "content": "written"}
+
+    agent_manager = MagicMock()
+    agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
+    agent_manager.prepare_chat_mcp = AsyncMock(return_value=[])
+    agent_manager.stream = _stream
+    agent_manager.get_row = MagicMock(return_value=None)
+
+    gateway = MagicMock()
+    gateway.run_in_session = _run_locked
+    gateway.require_session = MagicMock(return_value=session)
+    gateway.push_session_text = AsyncMock()
+
+    service = CronDeliveryService(
+        gateway=gateway,
+        agent_manager=agent_manager,
+        repos=MagicMock(),
+    )
+    await service.deliver(_command(task_type="agent", prompt="write a row"))
+
+    assert seen["octop_source"] == "feishu"
+    assert seen["octop_chat_type"] == "dm"
+    assert seen["octop_owner_verified"] is True
+    assert seen["octop_sender_user_id"] == "1"
+    assert (
+        im_tool_denial(
+            "app_append_row",
+            source=seen["octop_source"],
+            chat_type=seen["octop_chat_type"],
+            owner_verified=seen["octop_owner_verified"],
+            locale="en",
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_im_group_run_stays_denied_by_im_guard() -> None:
+    """The cron identity stamp must not open the group-chat write path."""
+    session = _session(channel_type="feishu", chat_type="group")
+    seen: dict[str, Any] = {}
+
+    async def _stream(_aid: str, _request: dict):
+        seen.update(_request.get("configurable") or {})
+        yield {"type": "token", "content": "written"}
+
+    agent_manager = MagicMock()
+    agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
+    agent_manager.prepare_chat_mcp = AsyncMock(return_value=[])
+    agent_manager.stream = _stream
+    agent_manager.get_row = MagicMock(return_value=None)
+
+    gateway = MagicMock()
+    gateway.run_in_session = _run_locked
+    gateway.require_session = MagicMock(return_value=session)
+    gateway.push_session_text = AsyncMock()
+
+    service = CronDeliveryService(
+        gateway=gateway,
+        agent_manager=agent_manager,
+        repos=MagicMock(),
+    )
+    await service.deliver(_command(task_type="agent", prompt="write a row"))
+
+    assert seen["octop_chat_type"] == "group"
+    denial = im_tool_denial(
+        "app_append_row",
+        source=seen["octop_source"],
+        chat_type=seen["octop_chat_type"],
+        owner_verified=seen["octop_owner_verified"],
+        locale="en",
+    )
+    assert denial is not None
 
 
 @pytest.mark.asyncio

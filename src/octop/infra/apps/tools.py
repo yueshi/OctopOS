@@ -14,7 +14,7 @@ from octop.infra.agents.tool_scope import current_tool_context, current_tool_sco
 from octop.infra.apps import capabilities as app_capabilities
 from octop.infra.apps.access import Action, Decision
 from octop.infra.apps.host_policy import HostPolicyService
-from octop.infra.apps.im_guard import tool_source_is_im
+from octop.infra.apps.im_guard import chat_type_from_session_key, tool_source_is_im
 from octop.infra.apps.integration_ops import (
     integration_health,
     integration_inventory,
@@ -206,11 +206,9 @@ def _tool_account_key() -> str:
 
 def _session_chat_type() -> str:
     """Chat type from the session key, with the HITL-scope value as fallback."""
-    session_key = str(_tool_config().get("session_key") or "")
-    if session_key:
-        _subject, _, chat_type = session_key.rpartition(":")
-        if chat_type:
-            return chat_type.strip().lower()
+    chat_type = chat_type_from_session_key(str(_tool_config().get("session_key") or ""))
+    if chat_type:
+        return chat_type
     scope = current_tool_context()
     return scope.chat_type.strip().lower() if scope is not None else ""
 

@@ -398,6 +398,13 @@ class CronDeliveryService:
             text=command.prompt,
             model=command.model,
             message_kwargs=message_kwargs,
+            # A scheduled turn has no human sender: the job owner is the actor.
+            # Keep the delivery channel as ``source`` and let the IM guard see
+            # the target chat type, so a DM run may use app tools while a
+            # group-targeted job stays denied.
+            owner_verified=True,
+            sender_user_id=session.user_id,
+            chat_type=session.chat_type,
         )
         if servers:
             request["mcp_servers"] = servers

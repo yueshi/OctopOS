@@ -9,7 +9,7 @@ from langchain_core.messages import ToolMessage
 
 from octop.infra.agents.middleware import tool_audit
 from octop.infra.agents.middleware.tool_audit import ToolAuditMiddleware
-from octop.infra.apps.im_guard import im_tool_denial
+from octop.infra.apps.im_guard import chat_type_from_session_key, im_tool_denial
 
 
 def _request(tool: str) -> SimpleNamespace:
@@ -110,3 +110,50 @@ def test_middleware_allows_owner_dm(monkeypatch) -> None:
     handler = MagicMock(return_value=expected)
     assert middleware.wrap_tool_call(_request("app_read_data"), handler) is expected
     handler.assert_called_once()
+
+
+def test_chat_type_from_session_key_reads_the_fourth_segment() -> None:
+    assert chat_type_from_session_key("agent:feishu:ou_owner:dm") == "dm"
+    assert chat_type_from_session_key("agent:feishu:chat_9:group") == "group"
+    assert chat_type_from_session_key("agent:feishu:room:team:r1") == "team:r1"
+    assert chat_type_from_session_key("sk") == ""
+
+
+def test_middleware_derives_chat_type_from_session_key(monkeypatch) -> None:
+    """A scheduled run omits octop_chat_type; the session key still identifies DM."""
+    monkeypatch.setattr(
+        tool_audit,
+        "_configurable",
+        lambda: {
+            "octop_source": "feishu",
+            "session_key": "agent-1:feishu:ou_owner:dm",
+            "octop_owner_verified": True,
+            "octop_locale": "en",
+        },
+    )
+    middleware = ToolAuditMiddleware(audit_repo=MagicMock(), agent_id="agent-1")
+    expected = ToolMessage(content="ok", tool_call_id="call-1", name="app_read_data")
+    handler = MagicMock(return_value=expected)
+    assert middleware.wrap_tool_call(_request("app_read_data"), handler) is expected
+    handler.assert_called_once()
+
+
+def test_middleware_keeps_group_session_key_denied(monkeypatch) -> None:
+    """The session-key fallback must never turn a group target into a DM."""
+    monkeypatch.setattr(
+        tool_audit,
+        "_configurable",
+        lambda: {
+            "octop_source": "feishu",
+            "session_key": "agent-1:feishu:chat_9:group",
+            "octop_owner_verified": True,
+            "octop_locale": "en",
+        },
+    )
+    middleware = ToolAuditMiddleware(audit_repo=MagicMock(), agent_id="agent-1")
+    handler = MagicMock()
+    result = middleware.wrap_tool_call(_request("app_append_row"), handler)
+    handler.assert_not_called()
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    assert "group" in str(result.content)
