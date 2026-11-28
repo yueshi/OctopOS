@@ -315,3 +315,20 @@ describe("intermediate output timeline", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true");
   });
 });
+
+describe("live reasoning preview", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("shows the reasoning tail while collapsed and the full fold on expand", () => {
+    render(
+      <AssistantProcessSummary
+        split={thinkingSplit("step one step two")}
+        isStreaming
+      />,
+    );
+    expect(screen.getByText("…step one step two")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.queryByText("…step one step two")).not.toBeInTheDocument();
+    expect(screen.getByText("step one step two")).toBeInTheDocument();
+  });
+});

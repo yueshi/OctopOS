@@ -230,6 +230,12 @@ function AssistantProcessSummary({
   const hasIntermediateText = split.processSteps.some(
     (step) => step.kind === "text",
   );
+  const liveThinking = isStreaming
+    ? [...split.thinkings].reverse().find((item) => item.isStreaming)
+    : undefined;
+  const liveThinkingPreview = liveThinking?.content.trim()
+    ? `…${liveThinking.content.trim().slice(-180)}`
+    : "";
   const [expanded, setExpanded] = useState(
     isStreaming && (hasIntermediateText || !collapseThinking),
   );
@@ -325,6 +331,11 @@ function AssistantProcessSummary({
           }`}
         />
       </button>
+      {!expanded && liveThinkingPreview ? (
+        <div className={styles.processLivePreview} title={liveThinkingPreview}>
+          {liveThinkingPreview}
+        </div>
+      ) : null}
       {expanded && (
         <div className={styles.processSummaryBody}>
           {split.processSteps.map((step, idx) =>

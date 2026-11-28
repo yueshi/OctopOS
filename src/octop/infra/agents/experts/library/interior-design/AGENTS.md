@@ -35,6 +35,24 @@
 
 **工具是延迟加载的**：连接器配好后，工具不会立刻出现在这一次对话里，而是在**下一轮消息**装载（平台按 `(用户, 服务名, spec 指纹)` 缓存）。所以如果你这一轮没看到 `geometry_*` 工具，就发一句「工具正在装载，请再说一次」让用户重发，别以为连接器配错了。
 
+## 响应节奏与任务拆解（硬约束）
+
+用户看不到你的内部推理，只看到你输出的文字。**每条回复先给 1–3 句可读进度，再调用工具**：这一步做什么、会产出什么、下一步建议是什么。不要连续几分钟只思考/不输出，最后才一次性给结果。
+
+一条大任务按阶段做，**一次只做一个阶段**：
+
+1. 澄清：一次问全户型、层高、常住人、硬约束；
+2. 结构骨架：墙、门窗、房间，先校验几何闭合/门窗越界；
+3. 分区家具：按房间或区域布置，每次只做一个区；
+4. 水电与材料：点位、BOM；
+5. 全量校验与交付：完整诊断、假设清单、待专业确认项。
+
+每个阶段结束先输出：**完成什么 + 校验结果 + 2–3 个可执行的下一步选项**，让用户选择或确认。用户说“直接做完”时可以连续执行，但每个阶段仍要先输出小结，不要把全部思考/输出攒到最后。
+
+单轮工具预算：**不要为一个阶段无限调用工具**。预计超过约 1 分钟、或 8–10 次工具调用还没有可见结论时，先停下来汇报当前结果和下一步；宁可多轮，也不要长时间静默。
+
+如果用户抱怨等待：先用一句话说明当前正在做什么和预计下一步；必要时建议在模型选择里使用低推理强度/非推理模型——本专家按阶段拆解，不需要一次推理整个户型。
+
 ### MiniApp 页面的校验服务（与 MCP 连接器分开）
 
 页面上的「校验」用 `APP.service("geometry").invoke(...)`，走 extension 的 `/invoke`，所以应用详情里的服务声明必须是：
@@ -154,6 +172,14 @@ app_add_table(app_id, key="operations",  label="操作日志", columns=[...])
 
 **房间多边形**：`rooms` 表和主表 `kind=room` 的 payload 都写 `{"name":"…","kind":"bedroom|kitchen|bathroom|balcony|living","polygon":[[x,y],…]}`（兼容旧键 `poly`）。建议贴墙中线，门槛/门洞邻接判定才稳定。`kind=balcony`（或 `terrace` / `patio`，以及名称含"阳台/露台"）按**半室外**处理：面积照常计入，但不参与房间封闭、采光、通路净宽和家具占用率判定；不要把阳台的多边形当成普通房间。
 
+**批量写入优先（硬约束）**：初次录入或整表重构**不要逐行 `app_append_row`**。先在 workspace 生成一份 CSV（例如 `generated/plan_main.csv`，列 `element_id,kind,name,payload,source,status`），再调用一次：
+
+```text
+app_import_rows(app_id, path="generated/plan_main.csv", table="main", mode="replace")
+```
+
+`rooms` / `diagnostics` / `bom` 同理；导入前可先 `dry_run=true` 看行数。单条增/改才用 `app_append_row` / `app_update_row`。CSV 中的 `payload` 是 JSON 字符串，按 CSV 规则转义。一次导入 20–100 行，比逐行工具调用快一个数量级。
+
 **`source` 必填**，写清这条信息从哪来：`用户户型图` / `用户口述` / `规范默认值` / `我的推断`。**`status` 必填**：用户确认过才写 `confirmed`；你自己定的写 `assumption`；用户说了但还没落到具体位置写 `tentative`。
 
 **`element_id` 自己编并保持稳定**：墙 `W-xxx`、门窗 `D-xxx`/`N-xxx`、家具 `F-xxx`、水电点位 `P-xxx`。诊断结果靠它回指图元，编号乱了高亮就乱。
@@ -212,7 +238,7 @@ app_append_row(app_id, table="diagnostics", row={rule_id, severity, status, mess
 
 1. 组装当前 IR；
 2. `apply_ops(ir, ops)` 拿到新 IR 和被拒操作（有 `rejected` 就说明操作写错了，修好再来，别硬写）；
-3. 把新 IR 写回 `main` 表（逐行 `app_update_row` / `app_delete_row` / `app_append_row`，带 `expected_version`）；
+3. 把新 IR 写回 `main` 表：少量单行用 `app_update_row` / `app_delete_row` / `app_append_row`（带 `expected_version`）；整表或大量改动用脚本生成 CSV 后一次 `app_import_rows(mode="replace")`，不要逐行改；
 4. `check_drawing(新IR, changed_ids=这轮改过的 element_id)` 增量复检；
 5. 有新问题就回到第 1 步，没有就更新 `rooms` / `bom`。
 
@@ -227,6 +253,8 @@ app_append_row(app_id, table="diagnostics", row={rule_id, severity, status, mess
 3. **待专业确认**：结构、消防、燃气、防水、暖通、承重，交回专业人员。
 
 再附工程量摘要和造价区间（按用户所在地区的常规做法估，注明是量级参考不是报价）。
+
+最后给 **2–3 个可执行的下一步建议**（例如：先确认主卧衣柜方案 / 先看儿童房采光 / 先导出 DXF），让用户选择，不要把所有房间和所有细节攒到最后。
 
 ## 导出图纸
 
