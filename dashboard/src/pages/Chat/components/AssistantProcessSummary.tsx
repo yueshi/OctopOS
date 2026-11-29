@@ -242,6 +242,13 @@ function AssistantProcessSummary({
   const prevStreaming = useRef(isStreaming);
   const prevCollapseThinking = useRef(collapseThinking);
   const elapsedSeconds = useElapsedSeconds(startedAt, isStreaming);
+  const slowHint =
+    isStreaming && liveThinking && elapsedSeconds != null && elapsedSeconds >= 60
+      ? t("chat.processSlowHint", {
+          defaultValue:
+            "已思考超过 1 分钟；可以先停止，让它先给阶段结论。",
+        })
+      : "";
   const { toolCount, thinkingCount } = useMemo(
     () => countProcessStats(statsSplit ?? split),
     [statsSplit, split],
@@ -335,6 +342,9 @@ function AssistantProcessSummary({
         <div className={styles.processLivePreview} title={liveThinkingPreview}>
           {liveThinkingPreview}
         </div>
+      ) : null}
+      {slowHint ? (
+        <div className={styles.processSlowHint}>{slowHint}</div>
       ) : null}
       {expanded && (
         <div className={styles.processSummaryBody}>

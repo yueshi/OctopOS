@@ -1570,6 +1570,7 @@
     "processRunningTools": "正在调用工具",
     "processThinkingLive": "深度思考中",
     "processThinkingLiveElapsed": "深度思考中 · {{seconds}}s",
+    "processSlowHint": "已思考超过 1 分钟；可以先停止，让它先给阶段结论。",
     "processCollapse": "收起",
     "send": "发送",
     "stop": "停止",

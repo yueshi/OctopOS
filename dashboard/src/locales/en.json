@@ -1570,6 +1570,7 @@
     "processRunningTools": "Calling tools",
     "processThinkingLive": "Thinking",
     "processThinkingLiveElapsed": "Thinking · {{seconds}}s",
+    "processSlowHint": "Thinking for over a minute. You can stop and ask for a stage summary.",
     "processCollapse": "Collapse",
     "send": "Send",
     "stop": "Stop",

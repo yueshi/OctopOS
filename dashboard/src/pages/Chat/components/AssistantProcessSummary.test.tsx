@@ -332,3 +332,18 @@ describe("live reasoning preview", () => {
     expect(screen.getByText("step one step two")).toBeInTheDocument();
   });
 });
+
+describe("slow reasoning hint", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("suggests stopping after a minute of live thinking", () => {
+    render(
+      <AssistantProcessSummary
+        split={thinkingSplit("long reasoning")}
+        isStreaming
+        startedAt={Date.now() - 61_000}
+      />,
+    );
+    expect(screen.getByText(/已思考超过 1 分钟/)).toBeInTheDocument();
+  });
+});
