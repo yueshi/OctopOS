@@ -14,7 +14,8 @@ watermark; the core runner then applies upstream's idempotent 022-026 helpers.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -135,13 +136,42 @@ def adopt_legacy_layout(db: Any) -> None:
     )
 
 
+class _PinnedPostgresDatabase:
+    """Route every ``connect()``/``transaction()`` through one connection.
+
+    The idempotent helpers behind the extension handlers were written against
+    SQLite's single shared connection: ``_ensure_light_apps_schema`` creates a
+    table in one ``connect()`` block and ``_ensure_column`` then opens a nested
+    ``connect()`` that must see the uncommitted CREATE. A PostgreSQL pool hands
+    the nested call a different connection, so the table is invisible and the
+    ALTER fails on a fresh database. Pinning restores SQLite's read-your-writes
+    behaviour for the duration of one namespace's migration run.
+    """
+
+    dialect = "postgresql"
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    @contextmanager
+    def connect(self) -> Iterator[Any]:
+        yield self._conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[Any]:
+        with self._conn.transaction():
+            yield self._conn
+
+
 def apply_octopos_migrations(db: Any) -> int:
     """Apply pending OctopOS migrations; return the namespace watermark."""
     # Imported lazily: migrate imports this module, and the helpers live there.
     from octop.infra.db.migrate import _OCTOPOS_MIGRATION_HANDLERS
 
-    return apply(
-        db,
-        ExtensionMigrations(NAMESPACE, MIGRATIONS_DIR),
-        handlers=_OCTOPOS_MIGRATION_HANDLERS,
-    )
+    spec = ExtensionMigrations(NAMESPACE, MIGRATIONS_DIR)
+    if db.dialect == "postgresql":
+        with db.connect() as conn:
+            return apply(
+                _PinnedPostgresDatabase(conn), spec, handlers=_OCTOPOS_MIGRATION_HANDLERS
+            )
+    return apply(db, spec, handlers=_OCTOPOS_MIGRATION_HANDLERS)

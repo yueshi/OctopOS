@@ -81,3 +81,25 @@ def test_apply_is_idempotent(tmp_path: Path) -> None:
     assert apply_octopos_migrations(db) == 52
     assert apply_octopos_migrations(db) == 52
     assert NAMESPACE == "octopos"
+
+
+def test_pinned_postgres_helpers_share_one_connection() -> None:
+    """Nested ensure-helper connects must see an uncommitted CREATE (PG pool
+    would otherwise hand them a different connection; SQLite-only tests miss it)."""
+    from contextlib import contextmanager
+
+    from octop.infra.db.octopos_migrations import _PinnedPostgresDatabase
+
+    class _FakeConn:
+        @contextmanager
+        def transaction(self):
+            yield self
+
+    conn = _FakeConn()
+    pinned = _PinnedPostgresDatabase(conn)
+    assert pinned.dialect == "postgresql"
+    with pinned.connect() as outer:
+        with pinned.connect() as inner:
+            assert outer is conn and inner is conn
+        with pinned.transaction() as tx:
+            assert tx is conn
