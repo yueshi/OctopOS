@@ -248,6 +248,26 @@ describe("useChatComposerResources — expert default model", () => {
   });
 });
 
+describe("useChatComposerResources — expert reasoning default", () => {
+  it("starts a new conversation with the expert's reasoning defaults", async () => {
+    agentState.agents = [
+      {
+        agent_id: "expertR",
+        config: { reasoning_defaults: { mode: "enabled", effort: "low" } },
+      },
+    ];
+
+    const { result } = renderHook(() =>
+      useChatComposerResources("expertR", null),
+    );
+
+    await waitFor(() => {
+      expect(result.current.reasoningMode).toBe("enabled");
+      expect(result.current.reasoningEffort).toBe("low");
+    });
+  });
+});
+
 describe("useChatComposerResources — peer expert defaults", () => {
   it("shows the peer expert's model, connectors, knowledge bases, and mode", async () => {
     agentState.agents = [

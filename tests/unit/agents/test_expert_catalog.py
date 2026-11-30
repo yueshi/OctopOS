@@ -376,3 +376,58 @@ async def test_apply_workspace_quick_prompts_refuses_invalid_json() -> None:
     with pytest.raises(OctopError) as exc:
         await apply_workspace_quick_prompts(workspace, [])
     assert exc.value.code is ErrorCode.SLASH_BAD_ARGS
+
+
+def test_expert_agent_config_seeds_create_spec_and_allows_override(tmp_path: Path) -> None:
+    from octop.infra.agents.experts.catalog import (
+        ExpertCatalog,
+        build_create_spec_from_expert,
+    )
+
+    expert_dir = tmp_path / "interior-demo"
+    expert_dir.mkdir()
+    _write_manifest(
+        expert_dir,
+        extra={
+            "agent_config": {
+                "reasoning_defaults": {"mode": "enabled", "effort": "low"},
+                "conversation_mode": "craft",
+            },
+            "default_mcp_servers": ["geometry"],
+        },
+    )
+    catalog = ExpertCatalog(tmp_path)
+    catalog.refresh()
+    expert = catalog.get("interior-demo")
+    assert expert is not None
+    assert expert.agent_config["reasoning_defaults"] == {
+        "mode": "enabled",
+        "effort": "low",
+    }
+    assert expert.default_mcp_servers == ["geometry"]
+
+    spec = build_create_spec_from_expert(
+        expert_id="interior-demo",
+        expert=expert,
+        user_id=7,
+    )
+    assert spec.config["reasoning_defaults"] == {
+        "mode": "enabled",
+        "effort": "low",
+    }
+    assert spec.config["conversation_mode"] == "craft"
+
+    overridden = build_create_spec_from_expert(
+        expert_id="interior-demo",
+        expert=expert,
+        user_id=7,
+        config_extra={
+            "reasoning_defaults": {"mode": "auto", "effort": None},
+            "conversation_mode": "plan",
+        },
+    )
+    assert overridden.config["reasoning_defaults"] == {
+        "mode": "auto",
+        "effort": None,
+    }
+    assert overridden.config["conversation_mode"] == "plan"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { connectorsApi } from "../../../api/modules/connectors";
 import { providerApi } from "../../../api/modules/provider";
 import { preferencesApi } from "../../../api/modules/preferences";
@@ -45,6 +45,26 @@ import {
   type HitlSessionPolicy,
 } from "../utils/hitlSessionPolicy";
 
+type ReasoningMode = "auto" | "enabled" | "disabled";
+
+interface ReasoningDefaults {
+  mode: ReasoningMode;
+  effort: string | null;
+}
+
+/** Expert config ``reasoning_defaults`` → composer default for new chats. */
+function parseExpertReasoningDefaults(value: unknown): ReasoningDefaults | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const mode = raw.mode;
+  if (mode !== "auto" && mode !== "enabled" && mode !== "disabled") return null;
+  const effort =
+    typeof raw.effort === "string" && raw.effort.trim()
+      ? raw.effort.trim().toLowerCase()
+      : null;
+  return { mode, effort };
+}
+
 export function useChatComposerResources(
   resolvedAgentId: string | null | undefined,
   activeThreadId?: string | null,
@@ -72,6 +92,10 @@ export function useChatComposerResources(
   const expertMcpServers = teamHost ? [] : expert?.mcp_servers;
   const expertKnowledgeBaseIds = expert?.knowledge_base_ids;
   const expertDefaultModel = (expert?.default_model || "").trim() || null;
+  const expertReasoningDefault = useMemo(
+    () => parseExpertReasoningDefaults(expert?.config?.reasoning_defaults),
+    [expert?.config?.reasoning_defaults],
+  );
   const expertMcpKey = (expertMcpServers ?? []).join("\0");
   const expertKbKey = (expertKnowledgeBaseIds ?? []).join("\0");
   const isNewSession = !activeThreadId || isPendingThread(activeThreadId);
@@ -165,17 +189,21 @@ export function useChatComposerResources(
     const local = activeThreadId
       ? conversationOverrides[activeThreadId]
       : undefined;
+    const expertDefault = isNewSession ? expertReasoningDefault : null;
     setReasoningMode(
       local
         ? local.mode
-        : stickyReasoningMode ||
-            defaults?.mode ||
-            capability?.default_mode ||
-            "auto",
+        : expertDefault?.mode ??
+            (stickyReasoningMode ||
+              defaults?.mode ||
+              capability?.default_mode ||
+              "auto"),
     );
     setReasoningEffort(
       local
         ? local.effort
+        : expertDefault
+        ? expertDefault.effort
         : stickyReasoningEffort ||
             defaults?.effort ||
             capability?.default_effort ||
@@ -189,6 +217,8 @@ export function useChatComposerResources(
     modelReasoning,
     availableModels,
     conversationOverrides,
+    isNewSession,
+    expertReasoningDefault,
   ]);
 
   useEffect(() => {
@@ -463,8 +493,15 @@ export function useChatComposerResources(
       const capability = availableModels.find(
         (item) => `${item.provider_name}/${item.model}` === model,
       )?.reasoning_config;
-      const nextMode = defaults?.mode || capability?.default_mode || "auto";
-      const nextEffort = defaults?.effort || capability?.default_effort || null;
+      const expertDefault = isNewSession ? expertReasoningDefault : null;
+      const nextMode =
+        expertDefault?.mode ??
+        defaults?.mode ??
+        capability?.default_mode ??
+        "auto";
+      const nextEffort = expertDefault
+        ? expertDefault.effort
+        : defaults?.effort ?? capability?.default_effort ?? null;
       setReasoningMode(nextMode);
       setReasoningEffort(nextEffort);
       if (activeThreadId) {
@@ -489,7 +526,14 @@ export function useChatComposerResources(
         });
       }
     },
-    [activeThreadId, availableModels, modelReasoning, resolvedAgentId],
+    [
+      activeThreadId,
+      availableModels,
+      modelReasoning,
+      resolvedAgentId,
+      isNewSession,
+      expertReasoningDefault,
+    ],
   );
 
   const handleReasoningChange = useCallback(

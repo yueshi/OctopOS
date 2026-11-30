@@ -97,6 +97,27 @@ def _validated_session_defaults(
     return kb_ids, servers
 
 
+def _available_expert_mcp_servers(
+    registry: Any,
+    user_id: int,
+    names: list[str],
+) -> list[str]:
+    """Keep connector defaults the user actually has; skip missing ones.
+
+    An expert template may name a connector (e.g. the interior-design geometry
+    kernel) that a fresh user has not configured yet. Agent creation must still
+    succeed; the user can attach the connector later.
+    """
+    out: list[str] = []
+    for name in names:
+        try:
+            out.extend(registry.validate_mcp_servers(user_id, [name]))
+        except OctopError as exc:
+            if getattr(exc, "code", None) != ErrorCode.CONNECTOR_NOT_BOUND:
+                raise
+    return list(dict.fromkeys(out))
+
+
 _SAFE_MARKET_REASONS: dict[SkillHubMarketErrorKind, str] = {
     SkillHubMarketErrorKind.NOT_FOUND: "expert not found",
     SkillHubMarketErrorKind.INVALID_SLUG: "invalid expert id",
@@ -863,12 +884,25 @@ async def create_agent_from_expert(
     )
     if package_ids:
         server.app_runtime.agent_registry.assert_backend_supports_skill_packages(body.backend)
-    kb_ids, servers = _validated_session_defaults(
-        server.app_runtime.agent_registry,
-        user.id,
-        knowledge_base_ids=body.knowledge_base_ids,
-        mcp_servers=body.mcp_servers,
-    )
+    if body.mcp_servers:
+        kb_ids, servers = _validated_session_defaults(
+            server.app_runtime.agent_registry,
+            user.id,
+            knowledge_base_ids=body.knowledge_base_ids,
+            mcp_servers=body.mcp_servers,
+        )
+    else:
+        kb_ids, _ = _validated_session_defaults(
+            server.app_runtime.agent_registry,
+            user.id,
+            knowledge_base_ids=body.knowledge_base_ids,
+            mcp_servers=None,
+        )
+        servers = _available_expert_mcp_servers(
+            server.app_runtime.agent_registry,
+            user.id,
+            expert.default_mcp_servers,
+        )
 
     config_extra: dict[str, Any] = {}
     if body.providers:

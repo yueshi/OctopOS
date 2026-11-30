@@ -145,6 +145,10 @@ class Expert:
     prompt_files: list[str] = field(default_factory=list)
     """Persona markdown filenames declared in the manifest (dashboard hint)."""
     quick_prompts: tuple[ExpertQuickPrompt, ...] = ()
+    agent_config: dict[str, Any] = field(default_factory=dict)
+    """Default ``config_json`` keys applied when creating an agent from this expert."""
+    default_mcp_servers: list[str] = field(default_factory=list)
+    """Connector names preselected for new agents when the user has them."""
 
 
 def discover_seed_paths(expert_dir: Path) -> list[str]:
@@ -517,6 +521,12 @@ def _coerce_label(node: dict[str, Any] | str | None, fallback: str) -> str:
     return ""
 
 
+def _parse_agent_config(data: dict[str, Any]) -> dict[str, Any]:
+    """Manifest defaults for ``config_json`` (explicit create options override)."""
+    raw = data.get("agent_config")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
 def _parse_quick_prompts(data: dict[str, Any]) -> tuple[ExpertQuickPrompt, ...]:
     raw = data.get("quick_prompts")
     if not isinstance(raw, list):
@@ -826,6 +836,10 @@ class ExpertCatalog:
                     files=seed_paths,
                     prompt_files=prompt_files,
                     quick_prompts=summary.quick_prompts,
+                    agent_config=_parse_agent_config(data),
+                    default_mcp_servers=_coerce_string_list(
+                        data.get("default_mcp_servers")
+                    ),
                 )
                 dirs[ex_id] = entry
                 if from_primary:
@@ -930,7 +944,7 @@ def build_create_spec_from_expert(
             or expert.summary.description_zh
             or expert.summary.label_zh
         )
-    extra = dict(config_extra or {})
+    extra = {**dict(expert.agent_config or {}), **dict(config_extra or {})}
     extra_color = extra.pop("color", None)
     extra_icon_url = extra.pop("icon_url", None)
     extra_icon_name = extra.pop("icon_name", None)

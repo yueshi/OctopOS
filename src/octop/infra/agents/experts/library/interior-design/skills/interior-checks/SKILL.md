@@ -18,6 +18,14 @@ argument-hint: "<要核对的方案或问题>"
 | `significant` | 明显影响使用体验 | 主动给 2–3 个改法与代价，让用户选 |
 | `improvement` | 可以更好，不影响成立 | 列出来即可，别占用对话篇幅 |
 
+## IR 约定（先确认，再解释诊断）
+
+- **门窗 `x,y` 是洞口起点**（`hinge=start` 那一端的墙中点），**不是中心点**；`width` 沿 `angle` 方向延伸，另一端 = 起点 + width×方向。起点和终点都必须落在宿主墙段内，否则会报 `geometry.opening_not_in_wall` / `geometry.opening_past_wall_end`。`angle` 0° 沿 +x，逆时针为正。
+- **门类型**：普通平开门不写 `type` 或写 `door`；推拉门写 `type:"sliding_door"`（不判门扇净空，只判洞口和通行）；窗写 `type:"window"`，可带 `h`、`sill`。
+- **房间**：`rooms` 表或主表 `kind=room` 的 payload 用 `{"name","kind","polygon":[[x,y],…]}`（兼容旧键 `poly`）。多边形贴墙中线；`kind=balcony` / `terrace` / `patio` 或名称含"阳台/露台"按**半室外**处理：面积计入，但不参与房间封闭、采光、通路净宽、家具占用率判定。
+- **面积**只来自 `takeoff`，净宽/净空只来自 `check_drawing`；不要用房间多边形自己算面积。
+- **页面「校验」**走 MiniApp 的 `geometry` extension 服务（REST 8848），不是对话里的 custom-mcp（8849）；两者的配置不要混。
+
 ## 几何与结构
 
 | rule_id | 检查什么 | 判据 | 级别 | 内核 |
@@ -25,7 +33,7 @@ argument-hint: "<要核对的方案或问题>"
 | `geometry.wall_gap` | 墙体之间不断开 | 相邻墙端点间隙 ≤ 20mm | blocking | 已实现 |
 | `geometry.wall_overlap` | 墙体不互相重叠 | 共线墙段不交叠 | blocking | 已实现 |
 | `geometry.room_not_enclosed` | 房间边界闭合 | 房间每条边都有对应墙体 | blocking | 已实现 |
-| `geometry.opening_not_in_wall` | 门窗开洞落在墙上 | 洞口中心到墙中心线 ≤ 墙厚 | blocking | 已实现 |
+| `geometry.opening_not_in_wall` | 门窗开洞落在墙上 | 洞口起点到墙中心线 ≤ 墙厚 | blocking | 已实现 |
 | `geometry.opening_past_wall_end` | 开洞不超出墙端 | 洞口两端在墙段内 | blocking | 已实现 |
 | `geometry.openings_overlap` | 同一墙上的开洞不重叠 | 洞口沿墙的区间互不相交 | blocking | 已实现 |
 | `geometry.element_overlap` | 家具互不重叠、不穿墙 | 家具轮廓不相交；墙体不贯穿家具 | blocking | 已实现 |

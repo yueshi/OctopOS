@@ -17,7 +17,17 @@
   "color": "#b45309",
   "prompt_files": [
     "SOUL.md",
-    "AGENTS.md"
+    "AGENTS.md",
+    "BOOTSTRAP.md"
+  ],
+  "agent_config": {
+    "reasoning_defaults": {
+      "mode": "enabled",
+      "effort": "low"
+    }
+  },
+  "default_mcp_servers": [
+    "geometry"
   ],
   "quick_prompts": [
     {
@@ -26,15 +36,31 @@
         "en": "Start from a floor plan"
       },
       "description": {
-        "zh": "上传户型图或描述户型，先出几何与校验",
-        "en": "Upload or describe a floor plan; start with geometry and checks"
+        "zh": "提供户型图和关键尺寸；没图也能先用文字布局开始",
+        "en": "Provide a floor plan and key dimensions; a verbal layout works too"
       },
       "prompt": {
-        "zh": "我先给你户型。请先只做三件事：把墙体、门窗录入方案，标出每条信息的来源（我给的 / 你推断的），然后跑一次确定性校验，把 blocking 和 significant 级问题列出来给我看。先不要提风格和软装。",
-        "en": "Here is my floor plan. Do three things first: enter the walls, doors and windows into the plan, tag where each fact came from (given by me / inferred by you), then run a deterministic check and show me the blocking and significant findings. Do not talk about style or soft furnishings yet."
+        "zh": "我先给你户型的文字描述和关键尺寸（有图纸也会上传，但尺寸以我打出的文字为准）。请先只做三件事：把墙体、门窗录入方案，标出每条信息的来源（我给的 / 你推断的），然后跑一次确定性校验，把 blocking 和 significant 级问题列出来给我看。先不要提风格和软装。",
+        "en": "I will give you a verbal layout and key dimensions (I may upload a plan too, but treat the typed dimensions as authoritative). Do three things first: enter the walls, doors and windows, tag where each fact came from (given by me / inferred by you), then run a deterministic check and show me the blocking and significant findings. Do not talk about style or soft furnishings yet."
       },
       "color": "#fef3c7",
       "icon_name": "home"
+    },
+    {
+      "title": {
+        "zh": "没有图纸/尺寸",
+        "en": "No plan or dimensions"
+      },
+      "description": {
+        "zh": "从草图或口头布局开始，先收最小尺寸",
+        "en": "Start from a sketch or verbal layout and collect the minimum dimensions"
+      },
+      "prompt": {
+        "zh": "我现在只有手绘草图/口头布局，没有完整尺寸。请按 layout-measure-intake 给我最小数据卡和量房表；能先做一版假设骨架就先做，所有推断标 assumption，并告诉我下一步该补哪几个尺寸。",
+        "en": "I only have a hand-drawn sketch or a verbal layout, with no complete dimensions. Follow layout-measure-intake: give me the minimum data card and measuring guide, build an assumption-only skeleton first if possible, mark every inferred dimension as assumption, and tell me which dimensions to measure next."
+      },
+      "color": "#e0f2fe",
+      "icon_name": "list-todo"
     },
     {
       "title": {
