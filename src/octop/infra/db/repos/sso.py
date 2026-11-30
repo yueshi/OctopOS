@@ -39,6 +39,21 @@ def _extra_json(extra: dict[str, Any] | None) -> str:
     return json.dumps(extra or {}, ensure_ascii=False)
 
 
+def _secret_bytes(value: object) -> bytes | None:
+    """Normalize a stored secret to bytes.
+
+    SQLite has no strict BLOB affinity, so rows written as text (for example by
+    an older build or a manual config) come back as ``str``. Treat empty values
+    as "no secret" instead of an empty credential.
+    """
+    if isinstance(value, str):
+        value = value.encode()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        return raw or None
+    return None
+
+
 @dataclass(frozen=True)
 class SsoProviderRow:
     id: int
@@ -64,7 +79,7 @@ class SsoProviderRow:
             display_name=str(row["display_name"]),
             issuer=str(row["issuer"]),
             client_id=str(row["client_id"]),
-            client_secret_enc=bytes(secret) if secret is not None else None,
+            client_secret_enc=_secret_bytes(secret),
             scopes=str(row["scopes"]),
             dashboard_origin=row["dashboard_origin"],
             created_at=int(row["created_at"]),

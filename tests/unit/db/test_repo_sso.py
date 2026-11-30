@@ -94,6 +94,38 @@ def test_login_codes_require_oidc_state_proof(db: SqlitePool) -> None:
     assert repo.consume_login_code("forged-code") is None
 
 
+def test_provider_secret_tolerates_text_storage(db: SqlitePool) -> None:
+    """SQLite can return TEXT for the BLOB column; reading must not crash."""
+    repo = SsoRepo(db)
+    provider = repo.upsert_provider(
+        enabled=False,
+        display_name="Legacy",
+        issuer="https://idp.example.com",
+        client_id="client-id",
+        client_secret_enc=None,
+        scopes="",
+        dashboard_origin=None,
+    )
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE sso_providers SET client_secret_enc = ? WHERE id = ?",
+            ("ciphertext", provider.id),
+        )
+    row = repo.get_provider()
+    assert row is not None
+    assert row.client_secret_enc == b"ciphertext"
+
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE sso_providers SET client_secret_enc = '' WHERE id = ?",
+            (provider.id,),
+        )
+    row = repo.get_provider()
+    assert row is not None
+    assert row.client_secret_enc is None
+    assert [item.kind for item in repo.list()] == ["oidc"]
+
+
 def test_provider_state_lookup_and_expiry_cleanup(db: SqlitePool) -> None:
     repo = SsoRepo(db)
     now = int(time.time())
