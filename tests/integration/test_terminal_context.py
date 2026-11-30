@@ -7,15 +7,56 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.support.auth import create_agent, create_user
+
 
 @pytest.fixture
-async def env(env_terminal):
+async def terminal_env(env_terminal):
     yield env_terminal
 
 
 @pytest.mark.anyio
-async def test_context_returns_expected_fields(env: Any) -> None:
-    _srv, app, tok, agent_id = env
+async def test_context_requires_admin_even_with_terminal_permission(
+    env_with_main_agent: tuple[httpx.AsyncClient, Any, dict[str, str], str],
+) -> None:
+    """A non-admin holding the old ``terminal`` permission is still refused."""
+    client, _srv, admin_auth, _agent_id = env_with_main_agent
+    alice_auth = await create_user(
+        client,
+        admin_auth,
+        username="alice",
+        permissions=["terminal"],
+    )
+    agent_id = await create_agent(client, alice_auth)
+    resp = await client.get(
+        f"/api/agents/{agent_id}/terminal/context",
+        headers=alice_auth,
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_context_admin_cannot_read_another_admins_agent(
+    env_with_main_agent: tuple[httpx.AsyncClient, Any, dict[str, str], str],
+) -> None:
+    """Admins may only open terminals for agents they created themselves."""
+    client, _srv, admin_auth, agent_id = env_with_main_agent
+    bob_auth = await create_user(
+        client,
+        admin_auth,
+        username="bob",
+        role="admin",
+    )
+    resp = await client.get(
+        f"/api/agents/{agent_id}/terminal/context",
+        headers=bob_auth,
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_context_returns_expected_fields(terminal_env: Any) -> None:
+    _srv, app, tok, agent_id = terminal_env
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app),
         base_url="http://testserver",
@@ -43,8 +84,8 @@ async def test_context_returns_expected_fields(env: Any) -> None:
 
 
 @pytest.mark.anyio
-async def test_context_requires_auth(env: Any) -> None:
-    _srv, app, _tok, agent_id = env
+async def test_context_requires_auth(terminal_env: Any) -> None:
+    _srv, app, _tok, agent_id = terminal_env
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app),
         base_url="http://testserver",
@@ -54,8 +95,8 @@ async def test_context_requires_auth(env: Any) -> None:
 
 
 @pytest.mark.anyio
-async def test_context_unknown_agent(env: Any) -> None:
-    _srv, app, tok, _aid = env
+async def test_context_unknown_agent(terminal_env: Any) -> None:
+    _srv, app, tok, _aid = terminal_env
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app),
         base_url="http://testserver",

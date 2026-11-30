@@ -6,6 +6,8 @@ The shell is spawned with the agent's ``workspace_dir`` as cwd so the
 session lands the user where their files are. Authentication uses a
 ``?token=`` query string because browsers can't set ``Authorization``
 on a WebSocket upgrade — the token mirrors the JWT issued at login.
+Both the context endpoint and the WebSocket are **admin-only and limited to
+agents the admin created** (``user_id == user.id``).
 
 Session persistence (opt-in)
 ----------------------------
@@ -65,11 +67,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
-from octop.api.common.agent import assert_agent_owner
+from octop.api.common.agent import user_owns_agent
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
-from octop.api.deps import get_server, require_permission, resolve_user_from_token
+from octop.api.deps import get_server, require_admin, resolve_user_from_token
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils import posix_compat
 
 logger = logging.getLogger(__name__)
@@ -445,15 +446,16 @@ def _arm_detach_cleanup(session: _PtySession) -> None:
 @router.get("/agents/{agent_id}/terminal/context")
 async def terminal_context(
     agent_id: str,
-    user: Any = Depends(require_permission("terminal")),
+    user: Any = Depends(require_admin()),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    """Return system context for the AI terminal panel."""
+    """Return system context for the admin-only terminal."""
     assert server.app_runtime is not None
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, "no agents for user")
-    assert_agent_owner(row, user)
+    if not user_owns_agent(row, user):
+        raise OctopError(ErrorCode.FORBIDDEN, "terminal is limited to agents you created")
     # AI-facing path: persisted config value (e.g. ``/.octop/workspaces/<id>``).
     # PTY spawn still uses the host-mapped path via resolve_agent_workspace_dir.
     cfg = server.app_runtime.agent_registry.get_config(agent_id)
@@ -522,8 +524,8 @@ async def terminal_ws(
     except OctopError as exc:
         await websocket.close(code=4001, reason=f"auth: {exc.code.value}")
         return
-    if not user_has_permission(user, "terminal"):
-        await websocket.close(code=4003, reason="permission required")
+    if not user.is_admin:
+        await websocket.close(code=4003, reason="admin required")
         return
     assert server.app_runtime is not None
     registry = server.app_runtime.agent_registry
@@ -548,10 +550,8 @@ async def terminal_ws(
     if agent_row is None:
         await websocket.close(code=4404, reason="agent not found")
         return
-    try:
-        assert_agent_owner(agent_row, user)
-    except OctopError:
-        await websocket.close(code=4003, reason="agent not owned by user")
+    if not user_owns_agent(agent_row, user):
+        await websocket.close(code=4003, reason="terminal is limited to agents you created")
         return
     workspace_dir = str(resolve_agent_workspace_dir(server, agent_id))
 
@@ -563,10 +563,12 @@ async def terminal_ws(
         return
 
     await websocket.accept()
+    client = getattr(websocket, "client", None)
     logger.info(
-        "terminal ws accepted: agent=%s user=%s session_id=%s",
+        "terminal ws accepted: agent=%s user=%s client=%s session_id=%s",
         agent_id,
         user.id,
+        getattr(client, "host", "-"),
         session_id or "-",
     )
 

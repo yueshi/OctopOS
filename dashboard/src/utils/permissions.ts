@@ -30,7 +30,7 @@ export const PERM = {
   knowledgeBases: ["knowledge_bases"],
   knowledgeSettings: ["knowledge_settings"],
   knowledgeBasesPage: ["knowledge_bases", "knowledge_settings"],
-  workbench: ["browser", "terminal"],
+  workbench: ["browser"],
   browser: ["browser"],
   terminal: ["terminal"],
   desktop: ["desktop"],
@@ -258,8 +258,9 @@ export function pathPermissionKeys(pathname: string): PermissionKeys | null {
   ) {
     return ["desktop", "mobile"];
   }
+  // Terminal is admin-only (server enforces `require_admin` too).
   if (pathname === "/workbench/terminal" || pathname === "/terminal") {
-    return PERM.terminal;
+    return "admin";
   }
   if (pathname === "/workbench/browser" || pathname === "/remote-browser") {
     return PERM.browser;

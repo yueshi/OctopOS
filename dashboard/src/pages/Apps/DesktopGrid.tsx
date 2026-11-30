@@ -110,7 +110,6 @@ import {
 } from "./desktopFiles";
 import MiniAppFrame from "../../components/MiniAppFrame";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { userCan } from "../../utils/permissions";
 import { useDashboardNotifySocket } from "../../hooks/useDashboardNotifySocket";
 import {
   addDesktopNotification,
@@ -826,14 +825,11 @@ export default function DesktopGrid({
       Boolean(agents.find((agent) => agent.agent_id === id)?.is_owner),
     [agents],
   );
-  // The PTY WebSocket requires both the terminal permission and agent
-  // ownership (admins bypass ownership), so shared experts get no launcher.
+  // The PTY WebSocket is admin-only and limited to agents the admin created.
   const canOpenTerminal = useCallback(
-    (id: string): boolean => {
-      if (!userCan(currentUser, "terminal")) return false;
-      if (currentUser?.role === "admin") return true;
-      return Boolean(agents.find((agent) => agent.agent_id === id)?.is_owner);
-    },
+    (id: string): boolean =>
+      currentUser?.role === "admin" &&
+      Boolean(agents.find((agent) => agent.agent_id === id)?.is_owner),
     [agents, currentUser],
   );
   // Apps shared from an expert the viewer cannot open must not borrow that

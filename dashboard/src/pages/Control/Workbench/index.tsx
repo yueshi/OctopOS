@@ -4,6 +4,7 @@ import { Globe, TerminalSquare } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import { usePathTabs } from "../../../hooks/usePathTabs";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { useAgent } from "../../../context/AgentContext";
 import { userCan } from "../../../utils/permissions";
 import TerminalPage from "../Terminal";
 import RemoteBrowserPage from "../RemoteBrowser";
@@ -31,9 +32,18 @@ export default function WorkbenchPage({
 }: WorkbenchPageProps) {
   const { t } = useTranslation();
   const user = useCurrentUser();
+  const { activeAgentId, agents } = useAgent();
+  const activeAgent = useMemo(
+    () => agents.find((agent) => agent.agent_id === activeAgentId) ?? null,
+    [agents, activeAgentId],
+  );
+  // Admins may only open terminals for experts they created.
+  const terminalAllowed =
+    user?.role === "admin" && Boolean(activeAgent?.is_owner);
   const isAllowed = useCallback(
-    (tab: WorkbenchTab) => userCan(user, tab),
-    [user],
+    (tab: WorkbenchTab) =>
+      tab === "terminal" ? terminalAllowed : userCan(user, tab),
+    [terminalAllowed, user],
   );
   const defaultTab: WorkbenchTab = userCan(user, "browser")
     ? "browser"

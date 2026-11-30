@@ -214,11 +214,11 @@ def _sent_messages(ws: _FakeWS) -> list[dict[str, object]]:
     return [json.loads(t) for t in ws.sent]
 
 
-def _patch_user(monkeypatch, user_id: int = 1) -> None:
+def _patch_user(monkeypatch, user_id: int = 1, *, is_admin: bool = True) -> None:
     monkeypatch.setattr(
         terminal,
         "resolve_user_from_token",
-        lambda _s, _t: SimpleNamespace(id=user_id, is_admin=False, permissions=["terminal"]),
+        lambda _s, _t: SimpleNamespace(id=user_id, is_admin=is_admin, permissions=["terminal"]),
     )
 
 
@@ -254,6 +254,24 @@ async def test_ws_bad_token_closes_4001(monkeypatch) -> None:
     ws = _FakeWS(server)
     await terminal.terminal_ws(ws, agent_id="a1", token="bad", cols=80, rows=24)
     assert ws.close_code == 4001
+
+
+async def test_ws_requires_admin_even_with_terminal_permission(monkeypatch) -> None:
+    server, _ = _make_server()
+    _patch_user(monkeypatch, is_admin=False)
+    ws = _FakeWS(server)
+    await terminal.terminal_ws(ws, agent_id="a1", token="ok", cols=80, rows=24)
+    assert ws.close_code == 4003
+    assert not ws.accepted
+
+
+async def test_ws_admin_cannot_open_another_users_agent(monkeypatch) -> None:
+    server, _ = _make_server()  # agent belongs to user 1
+    _patch_user(monkeypatch, user_id=2, is_admin=True)
+    ws = _FakeWS(server)
+    await terminal.terminal_ws(ws, agent_id="a1", token="ok", cols=80, rows=24)
+    assert ws.close_code == 4003
+    assert not ws.accepted
 
 
 async def test_ws_agent_not_found_closes_4404(monkeypatch) -> None:

@@ -24,8 +24,8 @@ const currentUser = vi.hoisted(() => ({
   value: {
     id: 1,
     username: "owner",
-    role: "user",
-    permissions: ["terminal"],
+    role: "admin",
+    permissions: [],
   } as { id: number; username: string; role: string; permissions: string[] },
 }));
 
@@ -33,21 +33,25 @@ vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => currentUser.value,
 }));
 
+const agentState = vi.hoisted(() => ({
+  value: [
+    {
+      agent_id: "agent_1",
+      name: "销售助理",
+      state: "running",
+      color: "#22c55e",
+      icon_name: "sparkles",
+      icon_url: null,
+      is_owner: true,
+      is_shared: false,
+      kind: "expert",
+    },
+  ],
+}));
+
 vi.mock("../../context/AgentContext", () => ({
   useAgent: () => ({
-    agents: [
-      {
-        agent_id: "agent_1",
-        name: "销售助理",
-        state: "running",
-        color: "#22c55e",
-        icon_name: "sparkles",
-        icon_url: null,
-        is_owner: true,
-        is_shared: false,
-        kind: "expert",
-      },
-    ],
+    agents: agentState.value,
     activeAgentId: "agent_1",
     loading: false,
     setActiveAgent: vi.fn(),
@@ -91,9 +95,10 @@ describe("DesktopGrid terminal", () => {
     currentUser.value = {
       id: 1,
       username: "owner",
-      role: "user",
-      permissions: ["terminal"],
+      role: "admin",
+      permissions: [],
     };
+    agentState.value[0].is_owner = true;
   });
 
   it("opens the pinned terminal window from the dock", async () => {
@@ -125,12 +130,21 @@ describe("DesktopGrid terminal", () => {
     ).toHaveLength(1);
   });
 
-  it("hides the launcher when the user lacks the terminal permission", () => {
+  it("hides the launcher for admins when the expert was created by someone else", () => {
+    agentState.value[0].is_owner = false;
+    renderGrid(<DesktopGrid apps={[]} />);
+
+    expect(
+      screen.queryByTestId("desktop-dock-terminal"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides the launcher for non-admins even with the terminal permission", () => {
     currentUser.value = {
       id: 1,
       username: "owner",
       role: "user",
-      permissions: [],
+      permissions: ["terminal"],
     };
     renderGrid(<DesktopGrid apps={[]} />);
 
