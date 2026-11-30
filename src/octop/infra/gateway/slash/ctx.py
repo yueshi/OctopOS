@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from octop.infra.db.services import RepoBundle
     from octop.infra.gateway.gateway import Gateway
     from octop.infra.gateway.threads import ThreadRegistry
+    from octop.infra.gateway.ws.ws_hub import WebSocketHub
     from octop.infra.utils.paths import PathLayout
 
 
@@ -49,6 +50,7 @@ class SlashCtx:
     sender_id: str = ""
     sender_user_id: int | None = None
     owner_verified: bool = False
+    ws_hub: WebSocketHub | None = None
 
 
 def lang_of(ctx: SlashCtx) -> Locale:
@@ -197,4 +199,5 @@ def build_slash_ctx(
         sender_id=sender_id,
         sender_user_id=sender_user_id,
         owner_verified=owner_verified,
+        ws_hub=gateway.ws_hub if gateway is not None else None,
     )

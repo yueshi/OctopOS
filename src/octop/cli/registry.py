@@ -32,7 +32,14 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     "update": (".commands.update", "update", "Check for and install a newer OctopOS release."),
     "clean": (".commands.clean", "clean", "Remove CLI state or wipe all of ~/.octop."),
     "backup": (".commands.backup", "backup", "Export and restore OctopOS backups."),
+    "doctor": (".commands.doctor", "doctor", "Offline health checks."),
     "bridge": (".commands.bridge", "bridge", "Manage remote OctopOS bridge peers."),
     "acp": (".commands.acp", "acp_cmd", "Run OctopOS agent as ACP server (stdio)."),
     "plugin": (".commands.plugin", "plugin", "Install and manage plugins."),
+    "cloud": (".commands.cloud", "cloud", "Tencent Cloud credential bridge (tccli import)."),
+    "migrate": (
+        ".commands.migrate",
+        "migrate",
+        "Migrate an OpenClaw or Hermes Agent setup into an expert.",
+    ),
 }

@@ -13,10 +13,12 @@ from octop.infra.connectors.gateway.adapters import (
     feishu_cli,
     fliggy,
     http_extract,
+    gitea,
     meituan_travel,
     obsidian_cli,
     qq_mail,
     qq_music,
+    ragflow,
     tencent_ima,
     tencent_news,
     wechat_reading,
@@ -53,6 +55,8 @@ _ADAPTERS: dict[str, GatewayAdapter] = {
     "dingtalk-cli": dingtalk_cli,
     "obsidian-cli": obsidian_cli,
     "weknora": weknora,
+    "ragflow": ragflow,
+    "gitea": gitea,
 }
 
 

@@ -10,6 +10,7 @@ import {
   DesktopChromeProvider,
   useDesktopChrome,
 } from "./hooks/useDesktopChrome";
+import { useNativeWindowChrome } from "./hooks/useNativeWindowChrome";
 import {
   BrowserRouter,
   Navigate,
@@ -18,6 +19,7 @@ import {
   useLocation,
   useParams,
 } from "react-router-dom";
+import { routerBasename } from "./utils/publicUrl";
 import { useTranslation } from "react-i18next";
 import MainLayout from "./layouts/MainLayout";
 import LoginPage from "./pages/Login";
@@ -27,9 +29,14 @@ import SetupPage from "./pages/Setup";
 import InvitePage from "./pages/Invite";
 import JoinPage from "./pages/Join";
 import GuestMyPage from "./pages/Guest/My";
+import SharePage from "./pages/Share";
 import AuthGuard from "./components/AuthGuard";
+import PwaUpdatePrompt from "./components/PwaUpdatePrompt";
+import DesktopWindowDragBand from "./components/DesktopWindowDragBand";
+import WindowsAppMenu from "./components/WindowsAppMenu";
 import OctopSpinner from "./components/OctopSpinner";
 import { AntdAppProvider } from "./components/AntdAppProvider";
+import { popupLayer } from "./utils/overlayLayers";
 import GlobalErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider, useTheme } from "./context/ThemeContext";
 import { AgentProvider } from "./context/AgentContext";
@@ -116,6 +123,8 @@ function ThemedApp() {
   const { t, i18n } = useTranslation();
   const isMobile = useIsMobile();
   const desktopChrome = useDesktopChrome();
+  // Native window buttons follow the app theme. Linux draws square ones.
+  useNativeWindowChrome();
   // Subscribing to the location makes the tree switch as soon as the one-time
   // link exchanges its code and navigates into the app.
   const location = useLocation();
@@ -132,8 +141,6 @@ function ThemedApp() {
   dayjs.locale(isZh ? "zh-cn" : "en");
 
   useUnauthorizedRedirect();
-
-  useEffect(() => installDesktopExternalLinks(), []);
 
   // Set document title based on current language
   useEffect(() => {
@@ -184,7 +191,10 @@ function ThemedApp() {
     },
     components: isDark
       ? {
-          Modal: { headerBg: "#1a1c28", contentBg: "#1a1c28" },
+          Modal: {
+            headerBg: "var(--fn-bg-modal)",
+            contentBg: "var(--fn-bg-modal)",
+          },
           Input: { colorBgBase: "#0f1117" },
           InputNumber: { colorBgBase: "#0f1117" },
           Select: { colorBgBase: "#0f1117", selectorBg: "#0f1117" },
@@ -201,6 +211,7 @@ function ThemedApp() {
       theme={themeConfig}
       prefixCls="octop"
       locale={antdLocale}
+      getPopupContainer={popupLayer}
       spin={{ indicator: <OctopSpinner /> }}
     >
       <AntdAppProvider>
@@ -208,6 +219,11 @@ function ThemedApp() {
           {desktopChrome ? (
             <DesktopWindowControls chrome={desktopChrome} />
           ) : null}
+          <PwaUpdatePrompt />
+          {/* Login, setup and invite sit outside MainLayout, so the drag
+              strip has to live above the router, not only inside the shell. */}
+          <DesktopWindowDragBand />
+          <WindowsAppMenu />
           {guestMode ? (
             // Guest tokens must not mount the dashboard shell: every global
             // request would be refused by the guest-scope allowlist.
@@ -262,6 +278,7 @@ function ThemedApp() {
               <Route path="/join" element={<JoinPage />} />
               <Route path="/setup" element={<SetupPage />} />
               <Route path="/invite" element={<InvitePage />} />
+              <Route path="/share/:shareId" element={<SharePage />} />
               <Route
                 path="/*"
                 element={
@@ -289,7 +306,7 @@ function App() {
     // `useTransitions` off: with router transitions on, React keeps the old
     // page mounted while a lazy route chunk downloads and never renders the
     // Suspense fallback, so a nav click looks like it did nothing.
-    <BrowserRouter useTransitions={false}>
+    <BrowserRouter basename={routerBasename()} useTransitions={false}>
       <GlobalErrorBoundary>
         <GlobalStyle />
         <ThemeProvider>

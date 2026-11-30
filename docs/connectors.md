@@ -62,9 +62,12 @@ are updating `catalog.json` in the same change.
 | `agently-cli` | Agent Mail | Agent Mail | office | custom_fields | gateway |
 | `obsidian-cli` | Obsidian | Obsidian | knowledge | custom_fields | gateway |
 | `yuque-mcp` | Yuque (official MCP) | 语雀（官方 MCP） | knowledge | personal_token | stdio |
+| `ragflow` | ragflow | ragflow | knowledge | custom_fields | gateway |
 | `weknora` | WeKnora | WeKnora | knowledge | custom_fields | gateway |
 | `dify` | Dify | Dify | self_hosted | custom_fields | remote |
 | `http-extract` | HTTP JSON | HTTP 取数 | knowledge | none | gateway |
+| `github` | GitHub | GitHub | professional | personal_token | remote |
+| `gitea` | Gitea | Gitea | professional | custom_fields | gateway |
 
 > `http-extract` 同时是 MiniApp 外部服务的默认公开 HTTP 源：服务声明留空 connector 时，服务端复用或自动创建当前 owner 的实例；提供 `fetch_json` / `fetch_text` / `fetch_html`，必须配置 URL 前缀。服务声明还可设置受限请求头（`User-Agent`、`Referer`、`Accept`、`Accept-Language`）。`public_live` 仍只读缓存、不会发起 live 调用。
 >
@@ -99,3 +102,4 @@ Optional: `quick_auth_url`, `login_url`, `guide_url`, `manual_url`, `auth_hint`,
 
 - [Agent Mail CLI](connectors-agently-mail.md)
 - [Qichacha / 企查查](connectors-qcc.md)
+- [RAGFlow](connectors-ragflow.md)

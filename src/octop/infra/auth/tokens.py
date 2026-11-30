@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal, cast
 
 import jwt
 
-_IDENTITY_CLAIMS = frozenset({"sub", "uname", "role", "iat", "exp"})
+_IDENTITY_CLAIMS = frozenset({"sub", "uname", "role", "iat", "exp", "purpose"})
+
+TokenPurpose = Literal["access", "mfa", "reauth"]
+
+PURPOSE_ACCESS: TokenPurpose = "access"
+PURPOSE_MFA: TokenPurpose = "mfa"
+PURPOSE_REAUTH: TokenPurpose = "reauth"
+
+_VALID_PURPOSES = frozenset({"access", "mfa", "reauth"})
+
+# Short-lived challenge tokens (MFA verify / reauth grant).
+MFA_TOKEN_TTL_SECONDS = 300
+REAUTH_TOKEN_TTL_SECONDS = 300
 
 
 class InvalidToken(Exception): ...
@@ -23,15 +36,22 @@ def sign_token(
     sub: int,
     uname: str,
     role: str,
+    purpose: TokenPurpose = PURPOSE_ACCESS,
     ttl_seconds: int = 86400,
     extra: Mapping[str, Any] | None = None,
+    mfa_version: int = 0,
+    password_version: int = 0,
+    amr: str | None = None,
+    jti: str | None = None,
 ) -> str:
-    """Sign an access token.
+    """Mint a JWT. ``purpose`` is required; missing purpose must fail closed.
 
     ``extra`` adds narrower-scope claims (``scope``/``app_id``). Identity
     claims cannot be overridden, so a scoped token can never change who it
     belongs to or outlive its requested TTL.
     """
+    if purpose not in _VALID_PURPOSES:
+        raise ValueError(f"invalid token purpose: {purpose!r}")
     now = int(time.time())
     payload: dict[str, Any] = {
         key: value for key, value in (extra or {}).items() if key not in _IDENTITY_CLAIMS
@@ -41,10 +61,22 @@ def sign_token(
             "sub": str(sub),
             "uname": uname,
             "role": role,
+            "purpose": purpose,
             "iat": now,
             "exp": now + ttl_seconds,
         }
     )
+    if purpose == PURPOSE_ACCESS:
+        payload["mfa_version"] = int(mfa_version)
+        payload["password_version"] = int(password_version)
+    elif purpose == PURPOSE_MFA:
+        payload["mfa_version"] = int(mfa_version)
+        if amr is None:
+            raise ValueError("mfa tokens require amr")
+        payload["amr"] = amr
+        payload["jti"] = jti or secrets.token_urlsafe(16)
+    elif purpose == PURPOSE_REAUTH:
+        payload["jti"] = jti or secrets.token_urlsafe(16)
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
@@ -58,3 +90,33 @@ def decode_token(secret: bytes, token: str) -> dict[str, Any]:
         raise TokenExpired() from exc
     except jwt.InvalidTokenError as exc:
         raise InvalidToken(str(exc)) from exc
+
+
+def token_purpose(payload: dict[str, Any]) -> TokenPurpose | None:
+    """Return the purpose claim, or None when absent (legacy tokens)."""
+    raw = payload.get("purpose")
+    if raw is None:
+        return None
+    if raw not in _VALID_PURPOSES:
+        raise InvalidToken(f"invalid purpose: {raw!r}")
+    return cast(TokenPurpose, raw)
+
+
+def token_mfa_version(payload: dict[str, Any]) -> int:
+    """Absent ``mfa_version`` claim ≡ 0 (pre-MFA tokens)."""
+    return _optional_int_claim(payload, "mfa_version")
+
+
+def token_password_version(payload: dict[str, Any]) -> int:
+    """Absent ``password_version`` claim ≡ 0 (tokens issued before the claim existed)."""
+    return _optional_int_claim(payload, "password_version")
+
+
+def _optional_int_claim(payload: dict[str, Any], key: str) -> int:
+    raw = payload.get(key)
+    if raw is None:
+        return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as exc:
+        raise InvalidToken(f"invalid {key}") from exc

@@ -37,18 +37,31 @@ import type { OctopAgent } from "../../../context/AgentContext";
 import { useAgent } from "../../../context/AgentContext";
 import { useIsMobile } from "../../../hooks/useIsMobile";
 import MbtiPersonaTag from "../../../components/MbtiPersonaTag";
+import BackendFlag from "./BackendFlag";
 import MbtiCatalogDrawer from "./MbtiCatalogDrawer";
 import { ExpertIcon } from "./iconForName";
+import { ManagedAvatarMark } from "./ManagedAvatarMark";
 import {
   isAgentChatReady,
   formatAgentState,
   formatAgentError,
   isAgentModelConfigError,
 } from "../../../utils/agentError";
+import { apiErrorMessage } from "../../../utils/apiError";
 import styles from "../index.module.less";
 import RemoteExpertHint from "../../Chat/components/RemoteExpertHint";
 import { expertDeleteConfirm } from "../../../utils/remoteExpert";
-import { isSharedExpertViewer } from "../../../utils/sharedExpert";
+import {
+  incomingShareProps,
+  SharedAvatarMark,
+  SharedResourceBadge,
+} from "../../../components/SharedResourceBadge";
+import {
+  canManageExpert,
+  canReadAgentRuntimeStatus,
+  isSharedExpertViewer,
+} from "../../../utils/sharedExpert";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import type { PublishedExpert } from "../../../api/modules/publishedExperts";
 import PublishTemplateButton from "./PublishTemplateButton";
 import AgentMoreActions from "./AgentMoreActions";
@@ -84,6 +97,7 @@ export default function AgentExpertsTable({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  const user = useCurrentUser();
   const { setActiveAgent, refresh: refreshAgents } = useAgent();
   const [localStates, setLocalStates] = useState<Record<string, string>>({});
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
@@ -173,7 +187,7 @@ export default function AgentExpertsTable({
 
   useEffect(() => {
     const transientIds = agents
-      .filter((a) => !a.bridge)
+      .filter((a) => !a.bridge && canReadAgentRuntimeStatus(a, user))
       .map((a) => a.agent_id)
       .filter((id) => TRANSIENT.has(localStates[id] ?? ""));
     if (transientIds.length === 0) {
@@ -200,7 +214,7 @@ export default function AgentExpertsTable({
       if (pollRef.current) clearInterval(pollRef.current);
       pollRef.current = null;
     };
-  }, [agents, localStates, onStateChange, refreshAgents]);
+  }, [agents, localStates, onStateChange, refreshAgents, user]);
 
   const handleToggle = useCallback(
     async (agent: OctopAgent, checked: boolean) => {
@@ -217,11 +231,15 @@ export default function AgentExpertsTable({
           onStateChange(agent.agent_id, "stopping");
           message.success(t("experts.agentStopped", { name: agent.name }));
         }
-      } catch {
+      } catch (error) {
         message.error(
-          checked
-            ? t("experts.agentStartFailed")
-            : t("experts.agentStopFailed"),
+          apiErrorMessage(
+            error,
+            checked
+              ? t("experts.agentStartFailed")
+              : t("experts.agentStopFailed"),
+            t,
+          ),
         );
       } finally {
         setActionLoadingId(null);
@@ -299,29 +317,36 @@ export default function AgentExpertsTable({
       fixed: isMobile ? undefined : "left",
       render: (name: string, row) => (
         <div className={styles.tableNameCell}>
-          <span
-            className={styles.tableIcon}
-            style={{
-              color: row.color || "#6366f1",
-              background: `${row.color || "#6366f1"}1a`,
-            }}
-          >
-            <ExpertIcon
-              iconUrl={row.icon_url}
-              iconName={row.icon_name}
-              size={row.icon_url ? 28 : 16}
-            />
-          </span>
+          <SharedAvatarMark {...incomingShareProps(row)}>
+            <ManagedAvatarMark
+              runner={
+                row.kind === "managed" &&
+                typeof row.config?.managed_runner === "string"
+                  ? row.config.managed_runner
+                  : null
+              }
+            >
+              <span
+                className={styles.tableIcon}
+                style={{
+                  color: row.color || "#6366f1",
+                  background: `${row.color || "#6366f1"}1a`,
+                }}
+              >
+                <ExpertIcon
+                  iconUrl={row.icon_url}
+                  iconName={row.icon_name}
+                  size={row.icon_url ? 28 : 16}
+                />
+              </span>
+            </ManagedAvatarMark>
+          </SharedAvatarMark>
           <span className={styles.tableNameText}>{name}</span>
-          {row.is_shared && (
-            <Tag color="blue">
-              {isSharedExpertViewer(row)
-                ? t("experts.share.fromOwner", {
-                    name: row.owner_username,
-                  })
-                : t("experts.share.badge")}
-            </Tag>
-          )}
+          <SharedResourceBadge
+            shared={row.is_shared}
+            owned={!isSharedExpertViewer(row)}
+            ownerName={row.owner_username}
+          />
           <RemoteExpertHint agent={row} />
         </div>
       ),
@@ -353,7 +378,7 @@ export default function AgentExpertsTable({
         const state = localStates[row.agent_id] ?? row.state;
         const isTransient = TRANSIENT.has(state);
         const switchChecked = state === "running" || state === "starting";
-        const isOwner = row.is_owner !== false;
+        const canManage = canManageExpert(row, user);
         const friendlyError =
           state === "failed" && row.last_error
             ? formatAgentError(row.last_error, t)
@@ -367,7 +392,7 @@ export default function AgentExpertsTable({
               >
                 {formatAgentState(state, t)}
               </Tag>
-              {isOwner && (
+              {canManage && (
                 <Switch
                   size="small"
                   checked={switchChecked}
@@ -413,19 +438,29 @@ export default function AgentExpertsTable({
       render: (model: string | null | undefined) => model || "—",
     },
     {
+      title: t("experts.table.backend", "后端"),
+      key: "backend",
+      width: 88,
+      align: "center",
+      render: (_value, row) => <BackendFlag config={row.config} />,
+    },
+    {
       title: t("experts.table.persona", "人格"),
       dataIndex: "persona_mbti",
       width: 120,
-      render: (value: string | null, row) => (
-        <MbtiPersonaTag
-          value={value}
-          onClick={
-            row.is_owner !== false
-              ? () => openMbtiCatalog(row.agent_id)
-              : undefined
-          }
-        />
-      ),
+      render: (value: string | null, row) =>
+        row.kind === "managed" ? (
+          "—"
+        ) : (
+          <MbtiPersonaTag
+            value={value}
+            onClick={
+              canManageExpert(row, user)
+                ? () => openMbtiCatalog(row.agent_id)
+                : undefined
+            }
+          />
+        ),
     },
     {
       title: t("experts.table.actions", "操作"),
@@ -436,11 +471,11 @@ export default function AgentExpertsTable({
         const state = localStates[row.agent_id] ?? row.state;
         const isTransient = TRANSIENT.has(state);
         const chatReady = isAgentChatReady(state);
-        const isOwner = row.is_owner !== false;
+        const canManage = canManageExpert(row, user);
         const deleteConfirm = expertDeleteConfirm(row, t);
         return (
           <div className={styles.tableActions}>
-            {isOwner && (
+            {canManage && (
               <>
                 <Tooltip
                   title={
@@ -512,6 +547,7 @@ export default function AgentExpertsTable({
                 )}
                 <AgentMoreActions
                   buttonClassName={styles.tableActionBtn}
+                  managed={row.kind === "managed"}
                   onSkills={() => setSkillCatalogAgentId(row.agent_id)}
                   onSubagents={() => openSubagentCatalog(row.agent_id)}
                   onTools={() => setToolSettingsAgentId(row.agent_id)}
@@ -533,7 +569,7 @@ export default function AgentExpertsTable({
                 {t("experts.openChat", "对话")}
                 <ChevronRight size={13} />
               </button>
-            ) : isOwner &&
+            ) : canManage &&
               (state === "failed" ||
                 state === "stopped" ||
                 state === "created") ? (
@@ -589,6 +625,10 @@ export default function AgentExpertsTable({
       />
       <ToolCatalogDrawer
         agentId={toolSettingsAgentId ?? ""}
+        managed={
+          agents.find((row) => row.agent_id === toolSettingsAgentId)?.kind ===
+          "managed"
+        }
         open={toolSettingsAgentId !== null}
         onClose={() => setToolSettingsAgentId(null)}
       />

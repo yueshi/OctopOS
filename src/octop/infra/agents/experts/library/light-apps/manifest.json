@@ -82,6 +82,38 @@
       },
       "color": "#f3e8ff",
       "icon_name": "activity"
+    },
+    {
+      "title": {
+        "zh": "打卡签到",
+        "en": "Check-in tracker"
+      },
+      "description": {
+        "zh": "每天签到或健身打卡，自动统计连续天数",
+        "en": "Daily check-ins with streak counts"
+      },
+      "prompt": {
+        "zh": "帮我做一个打卡小程序：记录每天的签到，统计连续天数和历史记录，支持备注。",
+        "en": "Build a check-in MiniApp: record daily check-ins, count streaks and history, with optional notes."
+      },
+      "color": "#ffe4e6",
+      "icon_name": "calendar-check"
+    },
+    {
+      "title": {
+        "zh": "数据看板",
+        "en": "Data dashboard"
+      },
+      "description": {
+        "zh": "把已有表格数据汇总成指标卡和图表",
+        "en": "Turn an existing table into KPI cards and charts"
+      },
+      "prompt": {
+        "zh": "基于我的小程序数据表做一个看板：展示关键指标卡、按月趋势和分类占比。",
+        "en": "Build a dashboard on my MiniApp table: KPI cards, monthly trend, and category breakdown."
+      },
+      "color": "#e0f2fe",
+      "icon_name": "layout-dashboard"
     }
   ],
   "task_examples": {
@@ -95,5 +127,6 @@
       "Build me a workout tracker app: fields \"date (required)\", \"activity (required)\", \"duration (integer, minutes)\" and \"note\". Show this month's session count and total minutes.",
       "Turn my todo list into an app: fields \"task (required)\", \"due date (date)\" and \"done (boolean)\" — and load the items I give you into it."
     ]
-  }
+  },
+  "scene": "content-creation"
 }
