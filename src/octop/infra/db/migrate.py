@@ -3878,11 +3878,10 @@ def _ensure_goal_deliverables_schema(db: DatabasePool) -> None:
 def _ensure_autonomy_schema(db: DatabasePool) -> None:
     """Add the digital-employee autonomy columns (idempotent, both dialects).
 
-    SQLite has no ``ALTER TABLE ... ADD COLUMN IF NOT EXISTS``, so the v25
-    file's bare ALTERs are applied here instead (see the ``version == 25``
-    branch in ``_apply_sqlite_migration``). PostgreSQL runs the ``.pg.sql``
-    file directly; this helper is the no-op safety net there and the real
-    repair for databases that already recorded v25 (docs/digital-employee-plan.md S1.1).
+    SQLite cannot re-run the fork 025 file's bare ALTERs after a version
+    rewind, so the extension handler applies these columns idempotently;
+    PostgreSQL's raw ``.pg.sql`` file is the primary path and this helper the
+    safety net (docs/digital-employee-plan.md S1.1).
     """
     if _table_exists(db, "agents"):
         _ensure_column(db, "agents", "autonomy_enabled", "INTEGER NOT NULL DEFAULT 0")
@@ -4102,9 +4101,9 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
     Version 16 adds ``agents.kind`` so team hosts can be listed.
     Version 17 adds sticky ``conversation_mode`` and ``pending_plan_path`` on threads.
     Version 18 adds ``user_role`` templates and non-FK role id/name snapshots.
-    Version 25 adds light apps, team boards, and the cron ``meta`` column via
-    idempotent helpers (unreleased; its pieces fold into it). Version 28 adds
-    the row store and version 29 adds read-only public links.
+    Version 25 adds upstream's MFA tables, auth challenges, instance leases,
+    thread shares, and the cron script columns via idempotent helpers (SQLite
+    cannot re-run the raw file's plain ALTERs after a version rewind).
     """
     if version == 2:
         if _table_exists(db, "cron_jobs"):
@@ -4244,41 +4243,15 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
             conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
     if version == 25:
-        # v25 is still unreleased and light apps / team boards keep folding
-        # into it. SQLite cannot re-run the file's plain
-        # ``ALTER TABLE cron_jobs ADD COLUMN meta`` on databases that already
-        # recorded the version (e.g. after a version rewind), so the loop
-        # applies the idempotent helpers instead of the raw file.
-        _ensure_light_apps_schema(db)
-        _ensure_team_board_schema(db)
+        # SQLite cannot re-run the raw file's plain ALTERs after a version
+        # rewind, so apply the upstream 025 schema through idempotent helpers.
+        # Fork light-app / team-board helpers live in the ``octopos``
+        # extension namespace and must not run as core 025.
         _ensure_cron_jobs_schema(db)
-        _ensure_autonomy_schema(db)
         _ensure_user_mfa_schema(db)
         _ensure_instance_lease_schema(db)
         _ensure_thread_contributed_schema(db)
         _ensure_thread_shares_schema(db)
-        with db.connect() as conn:
-            conn.execute("UPDATE _schema_version SET version = ?", (version,))
-        return
-    if version == 28:
-        # The v28 DDL is plain ALTERs, which SQLite refuses to re-run after a
-        # version rewind (a restored DB may already have the columns). The
-        # idempotent helper applies the same schema.
-        _ensure_light_apps_schema(db)
-        _ensure_light_app_rows_schema(db)
-        with db.connect() as conn:
-            conn.execute("UPDATE _schema_version SET version = ?", (version,))
-        return
-    if version == 29:
-        _ensure_light_apps_schema(db)
-        _ensure_light_app_publications_schema(db)
-        with db.connect() as conn:
-            conn.execute("UPDATE _schema_version SET version = ?", (version,))
-        return
-    if version == 52:
-        # ADD COLUMN / CREATE TABLE are not replay-safe on SQLite; the helper
-        # also repairs databases whose recorded version skipped this file.
-        _ensure_light_app_external_write_schema(db)
         with db.connect() as conn:
             conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
@@ -4440,6 +4413,8 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     51: _ensure_usage_attribution_schema,
     52: _ensure_light_app_external_write_schema,
 }
+
+
 def _grant_bridge_permission(db: DatabasePool) -> None:
     """Grant cloud-collab once; /bridge used to be ungated for every signed-in user."""
     _grant_permission_keys_once(db, _BRIDGE_PERMISSIONS, _BRIDGE_PERMISSIONS_FLAG)
@@ -4531,194 +4506,6 @@ def run_migrations(db: DatabasePool) -> None:
         # dialects so restores from pre-invite physical schemas do not fail.
         if version == 18:
             _ensure_user_role_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 30:
-            # The visibility DDL is a plain ADD COLUMN plus a backfill. The
-            # helper is idempotent, which matters for version rewinds; it also
-            # avoids resetting an owner's table toggles on PostgreSQL re-runs.
-            _ensure_light_apps_schema(db)
-            _ensure_light_app_table_visibility(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 33:
-            # ADD COLUMN is not replay-safe on SQLite; keep the helper
-            # idempotent so version rewinds and skipped migrations repair.
-            _ensure_light_app_row_scope(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 34:
-            _ensure_light_app_table_rules(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 35:
-            # ADD/DROP COLUMN is not replay-safe on SQLite; the helper also
-            # dedupes pending requests before the unique indexes are created.
-            _ensure_app_access_request_owners(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 36:
-            _ensure_light_app_services_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 37:
-            _ensure_light_app_events_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 38:
-            _ensure_light_app_schedules_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 39:
-            _ensure_notifications_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 40:
-            _ensure_light_app_row_history_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 41:
-            _ensure_light_app_events_schema(db)
-            _ensure_external_deliveries_result_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 42:
-            _ensure_light_app_webhooks_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 43:
-            _ensure_light_app_ingress_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 44:
-            # ADD COLUMN is not replay-safe on SQLite; the helper also repairs
-            # databases whose recorded version skipped this migration.
-            _ensure_light_app_services_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 45:
-            _ensure_app_setup_plans_schema(db)
-            _ensure_miniapp_im_identity_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 46:
-            # ADD COLUMN is not replay-safe on SQLite; the helper also repairs
-            # databases whose recorded version skipped this migration.
-            _ensure_miniapp_identity_schema(db, backfill=True)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 47:
-            # ADD COLUMN is not replay-safe on SQLite; the helper is also the
-            # repair path for databases whose recorded version skipped the file.
-            _ensure_app_member_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 48:
-            # SQLite rebuild / PG rename; also the repair path for databases
-            # whose recorded version skipped the file.
-            _ensure_miniapp_im_identity_v2_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 49:
-            # The raw file's DELETE/index needs the table to exist; the helper
-            # also recreates it for databases whose recorded version skipped 38.
-            _ensure_light_app_schedules_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 50:
-            _ensure_light_app_tasks_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 51:
-            _ensure_usage_attribution_schema(db)
-            with db.connect() as conn:
-                if db.dialect == "postgresql":
-                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
-                else:
-                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
-            continue
-        if version == 52:
-            _ensure_light_app_external_write_schema(db)
             with db.connect() as conn:
                 if db.dialect == "postgresql":
                     conn.execute("UPDATE _schema_version SET version = %s", (version,))
