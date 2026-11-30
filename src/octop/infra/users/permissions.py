@@ -145,7 +145,9 @@ PERMISSIONS: dict[str, PermissionDef] = {
     "knowledge_bases": _p("knowledge_bases", "settings", "知识库", "Knowledge Base"),
     "bridge": _p("bridge", "settings", "云端协同", "Cloud collab"),
     # --- control (nav.control) — page/tab labels ---
-    "terminal": _p("terminal", "control", "工作台/终端", "Workbench / Terminal"),
+    # Terminal is admin-only (server enforces require_admin); keep the key so
+    # stored grants stay valid, but stop offering it in permission pickers.
+    "terminal": _p("terminal", "control", "工作台/终端", "Workbench / Terminal", assignable=False),
     "browser": _p("browser", "control", "工作台/浏览器", "Workbench / Browser"),
     "cloud": _p("cloud", "control", "工作台/云服务器", "Workbench / Cloud"),
     "desktop": _p("desktop", "control", "远程桌面", "Remote Desktop"),

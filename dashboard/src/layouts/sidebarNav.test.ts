@@ -66,6 +66,26 @@ describe("sidebarNav", () => {
     ]);
   });
 
+  it("keeps the workbench for browser access but not a terminal-only grant", () => {
+    const navKeys = (user: OctopUser) =>
+      buildNavSections(user).flatMap((section) =>
+        section.items.map((item) => item.key),
+      );
+    const terminalOnly = {
+      ...adminUser,
+      role: "user" as const,
+      permissions: ["terminal"],
+    };
+    const browserOnly = {
+      ...adminUser,
+      role: "user" as const,
+      permissions: ["browser"],
+    };
+
+    expect(navKeys(terminalOnly)).not.toContain("workbench");
+    expect(navKeys(browserOnly)).toContain("workbench");
+  });
+
   it("opens Memory through Personalization for users with memory access", () => {
     const user = {
       ...adminUser,
