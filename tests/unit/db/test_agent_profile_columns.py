@@ -117,7 +117,9 @@ def test_migration_007_backfills_profile_columns(tmp_path: Path) -> None:
     run_migrations(pool)
 
     with pool.connect() as conn:
-        version = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
+        version = conn.execute(
+            "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
+        ).fetchone()[0]
         row = conn.execute("SELECT * FROM agents WHERE agent_id = ?", ("ag1",)).fetchone()
     assert version == 52
     assert row["template_name"] == "general-assistant"

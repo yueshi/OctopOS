@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from tests.support.schema import octopos_until
 
 from octop.infra.db import migrate
 from octop.infra.db.pool import SqlitePool
@@ -15,16 +16,16 @@ from octop.infra.db.repos.users import UserRepo
 
 def _version(db: SqlitePool) -> int:
     with db.connect() as conn:
-        return int(conn.execute("SELECT version FROM _schema_version").fetchone()[0])
+        return int(
+            conn.execute(
+                "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
+            ).fetchone()[0]
+        )
 
 
 def test_v35_splits_owners_and_dedupes_pending(tmp_path: Path) -> None:
     db = SqlitePool(tmp_path / "octop.db")
-    real_discover = migrate._discover
-    migrate._discover = lambda dialect="sqlite": [
-        (version, path) for version, path in real_discover(dialect) if version <= 34
-    ]
-    try:
+    with octopos_until(34):
         migrate.run_migrations(db)
         assert _version(db) == 34
         users = UserRepo(db)
@@ -54,8 +55,6 @@ def test_v35_splits_owners_and_dedupes_pending(tmp_path: Path) -> None:
                 ") VALUES ('req_agent', NULL, 'ag1', ?, ?, 'view', 'pending', 3)",
                 (carol, alice),
             )
-    finally:
-        migrate._discover = real_discover
 
     migrate.run_migrations(db)
     assert _version(db) == 52
@@ -91,16 +90,10 @@ def test_v35_splits_owners_and_dedupes_pending(tmp_path: Path) -> None:
 
 def test_v35_recreates_a_missing_table(tmp_path: Path) -> None:
     db = SqlitePool(tmp_path / "octop.db")
-    real_discover = migrate._discover
-    migrate._discover = lambda dialect="sqlite": [
-        (version, path) for version, path in real_discover(dialect) if version <= 34
-    ]
-    try:
+    with octopos_until(34):
         migrate.run_migrations(db)
         with db.connect() as conn:
             conn.execute("DROP TABLE app_access_requests")
-    finally:
-        migrate._discover = real_discover
 
     migrate.run_migrations(db)
     assert _version(db) == 52

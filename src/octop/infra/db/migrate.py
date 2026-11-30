@@ -1,7 +1,9 @@
 """Apply numbered SQL migrations.
 
 Each file is ``NNN_description.sql`` (SQLite) or ``NNN_description.pg.sql``
-(PostgreSQL). Version is stored in ``_schema_version``.
+(PostgreSQL). Core versions live in ``_schema_version``; OctopOS fork
+migrations live in ``octopos_migrations/`` with their own watermark in
+``_extension_schema`` (namespace ``octopos``).
 """
 
 from __future__ import annotations
@@ -13,6 +15,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from octop.infra.db.octopos_migrations import (
+    adopt_legacy_layout,
+    apply_octopos_migrations,
+)
 from octop.infra.db.pool import DatabasePool
 from octop.infra.utils.ulid import new_ulid
 
@@ -3760,9 +3766,59 @@ def _grant_personalization_tab_permissions(db: DatabasePool) -> None:
     )
 
 
+def _run_ensures(*fns: Any) -> Any:
+    def apply(db: DatabasePool) -> None:
+        for fn in fns:
+            fn(db)
+
+    return apply
+
+
+# Fork migrations whose raw DDL is not replay-safe. Mirrors the idempotent
+# branches the old in-core 025-052 runner used; the extension runner calls
+# these instead of re-executing the SQL file.
+_OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
+    25: _run_ensures(
+        _ensure_light_apps_schema,
+        _ensure_team_board_schema,
+        _ensure_cron_jobs_schema,
+        _ensure_autonomy_schema,
+    ),
+    28: _run_ensures(_ensure_light_apps_schema, _ensure_light_app_rows_schema),
+    29: _run_ensures(_ensure_light_apps_schema, _ensure_light_app_publications_schema),
+    30: _run_ensures(_ensure_light_apps_schema, _ensure_light_app_table_visibility),
+    33: _ensure_light_app_row_scope,
+    34: _ensure_light_app_table_rules,
+    35: _ensure_app_access_request_owners,
+    36: _ensure_light_app_services_schema,
+    37: _ensure_light_app_events_schema,
+    38: _ensure_light_app_schedules_schema,
+    39: _ensure_notifications_schema,
+    40: _ensure_light_app_row_history_schema,
+    41: _run_ensures(_ensure_light_app_events_schema, _ensure_external_deliveries_result_schema),
+    42: _ensure_light_app_webhooks_schema,
+    43: _ensure_light_app_ingress_schema,
+    44: _ensure_light_app_services_schema,
+    45: _run_ensures(_ensure_app_setup_plans_schema, _ensure_miniapp_im_identity_schema),
+    46: lambda db: _ensure_miniapp_identity_schema(db, backfill=True),
+    47: _ensure_app_member_schema,
+    48: _ensure_miniapp_im_identity_v2_schema,
+    49: _ensure_light_app_schedules_schema,
+    50: _ensure_light_app_tasks_schema,
+    51: _ensure_usage_attribution_schema,
+    52: _ensure_light_app_external_write_schema,
+}
+
+
 def run_migrations(db: DatabasePool) -> None:
-    if db.dialect == "sqlite":
+    # A brand-new database is built entirely by migrations; the legacy repair
+    # would pre-add columns that fork migration 025 also adds (e.g. cron meta).
+    fresh = not _table_exists(db, "users")
+    if db.dialect == "sqlite" and not fresh:
         _repair_legacy_schema(db)
+    # Fork DBs recorded our 025-052 in _schema_version; move that watermark to
+    # the octopos namespace before the core loop so upstream 022-026 still run.
+    adopt_legacy_layout(db)
     for version, path in _discover(db.dialect):
         if version <= _current_version(db):
             continue
@@ -3984,6 +4040,11 @@ def run_migrations(db: DatabasePool) -> None:
         else:
             _apply_sqlite_migration(db, version, path)
     _reconcile_pre_squash_schema_version(db)
+    # Fork-owned 025-052 migrate last, against the finished core schema, in
+    # their own namespace (``_extension_schema``).
+    apply_octopos_migrations(db)
+    if fresh and db.dialect == "sqlite":
+        _repair_legacy_schema(db)
     _ensure_knowledge_bases_schema(db)
     _ensure_light_app_row_history_schema(db)
     _ensure_skill_packages_schema(db)

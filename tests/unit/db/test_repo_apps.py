@@ -36,7 +36,9 @@ def test_light_app_tables_exist(db: SqlitePool) -> None:
         names = {
             row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        version = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
+        version = conn.execute(
+            "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
+        ).fetchone()[0]
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(light_apps)")}
     assert {"light_apps", "light_app_collaborators", "light_app_row_history"} <= names
     assert version == 52

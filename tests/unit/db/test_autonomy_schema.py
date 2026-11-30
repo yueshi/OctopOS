@@ -124,7 +124,9 @@ def test_columns_survive_version_rewind(tmp_path: Path) -> None:
     assert AGENT_AUTONOMY_COLUMNS.issubset(_columns(pool, "agents"))
     assert POLICY_COLUMNS.issubset(_columns(pool, "proactive_care_config"))
     with pool.connect() as conn:
-        version = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
+        version = conn.execute(
+            "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
+        ).fetchone()[0]
     assert version == 52
 
 

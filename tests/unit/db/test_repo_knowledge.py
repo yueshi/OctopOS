@@ -45,7 +45,9 @@ def test_knowledge_tables_migrated(db: SqlitePool) -> None:
         names = {
             r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        v = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
+        v = conn.execute(
+            "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
+        ).fetchone()[0]
     assert {
         "knowledge_bases",
         "knowledge_documents",

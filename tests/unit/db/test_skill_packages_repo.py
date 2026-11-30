@@ -25,7 +25,9 @@ def test_skill_packages_table_exists(db: SqlitePool) -> None:
         names = {
             r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        v = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
+        v = conn.execute(
+            "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
+        ).fetchone()[0]
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(skill_packages)").fetchall()}
     assert "skill_packages" in names
     assert v == 52

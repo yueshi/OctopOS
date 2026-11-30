@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
+from tests.support.schema import octopos_until
 
 from octop.infra.db import migrate
 from octop.infra.db.pool import SqlitePool
@@ -15,7 +15,11 @@ from octop.infra.db.repos.users import UserRepo
 
 def _version(db: SqlitePool) -> int:
     with db.connect() as conn:
-        return int(conn.execute("SELECT version FROM _schema_version").fetchone()[0])
+        return int(
+            conn.execute(
+                "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
+            ).fetchone()[0]
+        )
 
 
 def _columns(db: SqlitePool, table: str) -> set[str]:
@@ -44,24 +48,13 @@ def _seed_collaborator(db: SqlitePool) -> tuple[int, int]:
     return owner_id, bob_id
 
 
-def test_v47_adds_collaborator_fields_and_tables(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_v47_adds_collaborator_fields_and_tables(tmp_path: Path) -> None:
     db = SqlitePool(tmp_path / "octop.db")
-    real_discover = migrate._discover
-    monkeypatch.setattr(
-        migrate,
-        "_discover",
-        lambda dialect="sqlite": [
-            (version, path) for version, path in real_discover(dialect) if version <= 46
-        ],
-    )
-    migrate.run_migrations(db)
-    assert _version(db) == 46
-    _owner_id, bob_id = _seed_collaborator(db)
+    with octopos_until(46):
+        migrate.run_migrations(db)
+        assert _version(db) == 46
+        _owner_id, bob_id = _seed_collaborator(db)
 
-    monkeypatch.setattr(migrate, "_discover", real_discover)
     migrate.run_migrations(db)
 
     assert _version(db) == 52
@@ -108,7 +101,9 @@ def test_v47_replay_is_idempotent(tmp_path: Path) -> None:
     db = SqlitePool(tmp_path / "octop.db")
     migrate.run_migrations(db)
     with db.connect() as conn:
-        conn.execute("UPDATE _schema_version SET version = 46")
+        conn.execute(
+            "INSERT OR REPLACE INTO _extension_schema(namespace, version) VALUES ('octopos', 46)"
+        )
 
     migrate.run_migrations(db)
     migrate.run_migrations(db)

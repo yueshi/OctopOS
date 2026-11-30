@@ -39,7 +39,8 @@ from octop.infra.backup.snapshot import (
     snapshot_sqlite_file,
     upsert_users_into_pool,
 )
-from octop.infra.db.migrate import _current_version, _max_discovered_version, run_migrations
+from octop.infra.db.migrate import run_migrations
+from octop.infra.db.octopos_migrations import effective_current_version, max_supported_version
 from octop.infra.db.pool import DatabasePool, SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.secrets import SecretRepo
@@ -154,7 +155,7 @@ def _build_manifest(
     include_chats: bool,
 ) -> BackupManifest:
     try:
-        schema_version = _current_version(pool)
+        schema_version = effective_current_version(pool)
     except Exception:
         schema_version = 0
     agents = [
@@ -474,7 +475,7 @@ def restore_system_backup(
                 details={"archive_driver": archive_driver, "runtime_driver": pool.dialect},
             )
 
-        runtime_schema_version = _max_discovered_version(pool.dialect)
+        runtime_schema_version = max_supported_version(pool.dialect)
         if manifest.schema_version > runtime_schema_version:
             details = {
                 "archive_schema_version": manifest.schema_version,
@@ -633,7 +634,7 @@ def restore_system_backup(
         preserved_chat_rows, skipped_chat_rows = (
             restore_preserved_chats(pool, saved_chats) if saved_chats is not None else (0, 0)
         )
-        schema_version = _current_version(pool)
+        schema_version = effective_current_version(pool)
 
     result: dict[str, Any] = {
         "schema_version": schema_version,

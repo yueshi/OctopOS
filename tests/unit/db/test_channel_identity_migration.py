@@ -15,7 +15,11 @@ def _columns(db: SqlitePool, table: str) -> set[str]:
 
 def _version(db: SqlitePool) -> int:
     with db.connect() as conn:
-        return int(conn.execute("SELECT version FROM _schema_version").fetchone()[0])
+        return int(
+            conn.execute(
+                "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
+            ).fetchone()[0]
+        )
 
 
 def test_fresh_schema_has_v2_identity_and_link_codes(tmp_path: Path) -> None:
@@ -72,7 +76,9 @@ def test_legacy_binding_is_preserved_and_still_resolves(tmp_path: Path) -> None:
             ") VALUES ('feishu', 'ou-1', ?, 1, 1)",
             (user_id,),
         )
-        conn.execute("UPDATE _schema_version SET version = 47")
+        conn.execute(
+            "INSERT OR REPLACE INTO _extension_schema(namespace, version) VALUES ('octopos', 47)"
+        )
 
     run_migrations(db)
     assert _version(db) == 52
