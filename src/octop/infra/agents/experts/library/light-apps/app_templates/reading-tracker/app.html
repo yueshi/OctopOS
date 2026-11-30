@@ -2,83 +2,300 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>读书记录工作台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>读书工作台</title>
 <style>
-  :root { color-scheme: light; }
-  body { font-family: system-ui, -apple-system, "PingFang SC", sans-serif; margin: 0; padding: 16px; color: #1f2937; background: #f8fafc; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  h2 { font-size: 14px; margin: 18px 0 8px; color: #374151; }
-  .muted { color: #6b7280; font-size: 12px; line-height: 1.6; }
-  .banner { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid #fde68a; border-radius: 8px; background: #fffbeb; color: #92400e; font-size: 12px; }
-  form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-  input, select, textarea { padding: 7px 9px; border: 1px solid #d1d5db; border-radius: 7px; font: inherit; background: #fff; }
-  textarea { min-height: 54px; resize: vertical; }
-  button { padding: 7px 12px; border: 0; border-radius: 7px; background: #0f766e; color: #fff; font: inherit; cursor: pointer; }
-  button.secondary { background: #e2e8f0; color: #0f172a; }
+  :root {
+    color-scheme: light;
+    --bg: #f6f1e7;
+    --card: #fffdf8;
+    --ink: #2a2118;
+    --muted: #8c7b68;
+    --accent: #8a5a2b;
+    --accent-strong: #6f451f;
+    --accent-soft: #eadcc8;
+    --line: #e9dfd0;
+    --shadow: 0 10px 28px rgba(92, 62, 30, .10);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding: 0 18px 112px;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 2px 12px; }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .brand-icon {
+    width: 44px; height: 44px; flex: 0 0 auto; border-radius: 14px; background: var(--card);
+    display: flex; align-items: center; justify-content: center; font-size: 23px;
+    box-shadow: var(--shadow);
+  }
+  h1 { margin: 0; font-size: 22px; font-weight: 750; letter-spacing: .01em; }
+  .stats { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+  .icon-btn {
+    width: 38px; height: 38px; flex: 0 0 auto; border-radius: 50%; border: 1px solid var(--line);
+    background: rgba(255, 253, 248, .8); color: var(--muted); font-size: 19px; cursor: pointer;
+  }
+  .icon-btn:active { transform: scale(.96); }
+  .tabs { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0 12px; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    flex: 0 0 auto; border: 0; background: transparent; color: #4a3a2a;
+    padding: 9px 18px; border-radius: 999px; font-size: 15px; font-weight: 600; cursor: pointer;
+  }
+  .tab.active { background: var(--accent); color: #fff; box-shadow: 0 6px 16px rgba(138, 90, 43, .25); }
+  .search-row { margin: 2px 0 16px; }
+  .search-row input {
+    width: 100%; padding: 14px 16px; border-radius: 16px; border: 1px solid var(--line);
+    background: rgba(255, 253, 248, .85); font-size: 14px; color: var(--ink);
+  }
+  .banner {
+    margin: 0 0 14px; padding: 10px 12px; border: 1px solid #f0d49a; border-radius: 12px;
+    background: #fff7e3; color: #7a5416; font-size: 12px; line-height: 1.5;
+  }
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 14px; }
+  .section-head h2 { margin: 0; font-size: 19px; }
+  select {
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    padding: 8px 12px; border-radius: 12px; font-size: 13px;
+  }
+  .shelf-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  @media (min-width: 900px) { .shelf-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; } }
+  .book-card {
+    background: var(--card); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; min-width: 0;
+  }
+  .cover-wrap {
+    position: relative; aspect-ratio: 3 / 4; overflow: hidden;
+    background: linear-gradient(145deg, #efe3d1, #dcc7a9);
+  }
+  .book-cover { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cover-fallback {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    font-size: 26px; font-weight: 700; color: rgba(94, 62, 30, .55); letter-spacing: .08em;
+  }
+  .badge {
+    position: absolute; top: 6px; left: 6px; padding: 3px 6px; border-radius: 999px;
+    font-size: 9px; font-weight: 700; background: rgba(255, 253, 248, .92); color: #5b4633;
+  }
+  .badge.reading { color: #8a5a00; background: rgba(255, 244, 214, .95); }
+  .badge.finished { color: #2f6b3f; background: rgba(231, 247, 235, .95); }
+  .cover-progress {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+    background: rgba(255, 253, 248, .35);
+  }
+  .cover-progress > span { display: block; height: 100%; background: var(--accent); }
+  .card-body { padding: 5px 7px 6px; display: flex; flex-direction: column; gap: 1px; }
+  .book-title {
+    font-size: 11.5px; font-weight: 700; line-height: 1.22; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+  }
+  .book-author {
+    font-size: 9.5px; line-height: 1.2; color: var(--muted); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+  }
+  .progress-meta {
+    display: flex; justify-content: space-between; align-items: center; gap: 3px;
+    margin-top: 1px; font-size: 9px; color: var(--muted); min-height: 9px;
+  }
+  .stars { color: #b37a2e; letter-spacing: 0; font-size: 8.5px; white-space: nowrap; }
+  @media (min-width: 900px) {
+    .card-body { padding: 7px 9px 8px; }
+    .book-title { font-size: 13px; }
+    .book-author { font-size: 10.5px; }
+    .progress-meta { font-size: 9.5px; }
+    .badge { font-size: 11px; padding: 4px 8px; }
+  }
+  .excerpt-list { display: grid; gap: 12px; }
+  .excerpt-card {
+    background: var(--card); border-radius: 16px; padding: 14px; box-shadow: var(--shadow);
+    display: flex; gap: 12px;
+  }
+  .excerpt-cover {
+    width: 48px; height: 66px; flex: 0 0 auto; border-radius: 8px; overflow: hidden;
+    background: linear-gradient(145deg, #efe3d1, #dcc7a9); display: flex; align-items: center;
+    justify-content: center; font-weight: 700; color: rgba(94, 62, 30, .55);
+  }
+  .excerpt-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .excerpt-body { min-width: 0; }
+  .excerpt-title { font-weight: 700; font-size: 14px; }
+  .excerpt-note { margin-top: 6px; font-size: 13px; color: #5f5142; line-height: 1.55; white-space: pre-wrap; }
+  .empty { color: var(--muted); text-align: center; padding: 34px 12px; font-size: 13px; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .thumb { width: 36px; height: 50px; border-radius: 4px; object-fit: cover; background: #e5e7eb; display: block; }
+  td.cover-cell { width: 44px; padding: 6px; color: var(--muted); }
+  table {
+    width: 100%; min-width: 560px; border-collapse: collapse; background: var(--card);
+    border-radius: 14px; overflow: hidden; box-shadow: var(--shadow);
+  }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: top; }
+  th { background: #f1eadf; color: #59483a; font-weight: 600; }
+  .fab {
+    position: fixed; right: 20px; bottom: calc(20px + env(safe-area-inset-bottom));
+    width: 56px; height: 56px; border: 0; border-radius: 50%; background: var(--accent);
+    color: #fff; font-size: 30px; line-height: 1; cursor: pointer;
+    box-shadow: 0 14px 30px rgba(111, 69, 31, .35);
+  }
+  .fab:active { transform: scale(.96); }
+  .overlay {
+    position: fixed; inset: 0; z-index: 20; background: rgba(42, 33, 24, .35);
+    display: flex; align-items: flex-end;
+  }
+  .sheet {
+    width: 100%; max-height: 90vh; overflow: auto; background: var(--bg);
+    border-radius: 22px 22px 0 0; padding: 18px 18px calc(24px + env(safe-area-inset-bottom));
+    box-shadow: 0 -20px 50px rgba(80, 50, 20, .18);
+  }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .sheet-head h2 { margin: 0; font-size: 19px; }
+  .sheet h3 { font-size: 13px; color: var(--muted); margin: 18px 0 8px; }
+  .close-btn { border: 0; background: transparent; font-size: 27px; line-height: 1; color: var(--muted); cursor: pointer; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  input, select, textarea {
+    padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px;
+    font: inherit; background: #fff; color: var(--ink);
+  }
+  textarea { min-height: 60px; resize: vertical; width: 100%; }
+  button.primary {
+    padding: 9px 14px; border: 0; border-radius: 10px; background: var(--accent);
+    color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button.secondary {
+    padding: 9px 14px; border: 0; border-radius: 10px; background: var(--accent-soft);
+    color: var(--accent-strong); font: inherit; cursor: pointer;
+  }
+  button:disabled { opacity: .55; cursor: progress; }
   .results { display: grid; gap: 8px; }
-  .result { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid #e2e8f0; border-radius: 9px; background: #fff; }
+  .result {
+    display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+  }
   .result .meta { flex: 1; min-width: 0; }
   .result .title { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .result .sub { font-size: 12px; color: #6b7280; }
+  .result .sub { font-size: 12px; color: var(--muted); }
   .editor { display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 10px; align-items: start; }
-  .cover { width: 88px; height: 124px; border-radius: 6px; object-fit: cover; background: #e5e7eb; display: none; }
+  .cover { width: 88px; height: 124px; border-radius: 8px; object-fit: cover; background: #e5d7c3; display: none; }
   .cover[src] { display: block; }
-  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 9px; overflow: hidden; }
-  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #eef2f7; font-size: 13px; vertical-align: top; }
-  th { background: #f1f5f9; color: #475569; font-weight: 600; }
+  .toast {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 40;
+    background: var(--accent-strong); color: #fff; padding: 9px 16px; border-radius: 999px;
+    font-size: 13px; box-shadow: var(--shadow);
+  }
   @media (max-width: 520px) { .editor { grid-template-columns: 1fr; } .cover { width: 72px; height: 102px; } }
 </style>
 </head>
 <body>
-<h1>读书记录工作台</h1>
-<p class="muted">搜豆瓣把书名、作者、封面带进来；也可以直接手填。数据存在这个应用自己的表里。</p>
-<div class="banner" id="serviceBanner" hidden></div>
+<header class="top">
+  <div class="brand">
+    <div class="brand-icon">📚</div>
+    <div>
+      <h1>读书工作台</h1>
+      <p class="stats" id="stats">正在读取…</p>
+    </div>
+  </div>
+  <button class="icon-btn" id="refreshBtn" type="button" aria-label="刷新">↻</button>
+</header>
 
-<h2>从豆瓣找书</h2>
-<form id="search">
-  <input name="keyword" placeholder="书名 / 作者 / ISBN" required style="flex:1;min-width:180px">
-  <button type="submit">搜索</button>
-</form>
-<p class="muted" id="searchState"></p>
-<div class="results" id="results"></div>
+<nav class="tabs" id="tabs">
+  <button class="tab active" type="button" data-tab="shelf">书架</button>
+  <button class="tab" type="button" data-tab="excerpts">摘录</button>
+  <button class="tab" type="button" data-tab="table">数据表</button>
+</nav>
 
-<h2>藏书信息</h2>
-<div class="editor">
-  <form id="add">
-    <input name="title" placeholder="书名" required style="width:100%">
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-      <input name="author" placeholder="作者" style="flex:1;min-width:120px">
-      <select name="status">
+<main>
+  <div class="search-row">
+    <input id="search" placeholder="搜索书名 / 作者 / 摘录…" autocomplete="off">
+  </div>
+  <section id="view-shelf">
+    <div class="banner" id="serviceBanner" hidden></div>
+    <div class="section-head">
+      <h2>我直接读的书</h2>
+      <select id="statusFilter" aria-label="状态筛选">
+        <option value="all">全部状态</option>
         <option value="想读">想读</option>
         <option value="在读">在读</option>
         <option value="读完">读完</option>
       </select>
-      <input name="rating" placeholder="评分 1-5" inputmode="numeric" style="width:96px">
     </div>
-    <textarea name="note" placeholder="备注 / 摘录" style="width:100%;margin-top:8px"></textarea>
-    <input type="hidden" name="douban_id">
-    <input type="hidden" name="cover">
-    <div style="display:flex;gap:8px;margin-top:8px">
-      <button type="submit">加入书架</button>
-      <button type="button" class="secondary" id="resetForm">清空</button>
+    <div class="shelf-grid" id="shelfGrid"></div>
+    <p class="empty" id="shelfEmpty" hidden></p>
+  </section>
+
+  <section id="view-excerpts" hidden>
+    <div class="section-head"><h2>摘录</h2></div>
+    <div class="excerpt-list" id="excerptList"></div>
+    <p class="empty" id="excerptEmpty" hidden></p>
+  </section>
+
+  <section id="view-table" hidden>
+    <div class="section-head"><h2>数据表</h2></div>
+    <div class="table-wrap">
+      <table id="list">
+        <thead><tr><th>封面</th><th>书名</th><th>作者</th><th>状态</th><th>评分</th><th>备注</th></tr></thead>
+        <tbody></tbody>
+      </table>
     </div>
-  </form>
-  <img class="cover" id="coverPreview" alt="封面预览">
+  </section>
+</main>
+
+<button class="fab" id="openComposer" type="button" aria-label="添加图书">+</button>
+
+<div class="overlay" id="composer" hidden>
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2>添加图书</h2>
+      <button class="close-btn" id="closeComposer" type="button" aria-label="关闭">×</button>
+    </div>
+
+    <h3>从豆瓣找书</h3>
+    <div class="row">
+      <input id="keyword" placeholder="书名 / 作者 / ISBN" style="flex:1;min-width:180px" autocomplete="off">
+      <button class="primary" id="searchBtn" type="button">搜索</button>
+    </div>
+    <p class="muted" id="searchState" style="font-size:12px;color:var(--muted);line-height:1.6;margin:0 0 8px"></p>
+    <div class="results" id="results"></div>
+
+    <h3>藏书信息</h3>
+    <div class="editor">
+      <div>
+        <input id="addTitle" placeholder="书名" style="width:100%">
+        <div class="row" style="margin-top:8px">
+          <input id="addAuthor" placeholder="作者" style="flex:1;min-width:120px">
+          <select id="addStatus">
+            <option value="想读">想读</option>
+            <option value="在读">在读</option>
+            <option value="读完">读完</option>
+          </select>
+          <input id="addRating" placeholder="评分 1-5" inputmode="numeric" style="width:96px">
+        </div>
+        <textarea id="addNote" placeholder="备注 / 摘录"></textarea>
+        <input type="hidden" id="addDoubanId">
+        <input type="hidden" id="addCover">
+        <div class="row" style="margin-top:8px">
+          <button class="primary" id="addBtn" type="button">加入书架</button>
+          <button class="secondary" type="button" id="resetForm">清空</button>
+        </div>
+      </div>
+      <img class="cover" id="coverPreview" alt="封面预览">
+    </div>
+  </div>
 </div>
 
-<h2>书架</h2>
-<p class="muted" id="empty">还没有书，先搜一本或手填一本吧。</p>
-<table id="list">
-  <thead><tr><th>书名</th><th>作者</th><th>状态</th><th>评分</th><th>备注</th></tr></thead>
-  <tbody></tbody>
-</table>
+<p class="toast" id="toast" hidden></p>
 
 <script>
 (function () {
-  var serviceReady = false;
+  // MiniApp pages run inside a sandboxed iframe without "allow-forms"; all
+  // actions are bound to click / keydown handlers instead of <form>.
+  var serviceState = { ready: false, known: false, error: "" };
   var columns = null;
-  var state = { results: [] };
+  var state = { rows: [], results: [], query: "", status: "all", tab: "shelf" };
+  var coverCache = new Map();
+  var toastTimer = null;
 
   function $(selector) { return document.querySelector(selector); }
 
@@ -92,17 +309,315 @@
     $("#searchState").textContent = text || "";
   }
 
-  async function checkService() {
+  function showToast(text) {
+    var el = $("#toast");
+    el.textContent = text || "";
+    el.hidden = !text;
+    if (toastTimer) clearTimeout(toastTimer);
+    if (text) toastTimer = setTimeout(function () { el.hidden = true; }, 1800);
+  }
+
+  // Re-reads the page capabilities every time it is called, so enabling
+  // external.fetch later takes effect without reloading the page.
+  async function probeService(force) {
+    if (!force && serviceState.known && serviceState.ready) return serviceState.ready;
     try {
       var me = await octopApp.me();
-      var capabilities = me && me.capabilities ? me.capabilities : [];
-      serviceReady = capabilities.indexOf("external.fetch") !== -1;
-      if (!serviceReady) {
-        setBanner("豆瓣查询需要 external.fetch 能力：请在应用详情页开启；开启前仍可手动录入。");
+      var caps = me && Array.isArray(me.capabilities) ? me.capabilities : null;
+      if (!caps) {
+        serviceState.known = false;
+        serviceState.ready = true;
+        serviceState.error = "";
+      } else {
+        serviceState.known = true;
+        serviceState.ready = caps.indexOf("external.fetch") !== -1;
+        serviceState.error = "";
       }
     } catch (err) {
-      setBanner("无法读取页面能力：" + err.message + "；仍可手动录入。");
+      serviceState.known = false;
+      serviceState.ready = false;
+      serviceState.error = err && err.message ? err.message : String(err);
     }
+    renderBanner();
+    return serviceState.ready;
+  }
+
+  function renderBanner() {
+    if (serviceState.known && !serviceState.ready) {
+      setBanner("豆瓣查询需要 external.fetch 能力：请在应用详情页开启后回到本页重试（也可以直接手动录入）。");
+      return;
+    }
+    if (!serviceState.known && serviceState.error) {
+      setBanner("无法读取页面能力：" + serviceState.error + "；可稍后重试，或直接手动录入。");
+      return;
+    }
+    setBanner("");
+  }
+
+  function normalize(value) {
+    return value === null || value === undefined ? "" : String(value);
+  }
+
+  function statusOf(row) {
+    var value = normalize(row.status).trim();
+    return value || "想读";
+  }
+
+  function statusClass(row) {
+    var status = statusOf(row);
+    if (status === "在读") return "reading";
+    if (status === "读完") return "finished";
+    return "";
+  }
+
+  function progressOf(row) {
+    var rating = parseInt(normalize(row.rating), 10);
+    if (!isNaN(rating) && rating >= 1 && rating <= 5) {
+      return Math.min(100, Math.max(0, rating * 20));
+    }
+    var status = statusOf(row);
+    if (status === "读完") return 100;
+    if (status === "在读") return 60;
+    return 0;
+  }
+
+  function starsOf(row) {
+    var rating = parseInt(normalize(row.rating), 10);
+    if (isNaN(rating) || rating < 1) return "";
+    rating = Math.min(5, rating);
+    return "★★★★★".slice(0, rating) + "☆☆☆☆☆".slice(0, 5 - rating);
+  }
+
+  function matchesQuery(row) {
+    var needle = state.query.trim().toLowerCase();
+    if (!needle) return true;
+    return [row.title, row.author, row.note, row.douban_id].some(function (value) {
+      return normalize(value).toLowerCase().indexOf(needle) !== -1;
+    });
+  }
+
+  function filteredRows(applyStatus) {
+    return state.rows.filter(function (row) {
+      if (!matchesQuery(row)) return false;
+      if (applyStatus && state.status !== "all" && statusOf(row) !== state.status) return false;
+      return true;
+    });
+  }
+
+  async function resolveCover(value) {
+    if (!value) return "";
+    if (/^data:/i.test(value)) return value;
+    if (coverCache.has(value)) return coverCache.get(value);
+    try {
+      var assetName = value;
+      if (/^https?:\/\//i.test(value)) {
+        if (!(await probeService(false))) return "";
+        assetName = await octopApp.service("douban").image(value);
+      }
+      var data = await octopApp.asset(assetName);
+      var url = data && data.data_url ? data.data_url : "";
+      coverCache.set(value, url);
+      return url;
+    } catch (err) {
+      console.error("cover load failed", err);
+      return "";
+    }
+  }
+
+  async function fillCardCover(value, img, fallback) {
+    if (!value) return;
+    var url = await resolveCover(normalize(value).trim());
+    if (!url) return;
+    img.src = url;
+    img.hidden = false;
+    fallback.hidden = true;
+  }
+
+  async function fillExcerptCover(value, box) {
+    if (!value) return;
+    var url = await resolveCover(normalize(value).trim());
+    if (!url) return;
+    box.textContent = "";
+    var img = document.createElement("img");
+    img.alt = "封面";
+    img.src = url;
+    box.appendChild(img);
+  }
+
+  async function fillCover(value, cell) {
+    if (!value) {
+      cell.textContent = "—";
+      return;
+    }
+    cell.textContent = "…";
+    var url = await resolveCover(normalize(value).trim());
+    cell.textContent = "";
+    if (!url) {
+      cell.textContent = "—";
+      return;
+    }
+    var img = document.createElement("img");
+    img.className = "thumb";
+    img.alt = "封面";
+    img.src = url;
+    cell.appendChild(img);
+  }
+
+  function renderStats() {
+    var notes = state.rows.filter(function (row) { return normalize(row.note).trim(); }).length;
+    $("#stats").textContent = state.rows.length + " 本书 · " + notes + " 条摘录";
+  }
+
+  function shelfCard(row) {
+    var card = document.createElement("article");
+    card.className = "book-card";
+
+    var wrap = document.createElement("div");
+    wrap.className = "cover-wrap";
+    var fallback = document.createElement("div");
+    fallback.className = "cover-fallback";
+    fallback.textContent = normalize(row.title || "?").slice(0, 1);
+    var img = document.createElement("img");
+    img.className = "book-cover";
+    img.alt = "";
+    img.hidden = true;
+    var badge = document.createElement("span");
+    badge.className = "badge " + statusClass(row);
+    badge.textContent = statusOf(row);
+    var pct = progressOf(row);
+    var coverProgress = document.createElement("div");
+    coverProgress.className = "cover-progress";
+    var coverBar = document.createElement("span");
+    coverBar.style.width = pct + "%";
+    coverProgress.appendChild(coverBar);
+    wrap.appendChild(fallback);
+    wrap.appendChild(img);
+    wrap.appendChild(badge);
+    wrap.appendChild(coverProgress);
+
+    var body = document.createElement("div");
+    body.className = "card-body";
+    var title = document.createElement("div");
+    title.className = "book-title";
+    title.textContent = normalize(row.title) || "未命名";
+    var author = document.createElement("div");
+    author.className = "book-author";
+    author.textContent = normalize(row.author) || "未知作者";
+    var meta = document.createElement("div");
+    meta.className = "progress-meta";
+    var stars = document.createElement("span");
+    stars.className = "stars";
+    stars.textContent = starsOf(row);
+    var percent = document.createElement("span");
+    percent.textContent = pct + "%";
+    meta.appendChild(stars);
+    meta.appendChild(percent);
+    body.appendChild(title);
+    body.appendChild(author);
+    body.appendChild(meta);
+
+    card.appendChild(wrap);
+    card.appendChild(body);
+    void fillCardCover(row.cover, img, fallback);
+    return card;
+  }
+
+  function renderShelf() {
+    var grid = $("#shelfGrid");
+    grid.textContent = "";
+    var rows = filteredRows(true);
+    rows.forEach(function (row) { grid.appendChild(shelfCard(row)); });
+    var empty = $("#shelfEmpty");
+    if (rows.length) {
+      empty.hidden = true;
+    } else {
+      empty.hidden = false;
+      empty.textContent = state.rows.length
+        ? "没有匹配的书，换个关键词或状态试试。"
+        : "还没有书，点右下角 + 添加第一本吧。";
+    }
+  }
+
+  function excerptCard(row) {
+    var card = document.createElement("article");
+    card.className = "excerpt-card";
+    var cover = document.createElement("div");
+    cover.className = "excerpt-cover";
+    cover.textContent = normalize(row.title || "?").slice(0, 1);
+    var body = document.createElement("div");
+    body.className = "excerpt-body";
+    var title = document.createElement("div");
+    title.className = "excerpt-title";
+    title.textContent = normalize(row.title) || "未命名";
+    var note = document.createElement("div");
+    note.className = "excerpt-note";
+    note.textContent = normalize(row.note);
+    body.appendChild(title);
+    body.appendChild(note);
+    card.appendChild(cover);
+    card.appendChild(body);
+    void fillExcerptCover(row.cover, cover);
+    return card;
+  }
+
+  function renderExcerpts() {
+    var list = $("#excerptList");
+    list.textContent = "";
+    var rows = filteredRows(false).filter(function (row) {
+      return normalize(row.note).trim();
+    });
+    rows.forEach(function (row) { list.appendChild(excerptCard(row)); });
+    var empty = $("#excerptEmpty");
+    if (rows.length) {
+      empty.hidden = true;
+    } else {
+      empty.hidden = false;
+      empty.textContent = "还没有摘录；在书里写点备注就会出现。";
+    }
+  }
+
+  function renderTable() {
+    var body = $("#list tbody");
+    body.textContent = "";
+    var jobs = [];
+    filteredRows(false).forEach(function (row) {
+      var tr = document.createElement("tr");
+      var coverCell = document.createElement("td");
+      coverCell.className = "cover-cell";
+      coverCell.textContent = "—";
+      tr.appendChild(coverCell);
+      ["title", "author", "status", "rating", "note"].forEach(function (key) {
+        var td = document.createElement("td");
+        td.textContent = normalize(row[key]);
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+      jobs.push({ value: row.cover, cell: coverCell });
+    });
+    jobs.forEach(function (job) { void fillCover(job.value, job.cell); });
+  }
+
+  function renderAll() {
+    renderStats();
+    renderShelf();
+    renderExcerpts();
+    renderTable();
+  }
+
+  function setTab(tab) {
+    state.tab = tab;
+    document.querySelectorAll(".tab").forEach(function (button) {
+      button.classList.toggle("active", button.getAttribute("data-tab") === tab);
+    });
+    $("#view-shelf").hidden = tab !== "shelf";
+    $("#view-excerpts").hidden = tab !== "excerpts";
+    $("#view-table").hidden = tab !== "table";
+  }
+
+  async function refresh() {
+    var result = await octopApp.listRows({ limit: 500 });
+    state.rows = result.rows || [];
+    renderAll();
   }
 
   function renderResults() {
@@ -123,6 +638,7 @@
       meta.appendChild(sub);
       var pick = document.createElement("button");
       pick.type = "button";
+      pick.className = "secondary";
       pick.textContent = "选用";
       pick.addEventListener("click", function () { void pickBook(item); });
       row.appendChild(meta);
@@ -132,12 +648,20 @@
   }
 
   async function search(keyword) {
-    if (!serviceReady) {
-      setSearchState("豆瓣查询未开启，请先在应用详情页开启 external.fetch。");
+    keyword = String(keyword || "").trim();
+    if (!keyword) {
+      setSearchState("请输入书名或作者。");
       return;
     }
+    var button = $("#searchBtn");
+    button.disabled = true;
     setSearchState("搜索中…");
     try {
+      var ready = await probeService(true);
+      if (serviceState.known && !ready) {
+        setSearchState("豆瓣查询未开启，请先在应用详情页开启 external.fetch。");
+        return;
+      }
       var payload = await octopApp.service("douban").call("search_books", {
         keyword: keyword, limit: 8
       });
@@ -145,7 +669,26 @@
       renderResults();
       setSearchState(state.results.length ? "点「选用」把书填进下面的表单。" : "没有找到，可以换个关键词或手动录入。");
     } catch (err) {
-      setSearchState("搜索失败：" + err.message);
+      setSearchState("搜索失败：" + (err && err.message ? err.message : String(err)));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function previewCover(url) {
+    var image = $("#coverPreview");
+    image.removeAttribute("src");
+    if (!url) return "";
+    try {
+      var asset = await octopApp.service("douban").image(url);
+      var data = await octopApp.asset(asset);
+      image.src = data.data_url;
+      // Return the stored asset name so the shelf row does not depend on the
+      // remote URL staying reachable (and so the sandbox CSP allows it).
+      return asset;
+    } catch (err) {
+      console.error("cover preview failed", err);
+      return "";
     }
   }
 
@@ -155,34 +698,21 @@
       var book = await octopApp.service("douban").call("get_book", {
         subject_id: item.id
       });
-      var form = $("#add");
-      form.elements.title.value = book.title || item.title || "";
-      form.elements.author.value = (book.authors || []).join(" / ") || (item.authors || []).join(" / ");
-      form.elements.douban_id.value = book.id || item.id || "";
-      form.elements.cover.value = book.cover || item.cover || "";
-      await previewCover(book.cover || item.cover);
+      $("#addTitle").value = book.title || item.title || "";
+      $("#addAuthor").value = (book.authors || []).join(" / ") || (item.authors || []).join(" / ");
+      $("#addDoubanId").value = book.id || item.id || "";
+      var coverUrl = book.cover || item.cover || "";
+      var coverAsset = await previewCover(coverUrl);
+      $("#addCover").value = coverAsset || coverUrl;
       setSearchState("已填入《" + (book.title || item.title) + "》，确认后加入书架。");
     } catch (err) {
-      setSearchState("读取详情失败：" + err.message + "；可直接用搜索结果手填。");
-      var fallback = $("#add");
-      fallback.elements.title.value = item.title || "";
-      fallback.elements.author.value = (item.authors || []).join(" / ");
-      fallback.elements.douban_id.value = item.id || "";
-      fallback.elements.cover.value = item.cover || "";
-      await previewCover(item.cover);
-    }
-  }
-
-  async function previewCover(url) {
-    var image = $("#coverPreview");
-    image.removeAttribute("src");
-    if (!url || !serviceReady) return;
-    try {
-      var asset = await octopApp.service("douban").image(url);
-      var data = await octopApp.asset(asset);
-      image.src = data.data_url;
-    } catch (err) {
-      console.error("cover preview failed", err);
+      setSearchState("读取详情失败：" + (err && err.message ? err.message : String(err)) + "；已用搜索结果填入，可直接手改。");
+      $("#addTitle").value = item.title || "";
+      $("#addAuthor").value = (item.authors || []).join(" / ");
+      $("#addDoubanId").value = item.id || "";
+      var fallbackUrl = item.cover || "";
+      var fallbackAsset = await previewCover(fallbackUrl);
+      $("#addCover").value = fallbackAsset || fallbackUrl;
     }
   }
 
@@ -196,67 +726,114 @@
     }
   }
 
-  async function refresh() {
-    var result = await octopApp.listRows({ limit: 500 });
-    var rows = result.rows || [];
-    var body = $("#list tbody");
-    body.textContent = "";
-    rows.forEach(function (row) {
-      var tr = document.createElement("tr");
-      ["title", "author", "status", "rating", "note"].forEach(function (key) {
-        var td = document.createElement("td");
-        td.textContent = row[key] || "";
-        tr.appendChild(td);
-      });
-      body.appendChild(tr);
-    });
-    $("#empty").style.display = rows.length ? "none" : "block";
+  function resetEditor() {
+    $("#addTitle").value = "";
+    $("#addAuthor").value = "";
+    $("#addRating").value = "";
+    $("#addNote").value = "";
+    $("#addStatus").value = "想读";
+    $("#addDoubanId").value = "";
+    $("#addCover").value = "";
+    $("#coverPreview").removeAttribute("src");
   }
 
-  $("#search").addEventListener("submit", function (event) {
-    event.preventDefault();
-    var keyword = String(new FormData(event.target).get("keyword") || "").trim();
-    if (keyword) void search(keyword);
-  });
-
-  $("#add").addEventListener("submit", async function (event) {
-    event.preventDefault();
-    var form = event.target;
-    var data = new FormData(form);
+  async function addBook() {
+    var title = $("#addTitle").value.trim();
+    if (!title) {
+      setSearchState("请先填写书名再加入书架。");
+      return;
+    }
+    var button = $("#addBtn");
+    button.disabled = true;
     try {
+      var rating = parseInt($("#addRating").value, 10);
       var row = {
-        title: data.get("title"),
-        author: data.get("author"),
-        status: data.get("status") || "想读",
-        rating: data.get("rating") || "",
-        note: data.get("note")
+        title: title,
+        author: $("#addAuthor").value.trim(),
+        status: $("#addStatus").value || "想读",
+        rating: isNaN(rating) ? null : rating,
+        note: $("#addNote").value
       };
-      // Older reading-tracker apps may not have the Douban columns yet.
-      if (columns && columns.has("douban_id")) row.douban_id = data.get("douban_id");
-      if (columns && columns.has("cover")) row.cover = data.get("cover");
+      if (columns && columns.has("douban_id")) row.douban_id = $("#addDoubanId").value;
+      if (columns && columns.has("cover")) row.cover = $("#addCover").value;
       await octopApp.appendRow(row);
-      form.reset();
-      form.elements.status.value = "想读";
-      $("#coverPreview").removeAttribute("src");
+      resetEditor();
       state.results = [];
       renderResults();
       setSearchState("");
+      closeComposer();
+      setTab("shelf");
+      showToast("已加入书架");
       await refresh();
     } catch (err) {
-      setSearchState("加入书架失败：" + err.message);
+      setSearchState("加入书架失败：" + (err && err.message ? err.message : String(err)));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function openComposer() {
+    $("#composer").hidden = false;
+    setTimeout(function () { $("#keyword").focus(); }, 50);
+  }
+
+  function closeComposer() {
+    $("#composer").hidden = true;
+  }
+
+  $("#refreshBtn").addEventListener("click", function () {
+    void refresh().catch(function (err) {
+      showToast("刷新失败：" + (err && err.message ? err.message : String(err)));
+    });
+  });
+
+  document.querySelectorAll(".tab").forEach(function (button) {
+    button.addEventListener("click", function () {
+      setTab(button.getAttribute("data-tab"));
+    });
+  });
+
+  $("#search").addEventListener("input", function (event) {
+    state.query = event.target.value;
+    renderShelf();
+    renderExcerpts();
+    renderTable();
+  });
+
+  $("#statusFilter").addEventListener("change", function (event) {
+    state.status = event.target.value;
+    renderShelf();
+  });
+
+  $("#openComposer").addEventListener("click", openComposer);
+  $("#closeComposer").addEventListener("click", closeComposer);
+  $("#composer").addEventListener("click", function (event) {
+    if (event.target === $("#composer")) closeComposer();
+  });
+
+  $("#searchBtn").addEventListener("click", function () {
+    void search($("#keyword").value);
+  });
+
+  $("#keyword").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void search($("#keyword").value);
     }
   });
 
-  $("#resetForm").addEventListener("click", function () {
-    var form = $("#add");
-    form.reset();
-    form.elements.status.value = "想读";
-    $("#coverPreview").removeAttribute("src");
+  $("#addBtn").addEventListener("click", function () {
+    void addBook();
   });
 
-  void checkService();
+  $("#resetForm").addEventListener("click", function () {
+    resetEditor();
+  });
+
+  void probeService(true);
   loadSchema().then(refresh).catch(function (err) {
-    $("#empty").textContent = "加载失败：" + err.message;
+    $("#stats").textContent = "加载失败";
+    showToast("加载失败：" + (err && err.message ? err.message : String(err)));
   });
 })();
 </script>
