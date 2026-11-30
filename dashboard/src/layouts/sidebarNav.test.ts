@@ -76,7 +76,9 @@ describe("sidebarNav", () => {
 
     expect(items.map(({ key, path }) => [key, path])).toEqual([
       ["chat", "/chat"],
+      ["apps", "/apps/all"],
       ["personalization", "/personalization/memory"],
+      ["external-events", "/external-events"],
     ]);
   });
 });

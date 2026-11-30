@@ -289,8 +289,10 @@ describe("thinking display preference", () => {
     };
     render(<AssistantProcessSummary split={split} isStreaming />);
     expect(screen.getByText(/正在调用工具|Calling tools/)).toBeInTheDocument();
+    // The fork defaults the fold to collapsed; expand to inspect the steps.
+    fireEvent.click(screen.getAllByRole("button")[0]);
     expect(screen.getByText(/决策模型|Decision model/)).toBeInTheDocument();
-    expect(screen.getAllByRole("button")).toHaveLength(2);
+    expect(screen.getAllByRole("button")).toHaveLength(3);
   });
 
   it("keeps a decision row collapsed like other tools", () => {

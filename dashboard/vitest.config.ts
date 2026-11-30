@@ -26,6 +26,10 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // The merged dependency graph is heavier; antd-driven flows regularly
+    // cross the 5s default on CI-class machines.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
     setupFiles: ["./src/test/setup.ts"],
     css: false,
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],

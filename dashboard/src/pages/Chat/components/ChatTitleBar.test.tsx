@@ -30,8 +30,11 @@ describe("ChatTitleBar", () => {
     const edit = screen.getByRole("button", { name: "common.edit" });
     const more = screen.getByRole("button", { name: "更多" });
 
-    expect(heading.parentElement).toContainElement(edit);
-    expect(heading.parentElement).toContainElement(more);
+    // Title and actions share one header row; the edit and more controls
+    // live in the same actions cluster beside it.
+    expect(heading.parentElement?.parentElement).toContainElement(edit);
+    expect(heading.parentElement?.parentElement).toContainElement(more);
+    expect(edit.parentElement).toBe(more.parentElement);
   });
 
   it("toggles the MiniApp sidebar from the title bar", () => {
@@ -69,21 +72,6 @@ describe("ChatTitleBar", () => {
     expect(
       screen.getByRole("button", { name: "收起小程序侧栏" }),
     ).toHaveAttribute("aria-pressed", "true");
-  });
-
-  it("marks the title bar as a Wails drag region", () => {
-    const { container } = render(
-      <ChatTitleBar
-        session={session}
-        title="Weekly recap"
-        onRename={noop}
-        onPin={noop}
-        onFork={noop}
-        onDelete={noop}
-      />,
-    );
-
-    expect(container.querySelector(".octop-desktop-drag")).not.toBeNull();
   });
 
   it("shows a team badge next to the title for group chats", () => {

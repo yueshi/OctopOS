@@ -5,7 +5,6 @@ import enUS from "antd/locale/en_US";
 import dayjs from "dayjs";
 import "dayjs/locale/zh-cn";
 import { lazy, Suspense, useEffect, useState } from "react";
-import DesktopWindowControls from "./components/DesktopWindowControls";
 import {
   DesktopChromeProvider,
   useDesktopChrome,
@@ -44,7 +43,6 @@ import { LayoutModeProvider } from "./context/LayoutModeContext";
 import { VoiceOutputProvider } from "./context/VoiceOutputContext";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { useUnauthorizedRedirect } from "./hooks/useUnauthorizedRedirect";
-import { installDesktopExternalLinks } from "./utils/desktopExternalLinks";
 import { appsApi } from "./api/modules/apps";
 import {
   getAppScope,
@@ -216,9 +214,6 @@ function ThemedApp() {
     >
       <AntdAppProvider>
         <DesktopChromeProvider value={desktopChrome}>
-          {desktopChrome ? (
-            <DesktopWindowControls chrome={desktopChrome} />
-          ) : null}
           <PwaUpdatePrompt />
           {/* Login, setup and invite sit outside MainLayout, so the drag
               strip has to live above the router, not only inside the shell. */}

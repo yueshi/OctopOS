@@ -268,12 +268,10 @@ interface TerminalPageProps {
 export default function TerminalPage({
   isVisible = true,
   embedded = false,
-  agentId,
 }: TerminalPageProps) {
   const { t } = useTranslation();
   const { isDark } = useTheme();
   const isMobile = useIsMobile();
-  const { agents, refresh } = useAgent();
   const {
     agent: opsAgent,
     ensuring: opsEnsuring,
@@ -596,48 +594,10 @@ export default function TerminalPage({
             getRecentTerminalOutput={() =>
               activeId ? outputBufferRef.current.getRecent(activeId) : ""
             }
-          >
-            {/* Drag resize handle */}
-            <div
-              className={
-                effectivePanelLayout === "right"
-                  ? styles.resizeHandleLeft
-                  : styles.resizeHandleTop
-              }
-              onMouseDown={handleResizeMouseDown}
-            />
-            <AiPanel
-              activeAgent={opsAgent ?? null}
-              agents={agents}
-              activeTerminalSessionId={activeId}
-              activeTerminalSessionIndex={
-                activeId ? sessionIds.indexOf(activeId) + 1 : 0
-              }
-              layout={effectivePanelLayout}
-              layoutSwitchable={!isMobile}
-              onLayoutChange={(layout) => {
-                setPanelLayout(layout);
-                localStorage.setItem(AI_PANEL_LAYOUT_KEY, layout);
-              }}
-              onClose={() => setIsPanelOpen(false)}
-              onExecuteCommand={(cmd) => {
-                if (!activeId) return;
-                for (const line of cmd.split("\n")) {
-                  const trimmed = line.trimEnd();
-                  if (trimmed) sendInput(activeId, trimmed + "\r");
-                }
-              }}
-              getRecentTerminalOutput={() =>
-                activeId ? outputBufferRef.current.getRecent(activeId) : ""
-              }
-              snapshotTerminalOutput={() =>
-                activeId ? outputBufferRef.current.snapshot(activeId) : ""
-              }
-              onAgentCreated={() => {
-                void refresh();
-              }}
-            />
-          </div>
+            snapshotTerminalOutput={() =>
+              activeId ? outputBufferRef.current.snapshot(activeId) : ""
+            }
+          />
         )}
       </div>
     </div>

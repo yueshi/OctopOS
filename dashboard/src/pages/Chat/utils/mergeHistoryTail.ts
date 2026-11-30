@@ -37,6 +37,50 @@ function localTurnIsNewer(tail: ChatMessage[], loaded: ChatMessage[]): boolean {
   return (tail[userIdx].timestamp || 0) > newestTimestamp(loaded);
 }
 
+function assistantRichness(messages: ChatMessage[]): number {
+  let score = 0;
+  for (const message of messages) {
+    if (message.role !== "assistant" || message.toolData) continue;
+    score += (message.content || "").length;
+    for (const block of message.contentBlocks ?? []) {
+      if (block.type === "text") score += (block.content || "").length;
+    }
+  }
+  return score;
+}
+
+function toolRichness(messages: ChatMessage[]): number {
+  let score = 0;
+  for (const message of messages) {
+    if (message.role !== "tool" && !message.toolData) continue;
+    score += 1;
+    score += (message.content || "").length;
+    score += (message.toolData?.output || "").length;
+    score += (message.toolData?.arguments || "").length;
+  }
+  return score;
+}
+
+/** Assistant text decides. Tool bulk is only a tie-break so a long tool result cannot hide a newer reply. */
+function localTailRicher(local: ChatMessage[], server: ChatMessage[]): boolean {
+  const localAssistant = assistantRichness(local);
+  const serverAssistant = assistantRichness(server);
+  if (localAssistant !== serverAssistant)
+    return localAssistant > serverAssistant;
+  return toolRichness(local) > toolRichness(server);
+}
+
+function sameUserTurn(
+  base: ChatMessage[],
+  tail: ChatMessage[],
+): { baseUserIdx: number; tailUserIdx: number } | null {
+  const baseUserIdx = lastUserIndex(base);
+  const tailUserIdx = lastUserIndex(tail);
+  if (baseUserIdx < 0 || tailUserIdx < 0) return null;
+  if (base[baseUserIdx].id !== tail[tailUserIdx].id) return null;
+  return { baseUserIdx, tailUserIdx };
+}
+
 /**
  * True when `base` already ends with this local turn (server persisted it
  * under different ids). A later send of the same text is kept.
@@ -227,7 +271,7 @@ export function preserveLocalComposerContext(
 export function mergeHistoryWithLocalTail(
   loaded: ChatMessage[],
   current: ChatMessage[],
-  isStreaming = false,
+  _isStreaming = false,
 ): ChatMessage[] {
   if (current.length === 0) return loaded;
 

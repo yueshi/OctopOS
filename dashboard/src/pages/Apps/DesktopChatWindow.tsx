@@ -1191,6 +1191,8 @@ function DesktopChatWindow({
               ) : (
                 <ChatFilePreviewProvider
                   openFilePreview={openFilePreview}
+                  openGitChange={() => undefined}
+                  openTurnDiff={() => undefined}
                   openKnowledgeCitation={openKnowledgeCitation}
                 >
                   <MessageList

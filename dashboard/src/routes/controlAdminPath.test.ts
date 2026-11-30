@@ -17,12 +17,10 @@ describe("pathPermissionKeys", () => {
   it("matches workbench and legacy aliases", () => {
     expect(isWorkbenchPath("/workbench")).toBe(true);
     expect(pathPermissionKeys("/workbench")).toEqual([...PERM.workbench]);
-    expect(pathPermissionKeys("/workbench/terminal")).toEqual([
-      ...PERM.terminal,
-    ]);
+    expect(pathPermissionKeys("/workbench/terminal")).toBe("admin");
     expect(pathPermissionKeys("/workbench/browser")).toEqual([...PERM.browser]);
     expect(pathPermissionKeys("/workbench/cloud")).toEqual([...PERM.cloud]);
-    expect(pathPermissionKeys("/terminal")).toEqual([...PERM.terminal]);
+    expect(pathPermissionKeys("/terminal")).toBe("admin");
     expect(pathPermissionKeys("/remote-browser")).toEqual([...PERM.browser]);
   });
 

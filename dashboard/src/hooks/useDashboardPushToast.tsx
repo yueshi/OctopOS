@@ -602,10 +602,7 @@ export function useDashboardPushToast(): void {
       },
       message: (
         <span className={styles.header}>
-          <PushToastIcon
-            iconUrl={agent?.icon_url}
-            iconName={agent?.icon_name}
-          />
+          <PushToastIcon agent={agent} />
           <span className={styles.title}>{title}</span>
         </span>
       ),

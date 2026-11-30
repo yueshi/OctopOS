@@ -127,7 +127,6 @@ export default function AvatarDropdown({
   const [bindBusy, setBindBusy] = useState(false);
   const [unbindBusy, setUnbindBusy] = useState<string | null>(null);
   const serverTimezone = useServerTimezone();
-  const [changingPw, setChangingPw] = useState(false);
   const [profileForm] = Form.useForm<{ display_name: string }>();
 
   const handleLogout = useCallback(async () => {
@@ -275,7 +274,6 @@ export default function AvatarDropdown({
     setSettingsOpen(false);
     setBindCode(null);
   };
-  const closePassword = () => setPasswordOpen(false);
 
   const handleCreateBindCode = async () => {
     setBindBusy(true);

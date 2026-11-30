@@ -120,7 +120,9 @@ describe("nav rail fold control", () => {
 
 describe("对话行上的会话开关", () => {
   beforeEach(() => {
-    localStorage.removeItem(LAYOUT_MODE_KEY);
+    // The fork defaults to the minimal layout, which moves history to the
+    // records pane. This suite exercises the classic rail toggle.
+    localStorage.setItem(LAYOUT_MODE_KEY, "classic");
     localStorage.setItem("octop:chat-sidebar:open", "false");
   });
 

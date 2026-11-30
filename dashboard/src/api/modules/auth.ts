@@ -510,7 +510,11 @@ export const authApi = {
       method: "POST",
       body: JSON.stringify({ code }),
     });
-    return { ...raw, token: raw.access_token };
+    const result = toLoginResult(raw);
+    if (isMfaChallenge(result)) {
+      throw new Error("Unexpected MFA challenge on app-access exchange");
+    }
+    return { ...raw, ...result };
   },
 
   /** Mint a one-time code to send to an agent's IM bot as `/bind <code>`. */

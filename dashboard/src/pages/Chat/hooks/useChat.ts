@@ -1258,7 +1258,7 @@ export function useChat(
           failedHistoryOperation.current = "initial";
           setHistoryError(true);
         }
-      } catch {
+      } catch (err) {
         if (
           loadGenRef.current === gen &&
           chatStore.isHistoryReadCurrent(key, epoch)
@@ -1410,7 +1410,7 @@ export function useChat(
         );
         dropInflightCacheIfCaughtUp(key, latest);
         setHistoryError(false);
-      } catch {
+      } catch (err) {
         if (
           loadGenRef.current === gen &&
           chatStore.isHistoryReadCurrent(key, epoch)
@@ -1464,6 +1464,7 @@ export function useChat(
         undefined,
         undefined,
         stableSessionId !== "__empty__" ? stableSessionId : undefined,
+        undefined,
         undefined,
         undefined,
         undefined,

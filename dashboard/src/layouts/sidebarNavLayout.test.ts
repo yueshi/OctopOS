@@ -144,7 +144,7 @@ describe("sidebarNavLayout", () => {
     expect(shown).not.toContain("tokens");
     expect(
       visibleEditorGroups(editor, sections).map((group) => group.id),
-    ).toEqual(["c_aabbccdd"]);
+    ).toEqual(["settings", "c_aabbccdd"]);
   });
 
   it("keeps a new empty group only in the editor", () => {

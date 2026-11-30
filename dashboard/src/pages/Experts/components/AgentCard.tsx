@@ -41,7 +41,6 @@ import {
   isAgentModelConfigError,
   shortAgentError,
 } from "../../../utils/agentError";
-import { apiErrorMessage } from "../../../utils/apiError";
 import styles from "../index.module.less";
 import RemoteExpertHint from "../../Chat/components/RemoteExpertHint";
 import { expertDeleteConfirm } from "../../../utils/remoteExpert";

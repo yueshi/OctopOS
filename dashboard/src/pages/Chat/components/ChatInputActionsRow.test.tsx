@@ -551,34 +551,75 @@ describe("ChatInputActionsRow reasoning menu", () => {
     },
   };
 
-  it("shows always-on reasoning with effort choices only", () => {
+  it("shows always-on reasoning with effort choices only", async () => {
     const onReasoningChange = vi.fn();
-    render(
-      <MemoryRouter>
-        <ChatInputActionsRow
-          {...baseProps}
-          availableModels={[alwaysOnModel]}
-          reasoningMode="enabled"
-          reasoningEffort="medium"
-          onReasoningChange={onReasoningChange}
-        />
-      </MemoryRouter>,
-    );
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 40,
+        right: 360,
+        width: 360,
+        height: 40,
+        toJSON: () => ({}),
+      } as DOMRect);
+    const OriginalObserver = globalThis.ResizeObserver;
+    class NarrowObserver {
+      private readonly callback: ResizeObserverCallback;
 
-    fireEvent.click(screen.getByTestId("composer-plus"));
-    fireEvent.click(screen.getByText("Model"));
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: /MiniMax M3\.1 Flash 思考模式/,
-      }),
-    );
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
 
-    expect(screen.getByText("始终推理")).toBeInTheDocument();
-    expect(screen.queryByText("自动")).not.toBeInTheDocument();
-    expect(screen.queryByText("开启")).not.toBeInTheDocument();
+      observe() {
+        this.callback(
+          [{ contentRect: { width: 360, height: 40 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
 
-    fireEvent.click(screen.getByText("low"));
-    expect(onReasoningChange).toHaveBeenCalledWith("enabled", "low");
+      unobserve() {}
+
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", NarrowObserver);
+    try {
+      render(
+        <MemoryRouter>
+          <ChatInputActionsRow
+            {...baseProps}
+            availableModels={[alwaysOnModel]}
+            reasoningMode="enabled"
+            reasoningEffort="medium"
+            onReasoningChange={onReasoningChange}
+          />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByLabelText("快捷指令")).not.toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId("composer-plus"));
+      fireEvent.click(screen.getByText("Model"));
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /MiniMax M3\.1 Flash 思考模式/,
+        }),
+      );
+
+      expect(screen.getByText("始终推理")).toBeInTheDocument();
+      expect(screen.queryByText("自动")).not.toBeInTheDocument();
+      expect(screen.queryByText("开启")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByText("low"));
+      expect(onReasoningChange).toHaveBeenCalledWith("enabled", "low");
+    } finally {
+      rectSpy.mockRestore();
+      vi.stubGlobal("ResizeObserver", OriginalObserver);
+    }
   });
 });
 
