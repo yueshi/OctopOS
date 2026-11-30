@@ -10,6 +10,20 @@ export function getApp(httpClient: HttpClient, appId: string): Promise<AppDetail
   return httpClient.get(`/api/apps/${encodeURIComponent(appId)}`);
 }
 
+/**
+ * Whether a failed app request means the caller may no longer use the app.
+ *
+ * 401/403/404 invalidates the open cache: a removed member or deleted app must
+ * not keep rendering a page snapshot the server would now refuse.
+ */
+export function isAppAccessLost(error: unknown): boolean {
+  const status =
+    error && typeof error === "object"
+      ? (error as { status?: unknown }).status
+      : undefined;
+  return status === 401 || status === 403 || status === 404;
+}
+
 /** MiniApps mentioned by app_card tool results in one conversation. */
 export async function listThreadApps(
   httpClient: HttpClient,

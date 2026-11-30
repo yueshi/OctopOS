@@ -2,6 +2,13 @@
 
 export type AppPermission = "view" | "edit_data" | "edit_structure";
 
+/** Minimal payload needed to launch an app inside the chat overlay. */
+export interface MiniAppLaunch {
+  app_id: string;
+  name: string;
+  has_preview?: boolean;
+}
+
 export interface AppSummary {
   app_id: string;
   name: string;

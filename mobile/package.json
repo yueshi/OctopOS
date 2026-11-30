@@ -8,9 +8,10 @@
     "android": "expo start --android",
     "typecheck": "tsc --noEmit",
     "build:terminal": "node terminal/build.mjs",
-    "test": "npm run test:security && npm run test:terminal",
+    "test": "npm run test:security && npm run test:terminal && npm run test:miniapp",
     "test:security": "mkdir -p ../tmp/mobile-test && ../dashboard/node_modules/.bin/esbuild test/security.test.ts --bundle --platform=node --format=esm --outfile=../tmp/mobile-test/security.test.mjs --alias:expo-file-system=./test/stubs/expo-file-system.ts && node ../tmp/mobile-test/security.test.mjs",
-    "test:terminal": "mkdir -p ../tmp/mobile-test && esbuild test/terminal.test.ts --bundle --platform=node --format=esm --outfile=../tmp/mobile-test/terminal.test.mjs && node ../tmp/mobile-test/terminal.test.mjs"
+    "test:terminal": "mkdir -p ../tmp/mobile-test && esbuild test/terminal.test.ts --bundle --platform=node --format=esm --outfile=../tmp/mobile-test/terminal.test.mjs && node ../tmp/mobile-test/terminal.test.mjs",
+    "test:miniapp": "mkdir -p ../tmp/mobile-test && ../dashboard/node_modules/.bin/esbuild test/miniapp.test.ts --bundle --platform=node --format=esm --outfile=../tmp/mobile-test/miniapp.test.mjs && node ../tmp/mobile-test/miniapp.test.mjs"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",

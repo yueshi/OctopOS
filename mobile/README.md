@@ -25,6 +25,10 @@ OctopOS 安卓客户端。设计见 `design/mobile-app-design.md`，spike 结论
   `pre_review` 已在红米真机跑通（runTask → getTask → 页面回填）
 - **S6 AI 生成**：`generate` 一次性 LLM 文本（需应用开启 `ai.generate`，
   owner 在 Web 端应用详情页勾选）
+- **S7 会话内打开**：消息里的 `app_card` 渲染为可点击卡片；内联卡片 /
+  头部「小程序 N」/ 下拉面板统一走**会话内全屏上滑浮层**，聊天页不卸载；
+  HTML 快照 5 分钟内存缓存（详情每次打开重新校验），二次打开秒开，
+  首次加载显示图标 + 名称；权限/能力撤销或应用删除时立即清缓存
 - **S5 品牌**：复用项目原 LOGO（智总管横向标识 / PWA 图标）+ 原宠物动画
   `octop-mascot-peek/type.webp`；首屏 1s 动画 + 淡出；登录页原 LOGO
 - **视觉系统**：全 App 统一浅中性底 + 纯白卡片 + 青绿强调（`src/theme.ts`），
@@ -72,8 +76,9 @@ cd mobile
 npm test
 ```
 
-16 项，覆盖：页面 → RN 消息校验、只读用户写操作拒绝、能力白名单、
-wrapper 沙箱不变量。纯 Node，无真机。
+34 项（安全 17 + 小程序 10 + 终端 7），覆盖：页面 → RN 消息校验、
+只读用户写操作拒绝、能力白名单、wrapper 沙箱不变量、`app_card` 解析与打开缓存。
+纯 Node，无真机。
 桌面沙箱 harness（需本机 Chrome）的命令与最近结果见
 `docs/mobile-apk-distribution.html`。
 

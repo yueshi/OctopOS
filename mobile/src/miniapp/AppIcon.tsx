@@ -6,6 +6,11 @@ import type { HttpClient } from "../core/api/http";
 import { fetchPreviewSvg } from "./api";
 import type { AppSummary } from "./types";
 
+/** Only the fields needed to draw an icon; full summaries also satisfy it. */
+export type AppIconApp = Pick<AppSummary, "app_id" | "name"> & {
+  has_preview?: boolean;
+};
+
 const PREVIEW_CACHE = new Map<string, string | null>();
 
 /** Brand-adjacent fallback tints: teal / jade / amber / clay / olive / slate / rust / iris. */
@@ -45,7 +50,7 @@ export function AppIcon({
   cacheNonce = 0,
   size = 52,
 }: {
-  app: AppSummary;
+  app: AppIconApp;
   httpClient: HttpClient;
   scopeKey: string;
   /** Bump to refetch previews (pull-to-refresh). */

@@ -12,6 +12,7 @@ import {
   ActivityIndicator,
   Animated,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   PanResponder,
   Platform,
@@ -47,11 +48,15 @@ import {
   reduceChatTurn,
   type ChatTurn,
 } from "../../core/chat/turn-reducer";
+import type { HttpClient } from "../../core/api/http";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { loginErrorMessage, useAuth } from "../../features/auth";
 import { AppIcon } from "../../miniapp/AppIcon";
 import { listThreadApps } from "../../miniapp/api";
-import type { AppSummary } from "../../miniapp/types";
+import { parseAppCard } from "../../miniapp/appCard";
+import { ChatAppCard } from "../../miniapp/ChatAppCard";
+import { MiniAppOverlay } from "../../miniapp/MiniAppOverlay";
+import type { AppSummary, MiniAppLaunch } from "../../miniapp/types";
 import { color, radius } from "../../theme";
 import { balanceStreamingMarkdown } from "../../utils/streaming-markdown";
 
@@ -117,9 +122,15 @@ function Collapsible({
 const TurnRow = memo(function TurnRow({
   turn,
   live = false,
+  httpClient,
+  scopeKey,
+  onOpenApp,
 }: {
   turn: ChatTurn;
   live?: boolean;
+  httpClient: HttpClient;
+  scopeKey: string;
+  onOpenApp: (app: MiniAppLaunch) => void;
 }) {
   if (turn.kind === "user") {
     return (
@@ -154,6 +165,18 @@ const TurnRow = memo(function TurnRow({
               );
             }
             if (item.kind === "tool") {
+              const appCard = item.result ? parseAppCard(item.result) : null;
+              if (appCard) {
+                return (
+                  <ChatAppCard
+                    key={`tool-${index}`}
+                    card={appCard}
+                    httpClient={httpClient}
+                    scopeKey={scopeKey}
+                    onOpen={onOpenApp}
+                  />
+                );
+              }
               return (
                 <Collapsible
                   key={`tool-${index}`}
@@ -236,6 +259,8 @@ export default function ChatScreen() {
   const [error, setError] = useState<string | null>(null);
   const [sessionApps, setSessionApps] = useState<AppSummary[]>([]);
   const [agent, setAgent] = useState<AgentSummary | null>(null);
+  const [launch, setLaunch] = useState<MiniAppLaunch | null>(null);
+  const scopeKey = String(user?.id ?? "anon");
 
   const socketRef = useRef<ChatSocket | null>(null);
   const threadIdRef = useRef<string | null>(null);
@@ -324,14 +349,14 @@ export default function ChatScreen() {
   );
 
   const openSessionApp = useCallback(
-    (app: AppSummary) => {
+    (app: MiniAppLaunch) => {
+      // Stay in the conversation: the overlay covers the chat without
+      // unmounting it, so scroll position and the draft survive the visit.
+      Keyboard.dismiss();
       animateMiniPanel(false);
-      router.push({
-        pathname: "/miniapp/[appId]",
-        params: { appId: app.app_id, name: app.name },
-      });
+      setLaunch(app);
     },
-    [animateMiniPanel, router],
+    [animateMiniPanel],
   );
 
   // Header identity: small expert avatar + name under the thread summary.
@@ -646,7 +671,8 @@ export default function ChatScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
+    <>
+      <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
       <View style={styles.header} {...miniPanelResponder.panHandlers}>
         <View style={styles.headerSide}>
           <Pressable onPress={goBack} hitSlop={12} style={styles.backButton}>
@@ -666,6 +692,19 @@ export default function ChatScreen() {
           </View>
         </View>
         <View style={[styles.headerSide, styles.headerSideRight]}>
+          {sessionApps.length > 0 ? (
+            <Pressable
+              onPress={() => animateMiniPanel(!miniPanelOpenRef.current)}
+              hitSlop={8}
+              style={styles.sessionAppsButton}
+              accessibilityLabel={`会话中的小程序 ${sessionApps.length}`}
+            >
+              <Ionicons name="grid-outline" size={16} color={color.ink} />
+              <Text style={styles.sessionAppsCount}>
+                {sessionApps.length}
+              </Text>
+            </Pressable>
+          ) : null}
           {chat.busy ? (
             <Pressable onPress={stop} style={styles.stop}>
               <Text style={styles.stopText}>停止</Text>
@@ -678,7 +717,9 @@ export default function ChatScreen() {
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        // Android 16 forces edge-to-edge, where adjustResize no longer
+        // shrinks the window; the view must offset the keyboard itself.
+        behavior="padding"
       >
         <View style={styles.flex} {...miniPanelResponder.panHandlers}>
           <FlatList
@@ -698,6 +739,9 @@ export default function ChatScreen() {
               <TurnRow
                 turn={item}
                 live={chat.streaming && index === chat.turns.length - 1}
+                httpClient={httpClient}
+                scopeKey={scopeKey}
+                onOpenApp={openSessionApp}
               />
             )}
             ListEmptyComponent={
@@ -771,7 +815,9 @@ export default function ChatScreen() {
           </Pressable>
         </View>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+      </SafeAreaView>
+      <MiniAppOverlay launch={launch} onClose={() => setLaunch(null)} />
+    </>
   );
 }
 
@@ -792,7 +838,28 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
     justifyContent: "center",
   },
-  headerSideRight: { alignItems: "flex-end" },
+  headerSideRight: {
+    alignItems: "flex-end",
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 6,
+    width: "auto",
+    minWidth: 64,
+  },
+  sessionAppsButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    height: 30,
+    paddingHorizontal: 9,
+    borderRadius: radius.chip,
+    backgroundColor: color.surfaceMuted,
+  },
+  sessionAppsCount: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: color.inkSecondary,
+  },
   backButton: {
     width: 40,
     height: 40,

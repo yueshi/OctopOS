@@ -4,7 +4,6 @@ import {
   Alert,
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -173,7 +172,8 @@ export function ThreadActions({
         ) : (
           <KeyboardAvoidingView
             style={styles.centerWrap}
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
+            // Edge-to-edge Android no longer resizes for the IME.
+            behavior="padding"
           >
             <View style={styles.card}>
               <Text style={styles.cardTitle}>修改标题</Text>

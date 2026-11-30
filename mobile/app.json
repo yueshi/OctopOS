@@ -32,6 +32,17 @@
         }
       ],
       "expo-image"
-    ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "e09e5e41-6896-4a0e-9788-7477de3c5474"
+      }
+    },
+    "owner": "yueshi"
   }
 }

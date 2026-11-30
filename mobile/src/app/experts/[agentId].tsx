@@ -186,6 +186,9 @@ export default function ExpertProfileScreen() {
             <Text style={styles.name} numberOfLines={2}>
               {agent.name}
             </Text>
+            <Text style={styles.agentId} numberOfLines={1} selectable>
+              Agent ID：{agent.agent_id}
+            </Text>
             <Text style={styles.bio} numberOfLines={3}>
               简介：{agent.description || "—"}
             </Text>
@@ -204,10 +207,9 @@ export default function ExpertProfileScreen() {
               color={color.faint}
             />
           </View>
-          <Text style={styles.sectionCaption}>Agent ID、模型与归属信息</Text>
+          <Text style={styles.sectionCaption}>模型与归属信息</Text>
           {detailsOpen ? (
             <View style={styles.details}>
-              <DetailRow label="Agent ID" value={agent.agent_id} />
               <DetailRow label="归属" value={owner} />
               <DetailRow label="模型" value={agent.default_model || "默认模型"} />
               <DetailRow label="性格" value={agent.persona_mbti || "—"} />
@@ -281,6 +283,12 @@ const styles = StyleSheet.create({
   },
   profileBody: { flex: 1, minWidth: 0, paddingTop: 2 },
   name: { fontSize: 22, fontWeight: "700", color: color.ink, lineHeight: 28 },
+  agentId: {
+    marginTop: 4,
+    fontSize: 12,
+    color: color.textSecondary,
+    letterSpacing: 0.2,
+  },
   bio: { marginTop: 6, fontSize: 13, color: color.muted, lineHeight: 19 },
   section: {
     marginTop: 8,

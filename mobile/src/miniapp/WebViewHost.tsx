@@ -17,10 +17,17 @@ import type {
 } from "react-native-webview";
 
 import { loginErrorMessage, useAuth } from "../features/auth";
-import { fetchAppHtml, getApp } from "./api";
+import { AppIcon } from "./AppIcon";
+import { fetchAppHtml, getApp, isAppAccessLost } from "./api";
+import {
+  appCacheIsFresh,
+  deleteAppCache,
+  readAppCache,
+  writeAppCache,
+} from "./cache";
 import { handleBridgeRequest } from "./hostBridge";
 import { parseHostMessage } from "./protocol";
-import type { AppDetail } from "./types";
+import type { AppDetail, MiniAppLaunch } from "./types";
 import { buildAppCsp, buildWrapperCsp } from "./vendor/appCsp";
 import { buildSrcDoc } from "./vendor/sdk";
 import { WebView, type WebViewHandle } from "./webview";
@@ -93,19 +100,35 @@ function withDebugConsole(html: string): string {
 export function WebViewHost({
   appId,
   appName,
+  initialApp,
   onInfo,
+  onClose,
 }: {
   appId: string;
   appName?: string;
+  /** Known launch info, used for the loading skeleton. */
+  initialApp?: MiniAppLaunch;
   onInfo?: () => void;
+  /** Provided by the in-chat overlay; falls back to router navigation. */
+  onClose?: () => void;
 }) {
   const { baseUrl, user, httpClient } = useAuth();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  // Scope the cache to the signed-in user so an account switch cannot show a
+  // previous user's app page from memory.
+  const cacheKey = `${user?.id ?? "anon"}:${appId}`;
 
-  const [detail, setDetail] = useState<AppDetail | null>(null);
-  const [html, setHtml] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Read once: reopening a cached app renders the page immediately instead of
+  // flashing the loading skeleton.
+  const [initialCache] = useState(() => readAppCache(cacheKey));
+  const [detail, setDetail] = useState<AppDetail | null>(
+    initialCache?.detail ?? null,
+  );
+  const [html, setHtml] = useState<string | null>(initialCache?.html ?? null);
+  const [loading, setLoading] = useState(
+    !(initialCache?.detail && initialCache?.html),
+  );
   const [error, setError] = useState<string | null>(null);
   const [escaped, setEscaped] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -119,28 +142,79 @@ export function WebViewHost({
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setEscaped(false);
     setMenuOpen(false);
+    setEscaped(false);
+
+    const cached = readAppCache(cacheKey);
+    const hasCachedPage = Boolean(cached?.detail && cached?.html);
+    // The HTML snapshot may be reused inside the TTL; an explicit reload or a
+    // missing/stale snapshot refetches it.
+    const needHtml = !hasCachedPage || reloadKey > 0 || !appCacheIsFresh(cached);
+    const showSkeleton = !hasCachedPage;
+    if (showSkeleton) {
+      setLoading(true);
+    }
+    setError(null);
+
     void (async () => {
+      // Always refresh the detail: it carries the caller's permission and the
+      // page capability manifest, which the host bridge enforces locally.
+      // Skipping it would let a revoked capability outlive the dashboard change.
       try {
-        const [app, page] = await Promise.all([
-          getApp(httpClient, appId),
-          fetchAppHtml(httpClient, appId),
-        ]);
+        const app = await getApp(httpClient, appId);
+        if (cancelled) {
+          return;
+        }
+        writeAppCache(cacheKey, { detail: app });
+        setDetail(app);
+      } catch (err) {
+        if (cancelled) {
+          return;
+        }
+        if (isAppAccessLost(err)) {
+          // Removed member / deleted app: the cached page must go with it.
+          deleteAppCache(cacheKey);
+          setDetail(null);
+          setHtml(null);
+          setError(loginErrorMessage(err));
+          setLoading(false);
+          return;
+        }
+        console.log("[webview] detail refresh failed", appId, err);
+        if (showSkeleton) {
+          setError(loginErrorMessage(err));
+          setLoading(false);
+          return;
+        }
+        // Cached page + network hiccup: keep showing it.
+      }
+
+      if (!needHtml) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const page = await fetchAppHtml(httpClient, appId);
         if (cancelled) {
           return;
         }
         if (!page.trim()) {
           throw new Error("这个 MiniApp 还没有生成页面");
         }
-        console.log("[webview] loaded", appId, page.length);
-        setDetail(app);
-        setHtml(page);
+        writeAppCache(cacheKey, { html: page });
+        // Keep the WebView document stable when the bytes did not change.
+        setHtml((previous) => (previous === page ? previous : page));
       } catch (err) {
         if (!cancelled) {
-          setError(loginErrorMessage(err));
+          console.log("[webview] html load failed", appId, err);
+          if (isAppAccessLost(err)) {
+            deleteAppCache(cacheKey);
+            setDetail(null);
+            setHtml(null);
+            setError(loginErrorMessage(err));
+          } else if (showSkeleton) {
+            setError(loginErrorMessage(err));
+          }
         }
       } finally {
         if (!cancelled) {
@@ -148,16 +222,18 @@ export function WebViewHost({
         }
       }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [appId, baseUrl, user, httpClient, reloadKey]);
+  }, [appId, baseUrl, cacheKey, user, httpClient, reloadKey]);
 
+  const mediaPaths = detail?.media_paths ?? [];
+  const mediaKey = mediaPaths.join("\u0000");
   const wrapperDoc = useMemo(() => {
-    if (!html || !detail || !baseUrl) {
+    if (!html || !baseUrl) {
       return null;
     }
-    const mediaPaths = detail.media_paths ?? [];
     const preparedHtml = __DEV__
       ? withDebugConsole(withChromeInset(html))
       : withChromeInset(html);
@@ -168,7 +244,17 @@ export function WebViewHost({
       appDoc,
       buildWrapperCsp(mediaPaths, baseUrl),
     );
-  }, [html, detail, baseUrl]);
+    // A detail refresh usually only changes row counts; the document depends
+    // on the media allowlist, so keep `source` stable across those refreshes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html, baseUrl, mediaKey]);
+  // react-native-webview's Android manager reloads whenever the `source` prop
+  // is a new object reference. Reuse one object or every re-render (detail
+  // refresh, menu toggle) restarts the page and loses its state.
+  const webSource = useMemo(
+    () => (wrapperDoc && baseUrl ? { html: wrapperDoc, baseUrl } : null),
+    [wrapperDoc, baseUrl],
+  );
 
   const reportViolation = useCallback(
     (kind: string, directive: string, blockedURI: string) => {
@@ -259,12 +345,16 @@ export function WebViewHost({
 
   const closeMiniApp = useCallback(() => {
     setMenuOpen(false);
+    if (onClose) {
+      onClose();
+      return;
+    }
     if (router.canGoBack()) {
       router.back();
     } else {
       router.replace("/(tabs)/miniapp");
     }
-  }, [router]);
+  }, [onClose, router]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener(
@@ -294,13 +384,25 @@ export function WebViewHost({
     closeMiniApp();
   };
 
-  const title = detail?.name || appName || "MiniApp";
+  const title = detail?.name || appName || initialApp?.name || "MiniApp";
+  const loadingApp = detail ??
+    initialApp ?? { app_id: appId, name: title, has_preview: false };
 
   return (
     <View style={styles.root}>
       {loading ? (
         <View style={styles.center}>
-          <ActivityIndicator color={color.teal} />
+          <AppIcon
+            app={loadingApp}
+            httpClient={httpClient}
+            scopeKey={String(user?.id ?? "anon")}
+            size={64}
+          />
+          <Text style={styles.loadingName} numberOfLines={1}>
+            {title}
+          </Text>
+          <ActivityIndicator color={color.teal} style={styles.loadingSpinner} />
+          <Text style={styles.loadingHint}>正在打开小程序…</Text>
         </View>
       ) : error ? (
         <View style={styles.center}>
@@ -324,11 +426,11 @@ export function WebViewHost({
             <Text style={styles.retryText}>重新打开</Text>
           </Pressable>
         </View>
-      ) : wrapperDoc && baseUrl ? (
+      ) : webSource && baseUrl ? (
         <WebView
           key={reloadKey}
           ref={webRef}
-          source={{ html: wrapperDoc, baseUrl }}
+          source={webSource}
           originWhitelist={["about:blank", baseUrl]}
           onMessage={onMessage}
           onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
@@ -525,6 +627,16 @@ const styles = StyleSheet.create({
   },
   webview: { flex: 1, backgroundColor: color.white },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
+  loadingName: {
+    marginTop: 14,
+    maxWidth: 260,
+    fontSize: 16,
+    fontWeight: "600",
+    color: color.ink,
+    textAlign: "center",
+  },
+  loadingSpinner: { marginTop: 18 },
+  loadingHint: { marginTop: 8, fontSize: 12, color: color.muted },
   error: { color: color.danger, textAlign: "center", lineHeight: 21 },
   retry: {
     marginTop: 12,
