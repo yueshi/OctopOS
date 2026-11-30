@@ -67,6 +67,25 @@ def _message_text(msg: Any) -> str:
     return str(content or "").strip()
 
 
+def _sanitize_shared_prefix(messages: list[Any]) -> list[Any]:
+    """Text-only copy for a fork of a workspace-shared transcript."""
+    from langchain_core.messages import AIMessage, HumanMessage  # noqa: PLC0415
+
+    out: list[Any] = []
+    for msg in messages:
+        text = _message_text(msg)
+        if not text:
+            continue
+        mid = _msg_id(msg) or None
+        if _is_assistant_message(msg):
+            out.append(AIMessage(content=text, id=mid))
+        elif str(getattr(msg, "type", "") or "") in {"human", "user"} or (
+            isinstance(msg, dict) and str(msg.get("role") or "") == "user"
+        ):
+            out.append(HumanMessage(content=text, id=mid))
+    return out
+
+
 def _has_tool_calls(msg: Any) -> bool:
     if isinstance(msg, dict):
         calls = msg.get("tool_calls") or msg.get("tool_call_chunks")
@@ -190,6 +209,7 @@ async def fork_dashboard_thread(
     locale: str = "en",
     thread_message_repo: Any | None = None,
     history_archive: Any | None = None,
+    shared_read: bool = False,
 ) -> dict[str, Any]:
     """Create a dashboard thread seeded through the selected assistant reply."""
     from langchain_core.messages import message_to_dict, messages_from_dict  # noqa: PLC0415
@@ -220,6 +240,10 @@ async def fork_dashboard_thread(
     )
     # Include the selected assistant message (and any tool traffic before it).
     prefix = messages[: idx + 1]
+    if shared_read:
+        # A shared transcript never exposes thinking, tool payloads or
+        # attachments; the fork must not become a side door to them.
+        prefix = _sanitize_shared_prefix(prefix)
     prefix_projection_inputs: list[Any] | None = None
     if thread_message_repo is not None:
         from octop.infra.history.projection import (  # noqa: PLC0415

@@ -6,8 +6,19 @@ from typing import TYPE_CHECKING, Any, cast
 
 from octop_harness.backends.workspace import BackendWorkspace
 
-from octop.api.common.agent import require_agent_owner_row, require_agent_row
+from octop.api.common.agent import (
+    agent_access,
+    assert_agent_workspace_active,
+    require_agent_owner_row,
+    require_agent_row,
+)
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.gateway.media.backend_files import is_host_absolute_path
+from octop.infra.workspaces.access import (
+    WorkspacePathKind,
+    classify_workspace_path,
+    path_capability,
+)
 
 if TYPE_CHECKING:
     from octop_harness import HarnessAgent
@@ -34,6 +45,35 @@ def require_running_agent(server: Any, agent_id: str) -> HarnessAgent:
     return cast("HarnessAgent", server.app_runtime.agent_registry.get_agent(agent_id))
 
 
+def assert_agent_workspace_path(
+    row: Any,
+    *,
+    path: str,
+    write: bool,
+    user: Any,
+    server: Any,
+    as_user: int | None = None,
+) -> None:
+    """Authorize one agent-private workspace path (content/role/system/memory).
+
+    Host-absolute paths are not workspace content: only the agent creator and
+    platform admins may read or write them. Workspace members must use
+    workspace-relative paths, which is what the dashboard sends with
+    ``from_workspace=true``.
+    """
+    kind = (
+        WorkspacePathKind.SYSTEM if is_host_absolute_path(path) else classify_workspace_path(path)
+    )
+    capability = path_capability(kind, write=write)
+    if write:
+        assert_agent_workspace_active(row, server)
+    if not agent_access(row, user=user, server=server, as_user=as_user).allows(capability):
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            f"workspace path {path!r} requires {capability.value}",
+        )
+
+
 async def require_running_workspace(
     agent_id: str,
     *,
@@ -41,6 +81,8 @@ async def require_running_workspace(
     as_user: int | None,
     server: Any,
     owner_only: bool = False,
+    path: str | None = None,
+    write: bool = False,
 ) -> BackendWorkspace:
     """Auth-checked :class:`BackendWorkspace` for a running agent.
 
@@ -53,6 +95,15 @@ async def require_running_workspace(
     """
     checker = require_agent_owner_row if owner_only else require_agent_row
     row = checker(agent_id, user=user, as_user=as_user, server=server)
+    if path is not None:
+        assert_agent_workspace_path(
+            row,
+            path=path,
+            write=write,
+            user=user,
+            server=server,
+            as_user=as_user,
+        )
     try:
         return require_running_agent(server, agent_id).workspace
     except OctopError as exc:
@@ -75,6 +126,8 @@ async def require_agent_workspace(
     server: Any,
     as_user: int | None = None,
     owner_only: bool = False,
+    path: str | None = None,
+    write: bool = False,
 ) -> BackendWorkspace:
     """Auth-checked workspace even when the agent is stopped.
 
@@ -83,7 +136,16 @@ async def require_agent_workspace(
     artifact preview/download after a team member has finished a turn.
     """
     checker = require_agent_owner_row if owner_only else require_agent_row
-    checker(agent_id, user=user, as_user=as_user, server=server)
+    row = checker(agent_id, user=user, as_user=as_user, server=server)
+    if path is not None:
+        assert_agent_workspace_path(
+            row,
+            path=path,
+            write=write,
+            user=user,
+            server=server,
+            as_user=as_user,
+        )
     assert server.app_runtime is not None
     workspace = server.app_runtime.agent_registry.workspace_for_agent(agent_id)
     if workspace is None:

@@ -31,6 +31,9 @@ CAP_EXTERNAL_FETCH = "external.fetch"
 CAP_EXTERNAL_WRITE = "external.write"
 CAP_EVENTS_EMIT = "events.emit"
 CAP_SCHEDULES_MANAGE = "schedules.manage"
+CAP_WORKSPACE_READ = "workspace.read"
+CAP_ENTITY_READ = "entity.read"
+CAP_ENTITY_WRITE = "entity.write"
 
 ALL_CAPABILITIES: tuple[str, ...] = (
     CAP_DATA_READ,
@@ -47,6 +50,9 @@ ALL_CAPABILITIES: tuple[str, ...] = (
     CAP_EXTERNAL_WRITE,
     CAP_EVENTS_EMIT,
     CAP_SCHEDULES_MANAGE,
+    CAP_WORKSPACE_READ,
+    CAP_ENTITY_READ,
+    CAP_ENTITY_WRITE,
 )
 
 # Frozen at the capabilities that existed when the manifest shipped. Do not
@@ -174,6 +180,9 @@ __all__ = [
     "CAP_EXTERNAL_WRITE",
     "CAP_GAME_LAUNCH",
     "CAP_SCHEDULES_MANAGE",
+    "CAP_WORKSPACE_READ",
+    "CAP_ENTITY_READ",
+    "CAP_ENTITY_WRITE",
     "LEGACY_CAPABILITIES",
     "NEW_APP_CAPABILITIES",
     "describe",

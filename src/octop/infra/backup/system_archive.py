@@ -55,6 +55,7 @@ _WORKSPACES_DIR = "workspaces"
 _SKILL_PACKAGES_DIR = "skill-packages"
 _PLUGINS_DIR = "plugins"
 _KNOWLEDGE_DIR = "knowledge"
+_SHARED_WORKSPACES_DIR = "shared-workspaces"
 _MANIFEST_NAME = "manifest.json"
 _SQLITE_DB_ARC = f"{_DB_DIR}/octop.db"
 _PG_DUMP_ARC = f"{_DB_DIR}/octop.dump"
@@ -124,6 +125,20 @@ def _add_dir(
         ):
             continue
         tf.add(path, arcname=f"{arc_root}/{rel.as_posix()}")
+
+
+def _add_shared_workspaces(tf: tarfile.TarFile, src: Path) -> None:
+    """Pack the collaboration shared root as-is.
+
+    User content may legitimately contain directories named ``build`` or
+    ``dist``; do not apply the code-tree skip list here.
+    """
+    if not src.is_dir():
+        return
+    for path in sorted(src.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(src).as_posix()
+            tf.add(path, arcname=f"{_SHARED_WORKSPACES_DIR}/{rel}")
 
 
 def _system_files_path_from_row(row: Any) -> str:
@@ -319,6 +334,7 @@ def create_system_backup(
                                 agent_id,
                                 exc_info=True,
                             )
+                    _add_shared_workspaces(tf, paths.shared_workspaces_dir)
                 if include_skill_packages and paths.skill_packages_dir.is_dir():
                     _add_dir(
                         tf,
@@ -606,6 +622,18 @@ def restore_system_backup(
             shutil.copy2(src_file, dest)
             restored_workspaces += 1
 
+        restored_shared_workspace_files = 0
+        shared_archive = extracted / _SHARED_WORKSPACES_DIR
+        if shared_archive.is_dir():
+            # The archive also restores ``workspace_files``, so replace the
+            # whole shared root to keep bytes and index from the same point in
+            # time. Older archives without this directory leave it untouched.
+            restored_shared_workspace_files = _replace_tree_from_archive(
+                extracted,
+                paths.shared_workspaces_dir,
+                _SHARED_WORKSPACES_DIR,
+            )
+
         restored_skill_package_files = 0
         if manifest.includes_skill_packages:
             restored_skill_package_files = _replace_tree_from_archive(
@@ -640,6 +668,7 @@ def restore_system_backup(
         "octop_version": manifest.octop_version,
         "agents": len(manifest.agents),
         "workspace_files": restored_workspaces,
+        "shared_workspace_files": restored_shared_workspace_files,
         "skill_package_files": restored_skill_package_files,
         "plugin_files": restored_plugin_files,
         "knowledge_files": restored_knowledge_files,

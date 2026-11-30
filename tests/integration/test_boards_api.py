@@ -160,3 +160,65 @@ async def test_board_name_validation(
     r = await client.post("/api/boards", headers=alice_auth, json={"name": "   "})
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "BOARD_NAME_INVALID"
+
+
+async def test_workspace_board_share_flow(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    assert srv.services is not None
+    app_id = _app_id(srv, "alice", agent_id, "Tracker")
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert bob is not None
+    srv.services.light_app_repo.upsert_collaborator(app_id, bob.id, "view")
+
+    r = await client.post("/api/workspaces", headers=alice_auth, json={"name": "Board team"})
+    assert r.status_code == 201, r.text
+    ws_id = r.json()["workspace_id"]
+    r = await client.post(
+        f"/api/workspaces/{ws_id}/members",
+        headers=alice_auth,
+        json={"username": "bob", "role": "member"},
+    )
+    assert r.status_code == 201, r.text
+
+    r = await client.post("/api/boards", headers=alice_auth, json={"name": "Home"})
+    board_id = r.json()["board_id"]
+    r = await client.put(
+        f"/api/boards/{board_id}/layout",
+        headers=alice_auth,
+        json={"version": 1, "items": [_item(app_id)]},
+    )
+    assert r.status_code == 200, r.text
+
+    r = await client.post(
+        f"/api/boards/{board_id}/share",
+        headers=alice_auth,
+        json={"workspace_id": ws_id},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["visibility"] == "workspace"
+    assert r.json()["workspace_id"] == ws_id
+
+    r = await client.get(f"/api/workspaces/{ws_id}/boards", headers=bob_auth)
+    assert r.status_code == 200, r.text
+    listed = r.json()
+    assert [item["board_id"] for item in listed] == [board_id]
+    assert [item["app_id"] for item in listed[0]["layout"]["items"]] == [app_id]
+
+    r = await client.get(f"/api/boards/{board_id}", headers=bob_auth)
+    assert r.status_code == 200, r.text
+
+    r = await client.delete(f"/api/boards/{board_id}/share", headers=bob_auth)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "BOARD_FORBIDDEN"
+
+    r = await client.delete(f"/api/boards/{board_id}/share", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["visibility"] == "private"
+
+    r = await client.get(f"/api/workspaces/{ws_id}/boards", headers=bob_auth)
+    assert r.json() == []
+    r = await client.get(f"/api/boards/{board_id}", headers=bob_auth)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "BOARD_FORBIDDEN"

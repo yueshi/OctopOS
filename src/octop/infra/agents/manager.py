@@ -412,6 +412,10 @@ def validate_custom_agent_id(agent_id: str) -> str:
             "starting and ending with a letter or digit",
         )
     lowered = agent_id.lower()
+    if lowered.startswith("ws_"):
+        # ``ws_`` is the collaboration-workspace id namespace; an agent id in
+        # it would collide with workspace roots and path-based lookups.
+        raise OctopError(ErrorCode.AGENT_ID_INVALID, "agent id must not start with 'ws_'")
     if lowered in _RESERVED_AGENT_IDS:
         raise OctopError(ErrorCode.AGENT_ID_INVALID, f"agent id {agent_id!r} is reserved")
     return agent_id
@@ -448,6 +452,8 @@ class AgentCreateSpec:
     config: dict[str, Any] = field(default_factory=dict)
     kind: str = "expert"
     member_ids: list[str] = field(default_factory=list)
+    workspace_id: str | None = None
+    workspace_shared: bool = False
 
 
 def _sanitize_bound_mcp_tools(agent: Any) -> None:
@@ -867,6 +873,37 @@ class AgentManager:
             else:
                 raw_mcp = profile.get("mcp_servers")
                 mcp_servers_json = raw_mcp if isinstance(raw_mcp, str) else None
+            # P1: every user-owned agent starts in its creator's personal
+            # workspace. Team hosts also live there; team access stays on the
+            # existing team path. System agents (user_id=None) keep NULL.
+            workspace_id = spec.workspace_id
+            if workspace_id is None and spec.user_id is not None:
+                workspace = self._repos.workspace_repo.ensure_personal_workspace(spec.user_id)
+                workspace_id = workspace.workspace_id if workspace is not None else None
+            workspace = (
+                self._repos.workspace_repo.get(workspace_id) if workspace_id is not None else None
+            )
+            if workspace_id is not None and workspace is None:
+                raise OctopError(
+                    ErrorCode.WORKSPACE_NOT_FOUND,
+                    f"workspace {workspace_id!r} not found",
+                )
+            agent_kind = spec.kind if spec.kind in {"expert", "team"} else "expert"
+            if agent_kind == "team" and (spec.is_shared or spec.workspace_shared):
+                raise OctopError(
+                    ErrorCode.TEAM_NOT_SHAREABLE,
+                    "teams cannot be shared",
+                )
+            if spec.workspace_shared and (workspace is None or workspace.kind != "team"):
+                raise OctopError(
+                    ErrorCode.WORKSPACE_PERSONAL_IMMUTABLE,
+                    "workspace sharing is only available in team workspaces",
+                )
+            if spec.is_shared and workspace is not None and workspace.kind == "team":
+                raise OctopError(
+                    ErrorCode.TEAM_NOT_SHAREABLE,
+                    "team workspaces do not support platform-level sharing",
+                )
             self._repos.agent_repo.create(
                 agent_id=agent_id,
                 user_id=spec.user_id,
@@ -890,7 +927,9 @@ class AgentManager:
                 ),
                 knowledge_base_ids=knowledge_ids_json,
                 mcp_servers=mcp_servers_json,
-                kind=spec.kind if spec.kind in {"expert", "team"} else "expert",
+                kind=agent_kind,
+                workspace_id=workspace_id,
+                workspace_shared=spec.workspace_shared,
             )
             row = self._repos.agent_repo.get(agent_id)
             assert row is not None
@@ -1106,6 +1145,27 @@ class AgentManager:
         if shared and is_team_agent(existing):
             raise OctopError(ErrorCode.TEAM_NOT_SHAREABLE, "teams cannot be shared")
         self._repos.agent_repo.set_shared(agent_id, shared)
+        row = self._repos.agent_repo.get(agent_id)
+        if row is None:
+            raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+        return row
+
+    async def set_workspace_shared(
+        self, agent_id: str, shared: bool, *, actor: str | None = None
+    ) -> AgentRow:
+        """Toggle workspace-level sharing; platform ``is_shared`` is untouched."""
+        existing = self._repos.agent_repo.get(agent_id)
+        if existing is None:
+            raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+        if shared and (getattr(existing, "kind", "expert") or "expert") == "team":
+            raise OctopError(ErrorCode.TEAM_NOT_SHAREABLE, "teams cannot be shared")
+        self._repos.agent_repo.set_workspace_shared(agent_id, shared)
+        self._repos.audit_repo.write(
+            actor=actor,
+            action="agent.workspace_share" if shared else "agent.workspace_unshare",
+            target=agent_id,
+            workspace_id=getattr(existing, "workspace_id", None),
+        )
         row = self._repos.agent_repo.get(agent_id)
         if row is None:
             raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
@@ -3999,6 +4059,43 @@ class AgentManager:
                 {tool.name for tool in app_tools} - tools_disabled_set(cfg)
             )
 
+        workspace_file_tools: list[Any] = []
+        home_workspace_id = getattr(row, "workspace_id", None)
+        if not team_host and home_workspace_id:
+            from octop.infra.db.repos.workspaces import WORKSPACE_KIND_TEAM  # noqa: PLC0415
+            from octop.infra.db.services import SharedServices  # noqa: PLC0415
+            from octop.infra.ontology.tools import build_entity_tools  # noqa: PLC0415
+            from octop.infra.workspaces.memory_tools import (  # noqa: PLC0415
+                build_workspace_memory_tools,
+            )
+            from octop.infra.workspaces.tools import (  # noqa: PLC0415
+                build_workspace_file_tools,
+            )
+
+            home_workspace = self._repos.workspace_repo.get(str(home_workspace_id))
+            if home_workspace is not None and home_workspace.kind == WORKSPACE_KIND_TEAM:
+                shared_services = SharedServices(
+                    paths=self._paths, config=self._config, repos=self._repos
+                )
+                workspace_file_tools = build_workspace_file_tools(
+                    services=shared_services,
+                    workspace_id=home_workspace.workspace_id,
+                )
+                workspace_file_tools.extend(
+                    build_workspace_memory_tools(
+                        services=shared_services,
+                        workspace_id=home_workspace.workspace_id,
+                        agent_id=row.agent_id,
+                    )
+                )
+                workspace_file_tools.extend(
+                    build_entity_tools(
+                        services=shared_services,
+                        workspace_id=home_workspace.workspace_id,
+                        agent_id=row.agent_id,
+                    )
+                )
+
         team_board_tools: list[Any] = []
         if team_host or autonomous:
             from octop.infra.agents.teams import (  # noqa: PLC0415
@@ -4101,6 +4198,7 @@ class AgentManager:
                     *knowledge_tools,
                     *mobile_tools,
                     *app_tools,
+                    *workspace_file_tools,
                     *team_board_tools,
                     *team_drive_tools,
                     *team_ask_tools,
@@ -4171,6 +4269,7 @@ class AgentManager:
         merged_tools.extend(knowledge_tools)
         merged_tools.extend(mobile_tools)
         merged_tools.extend(app_tools)
+        merged_tools.extend(workspace_file_tools)
         merged_tools.extend(team_board_tools)
         merged_tools.extend(team_drive_tools)
         merged_tools.extend(team_ask_tools)

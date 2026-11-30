@@ -149,6 +149,11 @@ class BoardView:
     version: int
     created_at: int
     updated_at: int
+    owner_user_id: int = 0
+    workspace_id: str | None = None
+    visibility: str = "private"
+    shared_by: int | None = None
+    shared_at: int | None = None
 
     @property
     def item_count(self) -> int:
@@ -161,11 +166,13 @@ class BoardService:
         *,
         board_repo: LightAppBoardRepo,
         app_repo: LightAppRepo,
+        workspace_repo: Any | None = None,
     ) -> None:
         self._board_repo = board_repo
         self._app_repo = app_repo
+        self._workspace_repo = workspace_repo
 
-    def _get(self, board_id: str, user_id: int, *, is_admin: bool) -> LightAppBoardRow:
+    def _get_owner(self, board_id: str, user_id: int, *, is_admin: bool) -> LightAppBoardRow:
         row = self._board_repo.get(board_id)
         if row is None:
             raise OctopError(ErrorCode.BOARD_NOT_FOUND, "board not found")
@@ -173,22 +180,118 @@ class BoardService:
             raise OctopError(ErrorCode.BOARD_FORBIDDEN, "board not owned by user")
         return row
 
-    def view(self, row: LightAppBoardRow) -> BoardView:
+    def _member(self, workspace_id: str | None, user_id: int) -> bool:
+        if not workspace_id or self._workspace_repo is None:
+            return False
+        workspace = self._workspace_repo.get(workspace_id)
+        if workspace is None or workspace.kind != "team":
+            return False
+        member = self._workspace_repo.get_member(workspace_id, user_id)
+        return member is not None and member.status == "active"
+
+    def _app_accessible(self, app_id: str, user_id: int, workspace_id: str | None) -> bool:
+        app = self._app_repo.get(app_id)
+        if app is None:
+            return False
+        if app.owner_user_id == user_id:
+            return True
+        if self._app_repo.permission_for(app.app_id, user_id) is not None:
+            return True
+        return bool(workspace_id) and getattr(app, "workspace_id", None) == workspace_id
+
+    def _filtered_layout(self, row: LightAppBoardRow, user_id: int) -> dict[str, Any]:
+        layout = parse_layout(row.layout_json)
+        items = [
+            item
+            for item in layout["items"]
+            if self._app_accessible(item["app_id"], user_id, row.workspace_id)
+        ]
+        return {"version": layout["version"], "items": items}
+
+    def _get_read(self, board_id: str, user_id: int, *, is_admin: bool) -> LightAppBoardRow:
+        row = self._board_repo.get(board_id)
+        if row is None:
+            raise OctopError(ErrorCode.BOARD_NOT_FOUND, "board not found")
+        if row.owner_user_id == user_id or is_admin:
+            return row
+        if row.visibility == "workspace" and self._member(row.workspace_id, user_id):
+            return row
+        raise OctopError(ErrorCode.BOARD_FORBIDDEN, "board not shared with this user")
+
+    def view(self, row: LightAppBoardRow, *, reader_id: int | None = None) -> BoardView:
+        layout = (
+            parse_layout(row.layout_json)
+            if reader_id is None or row.owner_user_id == reader_id
+            else self._filtered_layout(row, reader_id)
+        )
         return BoardView(
             board_id=row.board_id,
             name=row.name,
             description=row.description,
-            layout=parse_layout(row.layout_json),
+            layout=layout,
             version=row.version,
             created_at=row.created_at,
             updated_at=row.updated_at,
+            owner_user_id=row.owner_user_id,
+            workspace_id=row.workspace_id,
+            visibility=row.visibility,
+            shared_by=row.shared_by,
+            shared_at=row.shared_at,
         )
 
     def get(self, board_id: str, *, user_id: int, is_admin: bool) -> BoardView:
-        return self.view(self._get(board_id, user_id, is_admin=is_admin))
+        row = self._get_read(board_id, user_id, is_admin=is_admin)
+        return self.view(row, reader_id=user_id)
 
     def list_boards(self, user_id: int) -> list[BoardView]:
-        return [self.view(row) for row in self._board_repo.list_for_owner(user_id)]
+        return [
+            self.view(row, reader_id=user_id) for row in self._board_repo.list_for_owner(user_id)
+        ]
+
+    def list_workspace_boards(self, workspace_id: str, user_id: int) -> list[BoardView]:
+        if not self._member(workspace_id, user_id):
+            raise OctopError(
+                ErrorCode.BOARD_FORBIDDEN,
+                "not an active member of this workspace",
+            )
+        return [
+            self.view(row, reader_id=user_id)
+            for row in self._board_repo.list_shared_for_workspace(workspace_id)
+        ]
+
+    def share(
+        self,
+        board_id: str,
+        *,
+        user_id: int,
+        is_admin: bool,
+        workspace_id: str,
+    ) -> BoardView:
+        row = self._get_owner(board_id, user_id, is_admin=is_admin)
+        workspace = (
+            self._workspace_repo.get(workspace_id) if self._workspace_repo is not None else None
+        )
+        if workspace is None or workspace.kind != "team":
+            raise OctopError(ErrorCode.BOARD_FORBIDDEN, "board workspace is invalid")
+        if workspace.status == "archived":
+            raise OctopError(ErrorCode.WORKSPACE_ARCHIVED, "workspace is archived and read-only")
+        if not self._member(workspace_id, user_id):
+            raise OctopError(ErrorCode.BOARD_FORBIDDEN, "not a workspace member")
+        layout = parse_layout(row.layout_json)
+        for item in layout["items"]:
+            if not self._app_accessible(item["app_id"], row.owner_user_id, workspace_id):
+                raise _invalid(
+                    f"MiniApp is not accessible: {item['app_id']}",
+                    app_id=item["app_id"],
+                )
+        if not self._board_repo.share(row.board_id, workspace_id=workspace_id, shared_by=user_id):
+            raise OctopError(ErrorCode.BOARD_NOT_FOUND, "board not found")
+        return self.view(self._board_repo.get(row.board_id) or row, reader_id=user_id)
+
+    def unshare(self, board_id: str, *, user_id: int, is_admin: bool) -> BoardView:
+        row = self._get_owner(board_id, user_id, is_admin=is_admin)
+        self._board_repo.unshare(row.board_id)
+        return self.view(self._board_repo.get(row.board_id) or row, reader_id=user_id)
 
     def create(self, *, user_id: int, name: str, description: str = "") -> BoardView:
         row = self._board_repo.create(
@@ -207,7 +310,7 @@ class BoardService:
         name: str | None = None,
         description: str | None = None,
     ) -> BoardView:
-        row = self._get(board_id, user_id, is_admin=is_admin)
+        row = self._get_owner(board_id, user_id, is_admin=is_admin)
         self._board_repo.update_metadata(
             row.board_id,
             name=_clean_name(name) if name is not None else None,
@@ -216,7 +319,7 @@ class BoardService:
         return self.view(self._board_repo.get(row.board_id) or row)
 
     def delete(self, board_id: str, *, user_id: int, is_admin: bool) -> None:
-        row = self._get(board_id, user_id, is_admin=is_admin)
+        row = self._get_owner(board_id, user_id, is_admin=is_admin)
         self._board_repo.delete(row.board_id)
 
     def set_layout(
@@ -228,7 +331,7 @@ class BoardService:
         items: object,
         expected_version: int,
     ) -> BoardView:
-        row = self._get(board_id, user_id, is_admin=is_admin)
+        row = self._get_owner(board_id, user_id, is_admin=is_admin)
         layout = validate_layout(items)
         for item in layout["items"]:
             app = self._app_repo.get(item["app_id"])

@@ -251,6 +251,7 @@ class LdapAuthService:
             return self._cached_or_row(concurrent)
         if policies:
             self._services.user_policy_repo.merge(uid, dict(policies))
+        self._services.workspace_repo.ensure_personal_workspace(uid)
         self._services.user_repo.upsert_sso_identity(
             uid, provider_id=row.id, subject=identity.subject
         )

@@ -12,13 +12,14 @@ from fastapi.responses import Response, StreamingResponse
 from octop_harness.backends.utils import BackendOperationNotSupportedError
 from pydantic import BaseModel, Field
 
-from octop.api.common.agent import require_agent_row
+from octop.api.common.agent import agent_access, require_agent_row
 from octop.api.common.agent_workspace import (
     agent_facing_workspace_dir,
     resolve_agent_workspace_dir,
 )
 from octop.api.common.content_disposition import content_disposition
 from octop.api.common.workspace import (
+    assert_agent_workspace_path,
     coerce_read_content,
     file_info_to_dict,
     normalize_preview_rel,
@@ -43,6 +44,11 @@ from octop.infra.gateway.media.backend_files import (
     resolve_preview_payload,
 )
 from octop.infra.utils.doc_edit import DocConverter, get_doc_converter
+from octop.infra.workspaces.access import (
+    AgentCapability,
+    WorkspacePathKind,
+    classify_workspace_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +101,29 @@ def _agent_id_from_media_source(source: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _filter_visible_entries(
+    rows: list[dict[str, Any]],
+    *,
+    row: Any,
+    user: Any,
+    server: Any,
+    as_user: int | None,
+) -> list[dict[str, Any]]:
+    """Hide system/user-memory entries the caller cannot read."""
+    access = agent_access(row, user=user, server=server, as_user=as_user)
+    out: list[dict[str, Any]] = []
+    for item in rows:
+        kind = classify_workspace_path(str(item.get("path") or ""))
+        if kind is WorkspacePathKind.SYSTEM and not access.allows(AgentCapability.READ_SYSTEM):
+            continue
+        if kind is WorkspacePathKind.USER_MEMORY and not access.allows(
+            AgentCapability.READ_USER_MEMORY
+        ):
+            continue
+        out.append(item)
+    return out
+
+
 def _workspace_io_path(path: str, *, from_workspace: bool = False) -> str:
     """Resolve an API path for ``BackendWorkspace``.
 
@@ -140,22 +169,33 @@ async def list_tree(
 ) -> list[dict[str, Any]]:
     """Single-level directory listing under ``path`` (works while stopped).
 
-    Read-only browsing is owner-only, but unlike mutations it does not require
-    the harness agent to be running: the workspace backend can be rebuilt from
-    the agent row.
+    Members and viewers with access to a workspace-shared agent may browse
+    ordinary content; system files and user memory stay creator-only. Unlike
+    mutations, browsing does not require the harness agent to be running: the
+    workspace backend can be rebuilt from the agent row.
     """
-    ws = await require_agent_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
-    )
+    agent_row = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    assert_agent_workspace_path(
+        agent_row,
+        path=io_path,
+        write=False,
+        user=user,
+        server=server,
+        as_user=as_user,
+    )
+    ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     result = await ws.als(io_path)
     if result is None:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot list {path!r}")
     entries = getattr(result, "entries", None) or []
     rows = [file_info_to_dict(f) for f in entries]
     if not is_host_absolute_path(io_path):
-        for row in rows:
-            row["path"] = reanchor_entry_path(str(row.get("path") or ""), parent=io_path)
+        for entry_row in rows:
+            entry_row["path"] = reanchor_entry_path(
+                str(entry_row.get("path") or ""), parent=io_path
+            )
+    rows = _filter_visible_entries(rows, row=agent_row, user=user, server=server, as_user=as_user)
     return dedupe_tree_rows(rows, parent=io_path)
 
 
@@ -277,7 +317,9 @@ async def create_preview_session(
 ) -> PreviewSessionOut:
     """Issue a scoped preview token for one workspace HTML file or directory."""
     rel = normalize_preview_rel(body.path)
-    ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
+    ws = await require_agent_workspace(
+        agent_id, user=user, as_user=as_user, server=server, path=rel
+    )
     try:
         if rel.casefold().endswith((".html", ".htm")):
             root = posixpath.dirname(rel) or "."
@@ -341,8 +383,11 @@ async def read_file(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Read a UTF-8 text file."""
-    ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
-    content = await ws.aread_text(_workspace_io_path(path, from_workspace=from_workspace))
+    io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    ws = await require_agent_workspace(
+        agent_id, user=user, as_user=as_user, server=server, path=io_path
+    )
+    content = await ws.aread_text(io_path)
     if content is None:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot read {path!r}")
     return {"path": path, "content": coerce_read_content(content)}
@@ -359,8 +404,10 @@ async def write_file(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Overwrite ``path`` with ``body.content`` (text)."""
+    _ = from_workspace  # Mutations always use workspace-relative paths.
+    rel = _assert_workspace_mutable(path)
     ws = await require_running_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
+        agent_id, user=user, as_user=as_user, server=server, path=rel, write=True
     )
     converter = get_doc_converter(path)
     if converter is not None:
@@ -378,7 +425,7 @@ async def write_file(
     else:
         data = body.content.encode("utf-8")
     try:
-        await ws.aupload_bytes(_workspace_io_path(path, from_workspace=from_workspace), data)
+        await ws.aupload_bytes(rel, data)
     except Exception as exc:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot write {path!r}: {exc}") from exc
     return {"path": path, "size": len(data)}
@@ -409,7 +456,7 @@ async def mkdir_workspace_dir(
     _ = from_workspace  # API surface; mutations always use workspace-relative paths.
     rel = _assert_workspace_mutable(path)
     ws = await require_running_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
+        agent_id, user=user, as_user=as_user, server=server, path=rel, write=True
     )
     try:
         await ws.amkdir(rel)
@@ -439,7 +486,7 @@ async def delete_workspace_file(
     _ = from_workspace
     rel = _assert_workspace_mutable(path)
     ws = await require_running_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
+        agent_id, user=user, as_user=as_user, server=server, path=rel, write=True
     )
     try:
         await ws.adelete(rel)
@@ -468,9 +515,17 @@ async def move_workspace_file(
     _ = from_workspace
     src = _assert_workspace_mutable(path)
     dest = _assert_workspace_mutable(body.destination)
-    ws = await require_running_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
-    )
+    agent_row = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    for candidate in (src, dest):
+        assert_agent_workspace_path(
+            agent_row,
+            path=candidate,
+            write=True,
+            user=user,
+            server=server,
+            as_user=as_user,
+        )
+    ws = await require_running_workspace(agent_id, user=user, as_user=as_user, server=server)
     try:
         await ws.amove(src, dest)
     except Exception as exc:
@@ -490,16 +545,15 @@ async def upload_file(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Upload a binary file via multipart ``file=@...``."""
-    ws = await require_running_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
-    )
+    _ = from_workspace  # Mutations always use workspace-relative paths.
     target = path or f"/{file.filename or 'upload.bin'}"
+    rel = _assert_workspace_mutable(target)
+    ws = await require_running_workspace(
+        agent_id, user=user, as_user=as_user, server=server, path=rel, write=True
+    )
     data = await file.read()
     try:
-        await ws.aupload_bytes(
-            _workspace_io_path(target, from_workspace=from_workspace),
-            data,
-        )
+        await ws.aupload_bytes(rel, data)
     except Exception as exc:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot upload to {target!r}: {exc}") from exc
     return {"path": target, "size": len(data)}
@@ -521,8 +575,10 @@ async def download_file(
     outputs (Desktop, ``~/.octop/agents/…``, workspace tree) but denied for
     sensitive system roots (``/etc``, ``.harness-browser``, ``.octop-browser``, Windows system dirs).
     """
-    ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    ws = await require_agent_workspace(
+        agent_id, user=user, as_user=as_user, server=server, path=io_path
+    )
     if is_host_absolute_path(io_path) and not is_allowed_host_download_abs_path(
         io_path,
         workspace=ws.workspace_dir,
@@ -555,8 +611,10 @@ async def read_doc(
 ) -> dict[str, Any]:
     """Read an editable document (e.g. ``.docx``) as Markdown for online editing."""
     converter = _ensure_editable_doc(path)
-    ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    ws = await require_agent_workspace(
+        agent_id, user=user, as_user=as_user, server=server, path=io_path
+    )
     try:
         blob = await ws.adownload_bytes(io_path)
     except PermissionError as exc:
@@ -587,7 +645,9 @@ async def write_doc(
     _ = from_workspace  # Mutations always use workspace-relative paths.
     rel = _assert_workspace_mutable(path)
     converter = _ensure_editable_doc(path)
-    ws = await require_running_workspace(agent_id, user=user, as_user=as_user, server=server)
+    ws = await require_running_workspace(
+        agent_id, user=user, as_user=as_user, server=server, path=rel, write=True
+    )
     try:
         data = converter.from_markdown(body.content)
     except Exception as exc:
@@ -618,7 +678,15 @@ async def preview_media(
     """Stream an image or video inline for dashboard tool-result previews."""
     path_agent = _agent_id_from_media_source(source)
     effective_agent = path_agent or agent_id
-    ws = await require_agent_workspace(effective_agent, user=user, as_user=as_user, server=server)
+    source_path = source
+    if source.startswith("file://"):
+        resolved = backend_workspace_path(source)
+        if resolved is None:
+            raise OctopError(ErrorCode.FORBIDDEN, f"cannot preview {source!r}")
+        source_path = resolved
+    ws = await require_agent_workspace(
+        effective_agent, user=user, as_user=as_user, server=server, path=source_path
+    )
     payload = await resolve_preview_payload(
         source=source,
         workspace=ws,
@@ -653,10 +721,17 @@ async def glob_files(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
-    ws = await require_running_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
-    )
+    agent_row = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
     root = _workspace_io_path(path, from_workspace=from_workspace)
+    assert_agent_workspace_path(
+        agent_row,
+        path=root,
+        write=False,
+        user=user,
+        server=server,
+        as_user=as_user,
+    )
+    ws = await require_running_workspace(agent_id, user=user, as_user=as_user, server=server)
     if pattern in ("**/*.md", "*.md") and root == ".":
         ls_result = await ws.als(".")
         if ls_result is None:
@@ -670,12 +745,20 @@ async def glob_files(
             entry_path = str(row.get("path") or "")
             if entry_path.endswith(".md"):
                 matches.append(row)
-        return matches
+        return _filter_visible_entries(
+            matches, row=agent_row, user=user, server=server, as_user=as_user
+        )
     glob_result = await ws.aglob(pattern, root)
     if glob_result is None:
         raise OctopError(ErrorCode.NOT_FOUND, "glob failed")
     matches = getattr(glob_result, "matches", None) or []
-    return [file_info_to_dict(item) for item in matches]
+    return _filter_visible_entries(
+        [file_info_to_dict(item) for item in matches],
+        row=agent_row,
+        user=user,
+        server=server,
+        as_user=as_user,
+    )
 
 
 @router.get("/agents/{agent_id}/workspace/grep")
@@ -688,14 +771,24 @@ async def grep_files(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
-    ws = await require_running_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
+    agent_row = require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    root = _workspace_io_path(path, from_workspace=from_workspace)
+    assert_agent_workspace_path(
+        agent_row,
+        path=root,
+        write=False,
+        user=user,
+        server=server,
+        as_user=as_user,
     )
-    result = await ws.agrep(pattern, _workspace_io_path(path, from_workspace=from_workspace))
+    ws = await require_running_workspace(agent_id, user=user, as_user=as_user, server=server)
+    result = await ws.agrep(pattern, root)
     if result is None:
         raise OctopError(ErrorCode.NOT_FOUND, "grep failed")
-    matches = getattr(result, "matches", None) or []
-    return [dict(m) for m in matches]
+    matches = [dict(m) for m in getattr(result, "matches", None) or []]
+    return _filter_visible_entries(
+        matches, row=agent_row, user=user, server=server, as_user=as_user
+    )
 
 
 _MAX_WORKSPACE_ARCHIVE_BYTES = 200 * 1024 * 1024

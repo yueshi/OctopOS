@@ -8,13 +8,27 @@ and permission checks do not need to touch every agent workspace.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, map_rows, now_ts, partial_updates
 from octop.infra.utils.ulid import new_short_id
+
+# Called inside the row-write transaction: (conn, row_id, new, old, deleted).
+EntityRowHook = Callable[[Any, str, dict[str, str], dict[str, str] | None, bool], None]
+
+
+def _parse_row_values(raw: Any) -> dict[str, str]:
+    try:
+        parsed = json.loads(str(raw or "{}"))
+    except (TypeError, ValueError):
+        return {}
+    return (
+        {str(key): str(value) for key, value in parsed.items()} if isinstance(parsed, dict) else {}
+    )
+
 
 PERMISSION_VIEW = "view"
 PERMISSION_EDIT_DATA = "edit_data"
@@ -44,9 +58,14 @@ class LightAppRow:
     setup_plan_id: str | None
     created_at: int
     updated_at: int
+    workspace_id: str | None = None
+    workspace_default_role: str = "view"
 
     @classmethod
     def from_row(cls, r: DbRow) -> LightAppRow:
+        keys = set(r.keys())
+        workspace_id = r["workspace_id"] if "workspace_id" in keys else None
+        default_role = r["workspace_default_role"] if "workspace_default_role" in keys else None
         return cls(
             app_id=str(r["app_id"]),
             pk=int(r["id"]),
@@ -66,6 +85,8 @@ class LightAppRow:
             setup_plan_id=(str(r["setup_plan_id"]) if r["setup_plan_id"] is not None else None),
             created_at=int(r["created_at"]),
             updated_at=int(r["updated_at"]),
+            workspace_id=str(workspace_id) if workspace_id else None,
+            workspace_default_role=str(default_role or "view"),
         )
 
 
@@ -114,6 +135,11 @@ class LightAppTableRow:
     created_at: int
     updated_at: int
     member_visible: bool = False
+    entity_type: str | None = None
+    entity_mode: str = "none"
+    entity_key_json: str = "[]"
+    entity_map_json: str = "{}"
+    entity_ontology_version: int | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> LightAppTableRow:
@@ -135,6 +161,21 @@ class LightAppTableRow:
             member_visible=bool(int(r["member_visible"] or 0))
             if "member_visible" in keys
             else False,
+            entity_type=str(r["entity_type"])
+            if "entity_type" in keys and r["entity_type"]
+            else None,
+            entity_mode=str(r["entity_mode"] or "none") if "entity_mode" in keys else "none",
+            entity_key_json=str(r["entity_key_json"] or "[]")
+            if "entity_key_json" in keys
+            else "[]",
+            entity_map_json=str(r["entity_map_json"] or "{}")
+            if "entity_map_json" in keys
+            else "{}",
+            entity_ontology_version=(
+                int(r["entity_ontology_version"])
+                if "entity_ontology_version" in keys and r["entity_ontology_version"] is not None
+                else None
+            ),
         )
 
 
@@ -344,19 +385,25 @@ class LightAppRepo:
         storage_version: int = 1,
         capabilities_json: str = "",
         setup_plan_id: str | None = None,
+        workspace_id: str | None = None,
+        workspace_default_role: str = "view",
     ) -> LightAppRow:
         if setup_plan_id:
             existing = self.get_by_setup_plan_id(setup_plan_id)
             if existing is not None:
                 return existing
         app_id = app_id or self.allocate_id()
+        default_role = (
+            workspace_default_role if workspace_default_role in {"view", "edit_data"} else "view"
+        )
         ts = now_ts()
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO light_apps("
                 "app_id, agent_id, owner_user_id, name, description, row_count, "
-                "storage_version, capabilities_json, setup_plan_id, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
+                "storage_version, capabilities_json, setup_plan_id, workspace_id, "
+                "workspace_default_role, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     app_id,
                     agent_id,
@@ -366,6 +413,8 @@ class LightAppRepo:
                     storage_version,
                     capabilities_json,
                     setup_plan_id,
+                    workspace_id,
+                    default_role,
                     ts,
                     ts,
                 ),
@@ -390,6 +439,14 @@ class LightAppRepo:
                 (setup_plan_id,),
             ).fetchone()
         return LightAppRow.from_row(r) if r else None
+
+    def list_by_workspace(self, workspace_id: str) -> list[LightAppRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM light_apps WHERE workspace_id = ? ORDER BY updated_at DESC",
+                (workspace_id,),
+            ).fetchall()
+        return map_rows(rows, LightAppRow)
 
     def list_owned(self, owner_user_id: int) -> list[LightAppRow]:
         with self._db.connect() as conn:
@@ -441,6 +498,22 @@ class LightAppRepo:
                 (agent_id, now_ts(), app_id),
             )
 
+    def set_owner(self, app_id: str, owner_user_id: int) -> None:
+        """Transfer app ownership (member removal / explicit handover)."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE light_apps SET owner_user_id = ?, updated_at = ? WHERE app_id = ?",
+                (owner_user_id, now_ts(), app_id),
+            )
+
+    def set_workspace_default_role(self, app_id: str, role: str) -> None:
+        clean = role if role in {"view", "edit_data"} else "view"
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE light_apps SET workspace_default_role = ?, updated_at = ? WHERE app_id = ?",
+                (clean, now_ts(), app_id),
+            )
+
     # ----- data rows (v2 storage) -----
 
     def append_data_row(
@@ -456,6 +529,7 @@ class LightAppRepo:
         created_by: int | None = None,
         row_owner_user_id: int | None = None,
         row_id: str | None = None,
+        entity_hook: EntityRowHook | None = None,
     ) -> tuple[int, LightAppDataRow]:
         """Insert one row, or return the existing row for an idempotent retry."""
         ts = now_ts()
@@ -469,9 +543,10 @@ class LightAppRepo:
                     (app_id, client_request_id),
                 ).fetchone()
                 if existing is not None:
-                    return self._row_index(conn, app_id, table_key, int(existing["id"])), (
-                        LightAppDataRow.from_row(existing)
-                    )
+                    stored = LightAppDataRow.from_row(existing)
+                    if entity_hook is not None:
+                        entity_hook(conn, stored.row_id, stored.values, stored.values, False)
+                    return self._row_index(conn, app_id, table_key, int(existing["id"])), stored
             if source_id is not None and source_key is not None:
                 existing = conn.execute(
                     "SELECT * FROM light_app_rows WHERE app_id = ? AND table_key = ? "
@@ -496,8 +571,12 @@ class LightAppRepo:
                         "SELECT * FROM light_app_rows WHERE id = ?",
                         (int(existing["id"]),),
                     ).fetchone()
+                    stored = LightAppDataRow.from_row(updated)
                     index = self._row_index(conn, app_id, table_key, int(existing["id"]))
-                    return index, LightAppDataRow.from_row(updated)
+                    if entity_hook is not None:
+                        old_values = _parse_row_values(existing["values_json"])
+                        entity_hook(conn, stored.row_id, values, old_values, False)
+                    return index, stored
             index = self._row_index(conn, app_id, table_key, None)
             conn.execute(
                 "INSERT INTO light_app_rows("
@@ -527,6 +606,8 @@ class LightAppRepo:
                 row_delta=1,
                 bytes_delta=len(payload),
             )
+            if entity_hook is not None:
+                entity_hook(conn, rid, values, None, False)
         row = self.get_data_row(app_id, rid)
         if row is None:
             raise RuntimeError(f"light app row insert failed: {rid}")
@@ -542,6 +623,7 @@ class LightAppRepo:
         created_by: int | None = None,
         row_owner_user_id: int | None = None,
         row_ids: Sequence[str] | None = None,
+        entity_hook: EntityRowHook | None = None,
     ) -> int:
         """Bulk-insert rows and update the table stats once.
 
@@ -555,6 +637,10 @@ class LightAppRepo:
         owner = row_owner_user_id if row_owner_user_id is not None else created_by
         payloads = [json.dumps(values, ensure_ascii=False) for values in rows]
         total_bytes = sum(len(payload.encode("utf-8")) for payload in payloads)
+        inserted_ids = [
+            row_ids[index] if row_ids is not None else f"row_{new_short_id(12)}"
+            for index in range(len(rows))
+        ]
         with self._db.transaction() as conn:
             for index, payload in enumerate(payloads):
                 conn.execute(
@@ -563,7 +649,7 @@ class LightAppRepo:
                     "created_by, row_owner_user_id, created_at, updated_at"
                     ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
                     (
-                        row_ids[index] if row_ids is not None else f"row_{new_short_id(12)}",
+                        inserted_ids[index],
                         app_id,
                         table_key,
                         payload,
@@ -574,6 +660,8 @@ class LightAppRepo:
                         ts,
                     ),
                 )
+                if entity_hook is not None:
+                    entity_hook(conn, inserted_ids[index], rows[index], None, False)
             self._adjust_table_stats(
                 conn,
                 app_id,
@@ -772,6 +860,7 @@ class LightAppRepo:
         expected_version: int | None = None,
         history_actor: str | None = None,
         history_source: str = "",
+        entity_hook: EntityRowHook | None = None,
     ) -> LightAppDataRow | None:
         """Update one row with an optional CAS check; None means stale/missing.
 
@@ -823,6 +912,14 @@ class LightAppRepo:
                     after_json=payload,
                     changed_at=ts,
                 )
+            if entity_hook is not None:
+                entity_hook(
+                    conn,
+                    row_id,
+                    values,
+                    _parse_row_values(existing["values_json"]),
+                    False,
+                )
         return LightAppDataRow.from_row(updated)
 
     def delete_data_row(
@@ -833,6 +930,7 @@ class LightAppRepo:
         expected_version: int | None = None,
         history_actor: str | None = None,
         history_source: str = "",
+        entity_hook: EntityRowHook | None = None,
     ) -> bool:
         """Delete one row with an optional CAS check."""
         with self._db.transaction() as conn:
@@ -871,6 +969,14 @@ class LightAppRepo:
                     after_json=None,
                     changed_at=now_ts(),
                 )
+            if entity_hook is not None:
+                entity_hook(
+                    conn,
+                    row_id,
+                    {},
+                    _parse_row_values(existing["values_json"]),
+                    True,
+                )
         return True
 
     def replace_data_rows(
@@ -883,6 +989,7 @@ class LightAppRepo:
         created_by: int | None = None,
         row_owner_user_id: int | None = None,
         history_actor: str | None = None,
+        entity_hook: EntityRowHook | None = None,
     ) -> int:
         """Replace every row of one table in a single transaction.
 
@@ -896,7 +1003,7 @@ class LightAppRepo:
         total_bytes = sum(len(payload.encode("utf-8")) for payload in payloads)
         with self._db.transaction() as conn:
             previous: list[DbRow] = []
-            if history_actor is not None:
+            if history_actor is not None or entity_hook is not None:
                 previous = conn.execute(
                     "SELECT row_id, values_json, version FROM light_app_rows "
                     "WHERE app_id = ? AND table_key = ?",
@@ -906,14 +1013,24 @@ class LightAppRepo:
                 "DELETE FROM light_app_rows WHERE app_id = ? AND table_key = ?",
                 (app_id, table_key),
             )
-            for payload in payloads:
+            if entity_hook is not None:
+                for old in previous:
+                    entity_hook(
+                        conn,
+                        str(old["row_id"]),
+                        {},
+                        _parse_row_values(old["values_json"]),
+                        True,
+                    )
+            inserted_ids = [f"row_{new_short_id(12)}" for _ in rows]
+            for index, payload in enumerate(payloads):
                 conn.execute(
                     "INSERT INTO light_app_rows("
                     "row_id, app_id, table_key, values_json, version, source, "
                     "created_by, row_owner_user_id, created_at, updated_at"
                     ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
                     (
-                        f"row_{new_short_id(12)}",
+                        inserted_ids[index],
                         app_id,
                         table_key,
                         payload,
@@ -924,6 +1041,8 @@ class LightAppRepo:
                         ts,
                     ),
                 )
+                if entity_hook is not None:
+                    entity_hook(conn, inserted_ids[index], rows[index], None, False)
             if history_actor is not None:
                 for old in previous:
                     self._insert_row_history_conn(
@@ -1445,6 +1564,34 @@ class LightAppRepo:
                 "UPDATE light_app_tables SET rules_json = ?, updated_at = ? "
                 "WHERE app_id = ? AND table_key = ?",
                 (rules_json, now_ts(), app_id, table_key),
+            )
+
+    def set_entity_binding(
+        self,
+        app_id: str,
+        table_key: str,
+        *,
+        entity_type: str | None,
+        entity_mode: str,
+        entity_key_json: str,
+        entity_map_json: str,
+        entity_ontology_version: int | None,
+    ) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE light_app_tables SET entity_type = ?, entity_mode = ?, "
+                "entity_key_json = ?, entity_map_json = ?, entity_ontology_version = ?, "
+                "updated_at = ? WHERE app_id = ? AND table_key = ?",
+                (
+                    entity_type,
+                    entity_mode,
+                    entity_key_json,
+                    entity_map_json,
+                    entity_ontology_version,
+                    now_ts(),
+                    app_id,
+                    table_key,
+                ),
             )
 
     def set_table_row_count(self, app_id: str, table_key: str, row_count: int) -> None:

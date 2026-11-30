@@ -168,12 +168,17 @@ def authorize(
     table: AppTableView | None = None,
     row: LightAppDataRow | None = None,
     is_admin: bool = False,
+    workspace_admin: bool = False,
 ) -> Decision:
     """Combined role × table × row × PII decision.
 
     ``role`` is the effective app role resolved by the caller:
     ``owner | edit_structure | edit_data | participate | view``. ``None`` is
     denied. Agent-owner read-only access is passed as ``view``.
+
+    ``workspace_admin`` is an explicit, workspace-scoped owner equivalent. It
+    only relaxes the defensive owner/user match below; it is not a platform
+    admin bypass and never skips table/row/PII rules.
     """
     if principal.user_id is None:
         return deny("no principal user")
@@ -183,9 +188,15 @@ def authorize(
         return deny("guest role invalid", role=role)
     if role not in _VIEW_ROLES:
         return deny("no app access")
-    if role == ROLE_OWNER and not is_admin and principal.user_id != app.owner_user_id:
+    if (
+        role == ROLE_OWNER
+        and not is_admin
+        and not workspace_admin
+        and principal.user_id != app.owner_user_id
+    ):
         # Defensive: a caller must not smuggle an "owner" role for a different
-        # user. Admins are the only exception.
+        # user. Platform admins and the app's own workspace owner/admin are the
+        # only exceptions.
         return deny("owner mismatch", role=role)
 
     if action in _TABLE_ACTIONS and table is None:

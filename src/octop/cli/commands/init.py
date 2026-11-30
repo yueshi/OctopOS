@@ -52,6 +52,7 @@ def init(
     from octop.infra.db.factory import open_database
     from octop.infra.db.migrate import run_migrations
     from octop.infra.db.repos.users import UserRepo
+    from octop.infra.db.repos.workspaces import WorkspaceRepo
     from octop.infra.errors import OctopError
     from octop.infra.users.password import hash_password, validate_password_policy
     from octop.infra.utils.env_file import apply_env_file, env_file_path
@@ -119,12 +120,16 @@ def init(
             # 避免管理员 INSERT 撞 UNIQUE(username) 直接崩溃。
             click.echo(f"  admin user '{username}' already exists, skipping.")
         else:
-            user_repo.create(
+            uid = user_repo.create(
                 username=username,
                 password_hash=hash_password(password or ""),
                 role="admin",
                 display_name=display_name,
             )
+            # `octop init` runs migrations before the admin row exists; the
+            # startup repair also covers this, but create it in-band so the
+            # first boot cannot race a workspace-less admin.
+            WorkspaceRepo(db).ensure_personal_workspace(uid)
     finally:
         db.close()
 

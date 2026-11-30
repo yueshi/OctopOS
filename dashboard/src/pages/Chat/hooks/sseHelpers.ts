@@ -154,6 +154,9 @@ export interface ChatMessage {
    * persisted for the process panel.
    */
   editedFiles?: string[];
+  /** Shared-thread speaker (P3b); shown above user bubbles. */
+  authorUserId?: number;
+  authorName?: string;
   /** Decision-model pass for this turn. Shown inside the process fold. */
   decision?: DecisionNotice;
 }

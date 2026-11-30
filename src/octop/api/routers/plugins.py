@@ -348,7 +348,7 @@ def _agent_row_and_config(
     row = registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server)
     return row, registry.get_config(agent_id)
 
 
@@ -443,7 +443,7 @@ async def list_agent_plugin_tools(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server)
     mgr = _plugin_manager(server)
     agent_cfg = server.app_runtime.agent_registry.get_config(agent_id)
     raw_plugins = agent_cfg.get("plugins")
@@ -500,7 +500,7 @@ async def patch_agent_plugin_tools(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server)
     registry = server.app_runtime.agent_registry
     cfg = registry.get_config(agent_id)
     merged = merge_plugins_tool_settings(cfg.get("plugins"), body.plugins)

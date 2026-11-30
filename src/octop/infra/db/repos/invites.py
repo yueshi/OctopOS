@@ -8,6 +8,7 @@ from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, insert_returning_id, map_rows, now_ts
+from octop.infra.db.repos.workspaces import ensure_personal_workspace_conn
 from octop.infra.utils.ulid import new_ulid
 
 
@@ -185,6 +186,9 @@ class InviteRepo:
                     role_name if role_name is not None else invite.role_name,
                 ),
             )
+            # Invite redemption is one transaction: the new member must never
+            # observe a missing personal workspace after the invite is burned.
+            ensure_personal_workspace_conn(conn, user_id, ts=ts)
             if policies:
                 _insert_named_policies(conn, user_id=user_id, policies=policies, ts=ts)
             updated = conn.execute(

@@ -178,7 +178,7 @@ def _require_owned_team(server: Any, user: Any, team_id: str) -> Any:
     row = server.app_runtime.agent_registry.get_row(team_id)
     if row is None or not is_team_agent(row):
         raise OctopError(ErrorCode.TEAM_NOT_FOUND, f"team {team_id!r} not found")
-    assert_agent_owner(row, user)
+    assert_agent_owner(row, user, server)
     return row
 
 

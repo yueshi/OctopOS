@@ -54,6 +54,10 @@ export interface BridgeParams {
   bytes?: ArrayBuffer;
   fileName?: string;
   fileType?: string;
+  path?: string;
+  entityIds?: string[];
+  entityTypeKey?: string;
+  entityProperties?: Record<string, unknown>;
 }
 
 /** One row of a batch update sent by the page. */
@@ -144,6 +148,11 @@ export const KNOWN_METHODS: ReadonlySet<string> = new Set([
   "events",
   "ackEvents",
   "emitEvent",
+  "workspaceList",
+  "workspaceRead",
+  "entityLabels",
+  "entityCreate",
+  "entityUpdate",
 ]);
 
 /**

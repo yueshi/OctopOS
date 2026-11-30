@@ -139,6 +139,24 @@ class WebSocketHub:
             return
         await asyncio.gather(*(self.push(conn_id, outbound) for conn_id in targets))
 
+    async def push_to_thread_except(
+        self,
+        thread_id: str,
+        frame: dict[str, Any],
+        exclude_connection_id: str,
+    ) -> None:
+        """Broadcast to thread subscribers except the originating socket."""
+        tid = thread_id.strip()
+        targets = [
+            conn_id
+            for conn_id in self._thread_subscribers.get(tid, ())
+            if conn_id != exclude_connection_id
+        ]
+        if not targets:
+            return
+        outbound = stamp_thread_id(frame, tid)
+        await asyncio.gather(*(self.push(conn_id, outbound) for conn_id in targets))
+
     async def push_to_user(self, user_id: int, frame: dict[str, Any]) -> None:
         conns = self._user_conns.get(user_id)
         if not conns:

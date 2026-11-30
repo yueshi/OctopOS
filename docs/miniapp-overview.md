@@ -12,6 +12,8 @@
 >
 > **AI-native 增强开发计划见 [MiniApp AI-native 增强开发计划](./miniapp-ai-native-plan.md)。**
 >
+> **多用户共享工作区（共享文件树/记忆）、数据基座与本体规则的设计稿见 [多用户共享工作区 · MiniApp · 数据基座/本体规则](./shared-workspace-data-foundation-design.md)，落地计划见 [实施落地计划](./shared-workspace-implementation-plan.md)。**
+>
 > **P1a/P1b/P2 已落地（2026-11-23）**：`light_app_tasks`（050）、Tier 1 `summarize_row`、Tier 2 `table_digest`（只读 `query_rows`/`aggregate` 工具循环）、`pre_review`（图文初审 + 固定列写回）与「内容审核台」系统模板、任务 API/SDK、`usage_log.app_id/task_id`（051）、每应用每日 token 上限、应用详情「AI 任务」页签、行操作「AI 任务」创建入口、4 个 Agent 任务工具（`app_run_task` / `app_get_task` / `app_list_tasks` / `app_cancel_task`）与 `GET /apps/{id}/task-types`、页面图片上传（`asset.write` + `octopApp.upload`）、行查询下推（SQLite `json_extract` / PG `jsonb->>`，2 万行约 47ms）、AI 任务完成/失败通知（`notifications` kind=`app_task`，点击进入应用任务页）。后续优先级见计划 §14.1：预算预扣/结算优先，任务 HITL 改为接入外部副作用时触发。
 >
 > **外部写服务与扩展（V1-B / 2026-11-23，schema v52）**：`light_app_services` 增加 `mode` / `base_url` / `extension_id` / `secret_ref` / `read_tools_json` / `write_tools_json` / 超时与请求响应上限 / 确认声明 / `allow_private_network`；新增 `light_app_service_operations` 薄幂等账本；新增 `external.write` 能力位、`provider=extension` 与 `POST /api/apps/{id}/services/{name}/invoke`、`GET /api/apps/{id}/services/{name}/operations/{op_id}`；幂等键按 `(service, tool, actor)` 作用域，同 key 不同参数返回 409；高风险工具两阶段确认；服务 token 加密存储且不回传页面。配套落地动态 CSP（`media_paths`）、50MB 分片上传、媒体 Range/206/HEAD 代理 + 30 分钟短时 token、admin-only `allow_private_network`，以及 `video-workbench` 系统模板。详见 §2.13 与 [视频审片工作台实施计划](./video-workbench-implementation-plan.md)。
@@ -354,7 +356,7 @@ owner/admin 可以让 Agent 使用两组工具：
 - 管理员可在自己的 Board 放置任意应用；普通用户只能放自己可访问的应用。
 - 被应用 ACL 阻断的用户可在权限卡片发起访问申请（`app_access_requests`）；应用所有者与专家所有者都会收到通知，各自完成自己那一半（应用所有者授予 `view` / `edit_data` / `edit_structure` 协作者权限，专家所有者共享专家）。只有申请人同时能访问专家和应用后才会标记 `approved`，否则保持 `pending` 等待另一方；批准与 ACL 写入在单事务内完成，重复/并发批准只有一个赢家。
 - 首次加载把旧 `localStorage` 单 Board 无损迁移为默认 Board。
-- **仅个人看板**：没有 `share_token_hash`，没有公开看板接口。
+- **空间共享**：看板默认私有；owner 可通过 `POST /boards/{id}/share` 共享到一个团队工作区（`visibility='workspace'`）。成员只读，且只看到自己有权打开的 MiniApp 单元格；归档工作区拒绝新共享。没有 `share_token_hash`，也没有公开看板接口。
 
 完整度与缺口（2026-11-15 核对）：
 

@@ -9,7 +9,11 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import Response
 
-from octop.api.common.agent import assert_agent_access_row, assert_agent_owner
+from octop.api.common.agent import (
+    agent_access,
+    assert_agent_access_row,
+    assert_agent_owner,
+)
 from octop.api.common.agent_runtime import AgentRuntimeFields, runtime_field_updates
 from octop.api.common.validators import assert_user_backend_root_dirs
 from octop.api.common.workspace import require_agent_workspace
@@ -32,8 +36,14 @@ from octop.infra.agents.settings.runtime_limits import (
     AGENT_RUNTIME_CONFIG_KEYS,
     agent_runtime_values,
 )
+from octop.infra.db.repos.workspaces import (
+    WORKSPACE_KIND_TEAM,
+    WORKSPACE_ROLE_ADMIN,
+    WORKSPACE_ROLE_OWNER,
+)
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.permissions import user_has_permission
+from octop.infra.workspaces.service import WorkspaceService
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +67,8 @@ class AgentCreateBody(AgentRuntimeFields):
     skill_package_ids: list[str] | None = None
     knowledge_base_ids: list[str] | None = None
     mcp_servers: list[str] | None = None
+    workspace_id: str | None = None
+    workspace_shared: bool = False
 
 
 class AgentPatchBody(AgentRuntimeFields):
@@ -76,6 +88,7 @@ class AgentPatchBody(AgentRuntimeFields):
     skill_package_ids: list[str] | None = None
     knowledge_base_ids: list[str] | None = None
     mcp_servers: list[str] | None = None
+    workspace_shared: bool | None = None
 
 
 def _attach_unread_counts(
@@ -140,6 +153,7 @@ def _row_dict(
     row: Any,
     *,
     viewer_user_id: int | None = None,
+    viewer_user: Any | None = None,
     owner_username: str | None = None,
     bootstrap_pending: bool | None = None,
     server: Any | None = None,
@@ -158,10 +172,15 @@ def _row_dict(
             if isinstance(raw_packages, list)
             else []
         )
+    can_manage = row.user_id is not None and row.user_id == viewer_user_id
+    if server is not None and viewer_user is not None:
+        can_manage = agent_access(row, user=viewer_user, server=server).can_manage
     payload: dict[str, Any] = {
         "id": row.id,
         "agent_id": row.agent_id,
         "user_id": row.user_id,
+        "workspace_id": getattr(row, "workspace_id", None),
+        "workspace_shared": bool(int(getattr(row, "workspace_shared", 0) or 0)),
         "name": row.name,
         "description": row.description,
         "persona_mbti": row.persona_mbti,
@@ -189,7 +208,9 @@ def _row_dict(
         "published_expert_id": row.published_expert_id,
         "welcome_message": welcome_from_row(row),
         "is_shared": bool(int(getattr(row, "is_shared", 0) or 0)),
-        "is_owner": row.user_id is not None and row.user_id == viewer_user_id,
+        # Kept for dashboard compatibility: "owner" now means "may manage".
+        "is_owner": can_manage,
+        "can_manage": can_manage,
         "owner_username": owner_username,
         "kind": getattr(row, "kind", None) or "expert",
         "autonomy_enabled": bool(int(getattr(row, "autonomy_enabled", 0) or 0)),
@@ -222,6 +243,13 @@ async def list_agents(
             "This is the roster view — who is on duty right now."
         ),
     ),
+    workspace_id: str | None = Query(
+        None,
+        description=(
+            "Only agents in this workspace. The caller must be an active member; "
+            "workspace owner/admin also sees agents other members kept private."
+        ),
+    ),
 ) -> list[dict[str, Any]]:
     """List agents for the dashboard.
 
@@ -238,8 +266,19 @@ async def list_agents(
 
     assert server.app_runtime is not None
     registry = server.app_runtime.agent_registry
+    workspace_service = WorkspaceService(server.services)
+    workspace_role: str | None = None
+    if workspace_id is not None:
+        workspace_service.get(workspace_id)
+        if scope != "all":
+            member = workspace_service.require_member(
+                workspace_id, user.id, platform_admin=user.is_admin
+            )
+            workspace_role = member.role if member is not None else None
     if scope == "all":
         rows = registry.list_rows()
+        if workspace_id is not None:
+            rows = [r for r in rows if getattr(r, "workspace_id", None) == workspace_id]
         user_ids = {r.user_id for r in rows if r.user_id is not None}
         username_by_id: dict[int, str] = {}
         for uid in user_ids:
@@ -250,6 +289,7 @@ async def list_agents(
             _row_dict(
                 r,
                 viewer_user_id=user.id,
+                viewer_user=user,
                 owner_username=username_by_id.get(r.user_id) if r.user_id is not None else None,
                 bootstrap_pending=_bootstrap_pending_for(server, r.agent_id),
                 server=server,
@@ -261,13 +301,31 @@ async def list_agents(
 
     owned = registry.list_agents(user.id)
     shared = server.services.agent_repo.list_shared(exclude_user_id=user.id)
-    rows = list({row.agent_id: row for row in [*shared, *owned]}.values())
+    workspace_shared = server.services.agent_repo.list_workspace_shared_for_user(
+        user.id, exclude_user_id=user.id
+    )
+    rows = [*owned, *shared, *workspace_shared]
+    # Workspace managers see private agents of other members when they look at
+    # the team space; the personal workspace only ever contains their own.
+    if workspace_id is not None and (
+        user.is_admin or workspace_role in (WORKSPACE_ROLE_OWNER, WORKSPACE_ROLE_ADMIN)
+    ):
+        rows = server.services.agent_repo.list_by_workspace(workspace_id)
+    elif workspace_id is None:
+        for workspace, role in workspace_service.list_visible(user.id):
+            if workspace.kind != WORKSPACE_KIND_TEAM:
+                continue
+            if role in (WORKSPACE_ROLE_OWNER, WORKSPACE_ROLE_ADMIN):
+                rows.extend(server.services.agent_repo.list_by_workspace(workspace.workspace_id))
+    rows = list({row.agent_id: row for row in rows}.values())
+    if workspace_id is not None:
+        rows = [row for row in rows if getattr(row, "workspace_id", None) == workspace_id]
     if autonomy is not None:
         rows = [
             row for row in rows if bool(int(getattr(row, "autonomy_enabled", 0) or 0)) is autonomy
         ]
     shared_owner_username_by_id: dict[int, str] = {}
-    for row in shared:
+    for row in rows:
         if row.user_id is None or row.user_id in shared_owner_username_by_id:
             continue
         owner = server.services.user_repo.get(row.user_id)
@@ -280,6 +338,7 @@ async def list_agents(
             _row_dict(
                 r,
                 viewer_user_id=user.id,
+                viewer_user=user,
                 owner_username=(
                     shared_owner_username_by_id.get(r.user_id) if r.user_id is not None else None
                 ),
@@ -301,6 +360,47 @@ async def create_agent(
     from octop.infra.agents.manager import AgentCreateSpec  # noqa: PLC0415
 
     assert server.app_runtime is not None
+    workspace_service = WorkspaceService(server.services)
+    workspace_id = body.workspace_id
+    member = None
+    if workspace_id is None:
+        personal = workspace_service.ensure_personal_workspace(user.id)
+        workspace_id = personal.workspace_id if personal is not None else None
+    else:
+        workspace = workspace_service.get(workspace_id)
+        workspace_service.assert_writable(workspace)
+        member = workspace_service.require_member(workspace_id, user.id)
+        if workspace.kind == WORKSPACE_KIND_TEAM:
+            if member is not None and member.role == "viewer":
+                raise OctopError(
+                    ErrorCode.WORKSPACE_FORBIDDEN,
+                    "viewers cannot create agents",
+                )
+            if body.is_shared:
+                raise OctopError(
+                    ErrorCode.TEAM_NOT_SHAREABLE,
+                    "team workspaces do not support platform-level sharing",
+                )
+        elif workspace_id != workspace_service.personal_workspace_id(user.id):
+            raise OctopError(
+                ErrorCode.WORKSPACE_FORBIDDEN,
+                "cannot create an agent in another user's personal workspace",
+            )
+    if body.workspace_shared:
+        share_workspace = workspace_service.get(workspace_id) if workspace_id is not None else None
+        if share_workspace is None or share_workspace.kind != WORKSPACE_KIND_TEAM:
+            raise OctopError(
+                ErrorCode.WORKSPACE_PERSONAL_IMMUTABLE,
+                "workspace sharing is only available in team workspaces",
+            )
+        if member is not None and member.role not in (
+            WORKSPACE_ROLE_OWNER,
+            WORKSPACE_ROLE_ADMIN,
+        ):
+            raise OctopError(
+                ErrorCode.WORKSPACE_FORBIDDEN,
+                "only workspace owners/admins can share an agent to the workspace",
+            )
     if isinstance(body.config, dict):
         assert_user_backend_root_dirs(
             user,
@@ -338,11 +438,14 @@ async def create_agent(
         welcome_message=body.welcome_message,
         knowledge_base_ids=knowledge_ids,
         mcp_servers=mcp_servers,
+        workspace_id=workspace_id,
+        workspace_shared=body.workspace_shared,
     )
     row = await server.app_runtime.agent_registry.create(spec)
     return _row_dict(
         row,
         viewer_user_id=user.id,
+        viewer_user=user,
         owner_username=user.username,
         bootstrap_pending=_bootstrap_pending_for(server, row.agent_id),
         server=server,
@@ -360,7 +463,7 @@ async def mark_agent_read(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    assert_agent_access_row(row, user, server)
     server.services.session_repo.clear_unread_for_agent(agent_id, user.id)
 
 
@@ -375,10 +478,11 @@ async def get_agent(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    assert_agent_access_row(row, user)
+    assert_agent_access_row(row, user, server)
     return _row_dict(
         row,
         viewer_user_id=user.id,
+        viewer_user=user,
         owner_username=_owner_username(server, row),
         bootstrap_pending=_bootstrap_pending_for(server, agent_id),
         server=server,
@@ -400,7 +504,7 @@ async def patch_agent(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server=server)
     if body.config is not None and isinstance(body.config, dict):
         assert_user_backend_root_dirs(
             user,
@@ -414,6 +518,7 @@ async def patch_agent(
         not in {
             "config",
             "is_shared",
+            "workspace_shared",
             "welcome_message",
             "skill_package_ids",
             "knowledge_base_ids",
@@ -447,9 +552,33 @@ async def patch_agent(
             row = refreshed
     if body.is_shared is not None:
         row = await server.app_runtime.agent_registry.set_shared(agent_id, body.is_shared)
+    if body.workspace_shared is not None:
+        workspace_id = getattr(row, "workspace_id", None)
+        workspace_service = WorkspaceService(server.services)
+        if workspace_id is None:
+            raise OctopError(
+                ErrorCode.WORKSPACE_PERSONAL_IMMUTABLE,
+                "workspace sharing is only available in team workspaces",
+            )
+        workspace = workspace_service.get(workspace_id)
+        if workspace.kind != WORKSPACE_KIND_TEAM:
+            raise OctopError(
+                ErrorCode.WORKSPACE_PERSONAL_IMMUTABLE,
+                "workspace sharing is only available in team workspaces",
+            )
+        if getattr(row, "kind", "expert") == "team":
+            raise OctopError(ErrorCode.TEAM_NOT_SHAREABLE, "teams cannot be shared")
+        workspace_service.assert_writable(workspace)
+        workspace_service.require_role(workspace_id, user.id, WORKSPACE_ROLE_ADMIN)
+        row = await server.app_runtime.agent_registry.set_workspace_shared(
+            agent_id,
+            body.workspace_shared,
+            actor=user.username,
+        )
     return _row_dict(
         row,
         viewer_user_id=user.id,
+        viewer_user=user,
         owner_username=user.username,
         bootstrap_pending=_bootstrap_pending_for(server, agent_id),
         server=server,
@@ -471,7 +600,7 @@ async def delete_agent(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server=server)
     await server.app_runtime.agent_registry.delete(agent_id, force=force)
 
 
@@ -543,7 +672,7 @@ async def start_agent(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server=server)
     await server.app_runtime.agent_registry.start(agent_id)
 
 
@@ -558,7 +687,7 @@ async def stop_agent(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server=server)
     await server.app_runtime.agent_registry.stop(agent_id)
 
 
@@ -573,7 +702,7 @@ async def reload_agent(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server=server)
     await server.app_runtime.agent_registry.reload(agent_id)
 
 
@@ -588,7 +717,7 @@ async def agent_status(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server=server)
     channels = server.app_runtime.gateway.list_channels(agent_id)
     cron_jobs = server.app_runtime.cron_manager.list_by_agent(agent_id)
     return {

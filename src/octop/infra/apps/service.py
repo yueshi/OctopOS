@@ -162,6 +162,15 @@ from octop.infra.db.repos.external_sources import ExternalSourceRepo
 from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRepo
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo, UserRow
+from octop.infra.db.repos.workspaces import (
+    MEMBER_STATUS_ACTIVE,
+    WORKSPACE_KIND_TEAM,
+    WORKSPACE_ROLE_ADMIN,
+    WORKSPACE_ROLE_OWNER,
+    WORKSPACE_ROLE_VIEWER,
+    WORKSPACE_STATUS_ARCHIVED,
+    WorkspaceRepo,
+)
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.principals import Principal, principal_from_user_row
 from octop.infra.utils.ssrf_guard import validate_https_url, validate_https_url_resolved
@@ -176,7 +185,23 @@ _ACCESS_ROLE_RANK = {
     "edit_data": 2,
     "edit_structure": 3,
 }
-_AGENT_ACCESS_ROLES = frozenset({"edit_data", "edit_structure"})
+# Effective role for workspace members adds the app owner tier above
+# edit_structure; workspace roles are ceilings, never a floor.
+_EFFECTIVE_ROLE_RANK = {
+    "participate": 0,
+    "view": 1,
+    "edit_data": 2,
+    "edit_structure": 3,
+    "owner": 4,
+}
+_APP_READ_ACTIONS = frozenset(
+    {
+        app_access.Action.VIEW_APP,
+        app_access.Action.VIEW_SCHEMA,
+        app_access.Action.VIEW_ROW,
+        app_access.Action.VIEW_HISTORY,
+    }
+)
 
 
 def _access_rank(role: str | None) -> int:
@@ -386,6 +411,11 @@ class AppTableView:
     row_scope: str = "app"
     rules: dict[str, Any] = field(default_factory=dict)
     member_visible: bool = False
+    entity_type: str | None = None
+    entity_mode: str = "none"
+    entity_key_json: str = "[]"
+    entity_map_json: str = "{}"
+    entity_ontology_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1201,6 +1231,7 @@ class AppService:
         agent_repo: AgentRepo,
         user_repo: UserRepo,
         workspaces: WorkspaceSource,
+        workspace_repo: WorkspaceRepo | None = None,
         external_tool_runner: ExternalToolRunner | None = None,
         secret_repo: SecretRepo | None = None,
         audit_repo: AuditRepo | None = None,
@@ -1218,12 +1249,14 @@ class AppService:
         external_source_repo: ExternalSourceRepo | None = None,
         external_subscription_repo: ExternalSubscriptionRepo | None = None,
         setup_plan_repo: AppSetupPlanRepo | None = None,
+        entity_writer: Any | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._app_repo = app_repo
         self._agent_repo = agent_repo
         self._user_repo = user_repo
         self._workspaces = workspaces
+        self._workspace_repo = workspace_repo
         self._external_tool_runner = external_tool_runner
         self._secret_repo = secret_repo
         self._audit_repo = audit_repo
@@ -1241,6 +1274,7 @@ class AppService:
         self._external_source_repo = external_source_repo
         self._external_subscription_repo = external_subscription_repo
         self._setup_plan_repo = setup_plan_repo
+        self._entity_writer = entity_writer
         self._clock = clock or time.time
 
     # ----- lookup / ACL -----
@@ -1251,8 +1285,53 @@ class AppService:
             raise OctopError.localized(ErrorCode.APP_NOT_FOUND)
         return row
 
+    def _workspace_member_role(self, row: AppRecord, user_id: int) -> str | None:
+        if self._workspace_repo is None:
+            return None
+        workspace_id = getattr(row, "workspace_id", None)
+        if not workspace_id:
+            return None
+        workspace = self._workspace_repo.get(str(workspace_id))
+        # Collaboration roles only apply to team spaces. A personal space is a
+        # single-user compatibility scope; legacy apps another user owns there
+        # keep the plain app ACL (agent owner = read-only).
+        if workspace is None or workspace.kind != WORKSPACE_KIND_TEAM:
+            return None
+        member = self._workspace_repo.get_member(str(workspace_id), user_id)
+        if member is None or member.status != MEMBER_STATUS_ACTIVE:
+            return None
+        return member.role
+
+    def _workspace_effective_role(self, row: AppRecord, user_id: int) -> str | None:
+        """Workspace ceiling ∩ (explicit collaborator or app default) role."""
+        workspace_role = self._workspace_member_role(row, user_id)
+        if workspace_role is None:
+            return None
+        if workspace_role in (WORKSPACE_ROLE_OWNER, WORKSPACE_ROLE_ADMIN):
+            return "owner"
+        if workspace_role == WORKSPACE_ROLE_VIEWER:
+            # Viewers stay read-only even if they created the app.
+            return "view"
+        if row.owner_user_id == user_id:
+            # Creator exception: members keep app-owner management.
+            return "owner"
+        base = self._app_repo.permission_for(row.app_id, user_id) or getattr(
+            row, "workspace_default_role", "view"
+        )
+        if base not in _EFFECTIVE_ROLE_RANK or base == "owner":
+            base = "view"
+        ceiling = "edit_data"  # workspace member ceiling
+        if _EFFECTIVE_ROLE_RANK[base] > _EFFECTIVE_ROLE_RANK[ceiling]:
+            return ceiling
+        return base
+
     def permission_for(self, row: AppRecord, user_id: int, *, is_admin: bool) -> str | None:
-        if is_admin or row.owner_user_id == user_id:
+        if is_admin:
+            return "edit_structure"
+        effective = self._workspace_effective_role(row, user_id)
+        if effective is not None:
+            return "edit_structure" if effective == "owner" else effective
+        if row.owner_user_id == user_id:
             return "edit_structure"
         granted = self._app_repo.permission_for(row.app_id, user_id)
         if granted is not None:
@@ -1315,7 +1394,12 @@ class AppService:
         kernel needs to distinguish full management, so owner/admin become
         ``owner`` and the agent-owner read fallback stays ``view``.
         """
-        if is_admin or row.owner_user_id == user_id:
+        if is_admin:
+            return app_access.ROLE_OWNER
+        effective = self._workspace_effective_role(row, user_id)
+        if effective is not None:
+            return effective
+        if row.owner_user_id == user_id:
             return app_access.ROLE_OWNER
         granted = self._app_repo.permission_for(row.app_id, user_id)
         if granted is not None:
@@ -1342,7 +1426,16 @@ class AppService:
             and principal.user.kind == "member"
             and self.is_admin(user_id)
         )
+        workspace_id = getattr(row, "workspace_id", None)
+        if workspace_id and self._workspace_repo is not None and action not in _APP_READ_ACTIONS:
+            workspace = self._workspace_repo.get(str(workspace_id))
+            if workspace is not None and workspace.status == WORKSPACE_STATUS_ARCHIVED:
+                raise OctopError(
+                    ErrorCode.WORKSPACE_ARCHIVED,
+                    "workspace is archived and read-only",
+                )
         role = self.access_role(row, user_id, is_admin=is_admin)
+        workspace_role = self._workspace_member_role(row, user_id)
         table = None
         if table_key is not None:
             table = next(
@@ -1359,6 +1452,7 @@ class AppService:
             table=table,
             row=row_record,
             is_admin=is_admin,
+            workspace_admin=workspace_role in (WORKSPACE_ROLE_OWNER, WORKSPACE_ROLE_ADMIN),
         )
 
     def list_for_user(self, user_id: int, *, is_admin: bool) -> list[tuple[LightAppRow, str]]:
@@ -1378,6 +1472,20 @@ class AppService:
         for agent in self._agent_repo.list_by_user(user_id, include_disabled=False):
             for row in self._app_repo.list_by_agent(agent.agent_id):
                 entries.setdefault(row.app_id, (row, "view"))
+        # Team-workspace members see the workspace's apps through the ceiling +
+        # app-default overlay, even when the hosting agent is private.
+        if self._workspace_repo is not None:
+            for workspace, _workspace_role in self._workspace_repo.list_for_user(user_id):
+                if workspace.kind != WORKSPACE_KIND_TEAM:
+                    continue
+                for row in self._app_repo.list_by_workspace(workspace.workspace_id):
+                    effective = self._workspace_effective_role(row, user_id)
+                    if effective is None:
+                        continue
+                    permission = "edit_structure" if effective == "owner" else effective
+                    existing = entries.get(row.app_id)
+                    if existing is None or _access_rank(permission) > _access_rank(existing[1]):
+                        entries[row.app_id] = (row, permission)
         return sorted(
             entries.values(),
             key=lambda item: item[0].updated_at,
@@ -1590,6 +1698,13 @@ class AppService:
             "agent_id": agent_id,
             "agent_owner": agent_owner.username if agent_owner is not None else "",
             "agent_shared": bool(getattr(agent, "is_shared", False)) if agent else False,
+            "agent_workspace_shared": (
+                bool(getattr(agent, "workspace_shared", 0)) if agent else False
+            ),
+            "workspace_id": getattr(agent, "workspace_id", None) if agent else None,
+            "workspace_role": (
+                self._workspace_member_role(row, user_id) if row is not None else None
+            ),
             "app_id": app_id or "",
             "app_owner": app_owner.username if app_owner is not None else "",
             "acting_user": user.username if user is not None else "",
@@ -1630,12 +1745,20 @@ class AppService:
         )
 
     def is_agent_accessible(self, agent_id: str, user_id: int) -> bool:
-        """True when the user may use this agent at all (owner or shared)."""
+        """True when the user may use this agent at all."""
         agent = self._agent_repo.get(agent_id)
         if agent is None:
             return False
         if agent.user_id == user_id:
             return True
+        workspace_id = getattr(agent, "workspace_id", None)
+        if workspace_id and self._workspace_repo is not None:
+            member = self._workspace_repo.get_member(str(workspace_id), user_id)
+            if member is not None and member.status == MEMBER_STATUS_ACTIVE:
+                if member.role in (WORKSPACE_ROLE_OWNER, WORKSPACE_ROLE_ADMIN):
+                    return True
+                if int(getattr(agent, "workspace_shared", 0) or 0) == 1:
+                    return True
         return bool(getattr(agent, "is_shared", False))
 
     # ----- access requests -----
@@ -1647,6 +1770,7 @@ class AppService:
         action: str,
         target: str,
         payload: dict[str, Any],
+        workspace_id: str | None = None,
     ) -> None:
         if self._audit_repo is None:
             return
@@ -1655,6 +1779,7 @@ class AppService:
             action=action,
             target=target,
             payload=json.dumps(payload, ensure_ascii=False),
+            workspace_id=workspace_id,
         )
 
     def request_access(
@@ -1801,12 +1926,18 @@ class AppService:
         request = self._access_repo.get(request_id)
         if request is None:
             raise OctopError(ErrorCode.APP_NOT_FOUND, "access request not found")
+        request_row = self._app_repo.get(request.app_id) if request.app_id else None
+        workspace_manager = bool(
+            request_row is not None
+            and self._workspace_member_role(request_row, actor_user_id)
+            in (WORKSPACE_ROLE_OWNER, WORKSPACE_ROLE_ADMIN)
+        )
         owners = {
             user_id
             for user_id in (request.app_owner_user_id, request.agent_owner_user_id)
             if user_id is not None
         }
-        if not is_admin and actor_user_id not in owners:
+        if not is_admin and not workspace_manager and actor_user_id not in owners:
             raise OctopError(ErrorCode.APP_FORBIDDEN, "only an owner can resolve this request")
         if request.status != APP_ACCESS_PENDING:
             return request
@@ -1831,27 +1962,18 @@ class AppService:
             )
             return rejected
 
-        agent = self._agent_repo.get(request.agent_id)
-        if agent is None:
+        if self._agent_repo.get(request.agent_id) is None:
             raise OctopError(ErrorCode.APP_NOT_FOUND, f"agent not found: {request.agent_id}")
         row = self._app_repo.get(request.app_id) if request.app_id else None
         if request.app_id and row is None:
             raise OctopError.localized(ErrorCode.APP_NOT_FOUND)
 
-        # view / participate only need the app owner; edit roles and anything
-        # that uses the agent keep the split-owner (app + agent) approval.
-        needs_agent = request.needed in _AGENT_ACCESS_ROLES
-        can_share_agent = needs_agent and (is_admin or agent.user_id == actor_user_id)
-        can_grant_app = row is not None and (is_admin or row.owner_user_id == actor_user_id)
-
-        if can_share_agent and not agent.is_shared:
-            self._agent_repo.set_shared(request.agent_id, True)
-            self._audit_access(
-                actor=f"user:{actor_user_id}",
-                action="miniapp.agent_shared",
-                target=request.agent_id,
-                payload={"request_id": request.request_id},
-            )
+        # Approving access grants the app ACL only. It must never flip the
+        # hosting agent to platform-shared: workspace agents stay in their
+        # workspace, and a team workspace must not become instance-visible.
+        can_grant_app = row is not None and (
+            is_admin or row.owner_user_id == actor_user_id or workspace_manager
+        )
 
         updated: AppAccessRequestRow | None = None
         if row is not None:
@@ -1901,9 +2023,12 @@ class AppService:
                         "permission": current,
                     },
                 )
-            agent_accessible = self.is_agent_accessible(request.agent_id, request.requester_user_id)
+            # Approving grants the app collaborator role only. Agent access is a
+            # separate boundary (workspace sharing / platform grants) and is
+            # never widened here, so a team workspace cannot become instance
+            # visible by approving an app access request.
             app_allowed = _access_rank(current) >= needed_rank
-            if app_allowed and (not needs_agent or agent_accessible):
+            if app_allowed:
                 cleaned = self._clean_collaborators(
                     row,
                     [(item.user_id, item.permission) for item in collaborators],
@@ -1975,6 +2100,17 @@ class AppService:
                 ErrorCode.APP_SOURCE_INVALID,
                 f"target agent is not accessible: {target_agent_id}",
             )
+        source_agent = self._agent_repo.get(row.agent_id)
+        target_agent = self._agent_repo.get(target_agent_id)
+        source_workspace = getattr(source_agent, "workspace_id", None)
+        target_workspace = getattr(target_agent, "workspace_id", None)
+        if source_workspace and target_workspace and source_workspace != target_workspace:
+            # Cross-workspace handover changes who can reach the app's data;
+            # keep P2 handover inside one team workspace until P5 designs it.
+            raise _invalid(
+                ErrorCode.APP_SOURCE_INVALID,
+                "moving a MiniApp across workspaces is not supported",
+            )
         source_ws = await self._workspace(row.agent_id)
         target_ws = await self._workspace(target_agent_id)
         async with _lock_for(row.app_id):
@@ -2015,6 +2151,15 @@ class AppService:
                 await target_ws.aupload_bytes(f"{target_dir}/{name}", data)
 
     # ----- workspace helpers -----
+
+    def _entity_row_hook(self, app: AppRecord, table_key: str) -> Any | None:
+        if self._entity_writer is None:
+            return None
+        return self._entity_writer.hook_for(
+            app_id=app.app_id,
+            workspace_id=getattr(app, "workspace_id", None),
+            table_key=table_key,
+        )
 
     async def _workspace(self, agent_id: str) -> BackendWorkspace:
         ws = await asyncio.to_thread(self._workspaces.workspace_for_agent, agent_id)
@@ -2106,6 +2251,7 @@ class AppService:
                         table.table_key,
                         rows,
                         source="migration",
+                        entity_hook=self._entity_row_hook(current, table.table_key),
                     )
                 self._app_repo.set_storage_version(current.app_id, 2)
                 await self._after_write(ws, current.app_id)
@@ -2329,6 +2475,7 @@ class AppService:
         description: str = "",
         capabilities: Iterable[str] | None = None,
         grant_template_capabilities: bool = False,
+        workspace_default_role: str = "view",
     ) -> LightAppRow:
         """Create an empty app from a system or workspace shell (schema + HTML).
 
@@ -2367,6 +2514,7 @@ class AppService:
             description=description,
             columns=schema_text,
             capabilities=selected_capabilities,
+            workspace_default_role=workspace_default_role,
         )
         if html:
             try:
@@ -2476,6 +2624,8 @@ class AppService:
         columns: object,
         capabilities: Iterable[str] | None = None,
         setup_plan_id: str | None = None,
+        workspace_default_role: str = "view",
+        workspace_id: str | None = None,
     ) -> LightAppRow:
         if setup_plan_id:
             existing = self._app_repo.get_by_setup_plan_id(setup_plan_id)
@@ -2496,6 +2646,39 @@ class AppService:
                 limit=MAX_APPS_PER_OWNER,
             )
         ws = await self._workspace(agent_id)
+        if workspace_default_role not in {"view", "edit_data"}:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                "workspace_default_role must be view or edit_data",
+            )
+        # The hosting agent decides the app's workspace. System/legacy agents
+        # have no workspace_id; their apps keep the existing app ACL path.
+        agent_row = self._agent_repo.get(agent_id)
+        agent_workspace_id = agent_row.workspace_id if agent_row is not None else None
+        if workspace_id is not None and workspace_id != agent_workspace_id:
+            raise OctopError(
+                ErrorCode.WORKSPACE_RESOURCE_CONFLICT,
+                "the hosting agent is not in the selected workspace",
+            )
+        if agent_workspace_id and self._workspace_repo is not None:
+            workspace_row = self._workspace_repo.get(agent_workspace_id)
+            if workspace_row is not None and workspace_row.status == WORKSPACE_STATUS_ARCHIVED:
+                raise OctopError(
+                    ErrorCode.WORKSPACE_ARCHIVED,
+                    "workspace is archived and read-only",
+                )
+            member = self._workspace_repo.get_member(agent_workspace_id, owner_user_id)
+            if member is None or member.status != MEMBER_STATUS_ACTIVE:
+                raise OctopError(
+                    ErrorCode.WORKSPACE_RESOURCE_CONFLICT,
+                    "the hosting agent belongs to another workspace",
+                )
+            if member.role == WORKSPACE_ROLE_VIEWER:
+                raise OctopError(
+                    ErrorCode.WORKSPACE_FORBIDDEN,
+                    "viewers cannot create apps",
+                )
+        workspace_id = agent_workspace_id
         app_id = self._app_repo.allocate_id()
         row = self._app_repo.create(
             app_id=app_id,
@@ -2506,6 +2689,8 @@ class AppService:
             storage_version=2,
             capabilities_json=app_capabilities.dump(selected_capabilities),
             setup_plan_id=setup_plan_id,
+            workspace_id=workspace_id,
+            workspace_default_role=workspace_default_role,
         )
         try:
             # v2 rows live in the control-plane DB. The workspace keeps a
@@ -2541,6 +2726,59 @@ class AppService:
             raise
         return row
 
+    def set_workspace_default_role(
+        self,
+        app_id: str,
+        *,
+        actor_user_id: int,
+        role: str,
+        is_admin: bool = False,
+    ) -> LightAppRow:
+        """Set the role workspace members get on this app by default."""
+        row = self.get(app_id)
+        if role not in {"view", "edit_data"}:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                "workspace_default_role must be view or edit_data",
+            )
+        workspace_id = getattr(row, "workspace_id", None)
+        if not workspace_id or self._workspace_repo is None:
+            raise OctopError(ErrorCode.WORKSPACE_NOT_FOUND, "app is not in a workspace")
+        workspace = self._workspace_repo.get(str(workspace_id))
+        if workspace is None or workspace.kind != WORKSPACE_KIND_TEAM:
+            raise OctopError(
+                ErrorCode.WORKSPACE_PERSONAL_IMMUTABLE,
+                "workspace default roles are only available in team workspaces",
+            )
+        if workspace.status == WORKSPACE_STATUS_ARCHIVED:
+            raise OctopError(ErrorCode.WORKSPACE_ARCHIVED, "workspace is archived and read-only")
+        member = self._workspace_repo.get_member(str(workspace_id), actor_user_id)
+        workspace_manager = (
+            member is not None
+            and member.status == MEMBER_STATUS_ACTIVE
+            and member.role in (WORKSPACE_ROLE_OWNER, WORKSPACE_ROLE_ADMIN)
+        )
+        app_owner = (
+            row.owner_user_id == actor_user_id
+            and member is not None
+            and member.status == MEMBER_STATUS_ACTIVE
+            and member.role != WORKSPACE_ROLE_VIEWER
+        )
+        if not is_admin and not workspace_manager and not app_owner:
+            raise OctopError(
+                ErrorCode.APP_FORBIDDEN,
+                "only the app owner or a workspace owner/admin can change this",
+            )
+        self._app_repo.set_workspace_default_role(app_id, role)
+        self._audit_access(
+            actor=f"user:{actor_user_id}",
+            action="miniapp.workspace_default_role",
+            target=app_id,
+            payload={"role": role},
+            workspace_id=str(workspace_id),
+        )
+        return self.get(app_id)
+
     # ----- tables -----
 
     def list_tables(self, row: AppRecord) -> list[AppTableView]:
@@ -2562,6 +2800,13 @@ class AppService:
                 row_scope=main.row_scope if main is not None else "app",
                 rules=_rules_from_json(main.rules_json if main is not None else "{}"),
                 member_visible=main.member_visible if main is not None else False,
+                entity_type=main.entity_type if main is not None else None,
+                entity_mode=main.entity_mode if main is not None else "none",
+                entity_key_json=main.entity_key_json if main is not None else "[]",
+                entity_map_json=main.entity_map_json if main is not None else "{}",
+                entity_ontology_version=(
+                    main.entity_ontology_version if main is not None else None
+                ),
             )
         ]
         for item in registered:
@@ -2578,6 +2823,11 @@ class AppService:
                     row_scope=item.row_scope,
                     rules=_rules_from_json(item.rules_json),
                     member_visible=item.member_visible,
+                    entity_type=item.entity_type,
+                    entity_mode=item.entity_mode,
+                    entity_key_json=item.entity_key_json,
+                    entity_map_json=item.entity_map_json,
+                    entity_ontology_version=item.entity_ontology_version,
                 )
             )
         return views
@@ -3771,6 +4021,7 @@ class AppService:
                     client_request_id=client_request_id,
                     created_by=created_by,
                     row_owner_user_id=row_owner_user_id,
+                    entity_hook=self._entity_row_hook(current, key),
                 )
                 self._emit_row_event(current, key, "on_create", stored.row_id, stored.values)
                 await self._after_write(ws, current.app_id)
@@ -3779,6 +4030,16 @@ class AppService:
                 raise OctopError(
                     ErrorCode.APP_FORBIDDEN,
                     "row-scoped table requires DB storage; migrate the app first",
+                )
+            bound_table = self._app_repo.get_table(current.app_id, key)
+            if bound_table is not None and (
+                bound_table.entity_mode != "none"
+                or bound_table.entity_type
+                or bound_table.entity_key_json not in ("", "[]")
+            ):
+                raise _invalid(
+                    ErrorCode.APP_SCHEMA_INVALID,
+                    "entity-bound tables require DB storage; migrate the app first",
                 )
             rows = await self._read_rows_file(ws, current.app_id, schema, key)
             if len(rows) >= MAX_ROWS:
@@ -3899,6 +4160,7 @@ class AppService:
         group_column: str | None = None,
         include_pii: bool = False,
         upsert_key: list[str] | None = None,
+        workspace_default_role: str = "view",
     ) -> tuple[LightAppRow, ImportResult]:
         """Create, import and render a dashboard in one transaction-like step."""
         clean_path = _safe_import_path(path)
@@ -3925,6 +4187,7 @@ class AppService:
             name=clean_name,
             description=clean_description,
             columns={"columns": list(columns)},
+            workspace_default_role=workspace_default_role,
         )
         try:
             result = await self.import_from_file(
@@ -3966,6 +4229,7 @@ class AppService:
         name: str,
         description: str = "",
         include_pii: bool = False,
+        workspace_default_role: str = "view",
     ) -> tuple[LightAppRow, ImportResult]:
         """Create one app from several sheets, each landing in its own table."""
         clean_path = _safe_import_path(path)
@@ -4027,6 +4291,7 @@ class AppService:
             name=clean_name,
             description=clean_description,
             columns={"columns": parsed[0]["columns"]},
+            workspace_default_role=workspace_default_role,
         )
         imported = updated = skipped = 0
         errors: list[str] = []
@@ -5426,6 +5691,7 @@ class AppService:
                     await self._persist_schema(ws, current.app_id, key, schema)
                 updated_count = 0
                 duplicate_count = 0
+                entity_hook = self._entity_row_hook(current, key)
                 if mode == IMPORT_MODE_REPLACE:
                     self._app_repo.replace_data_rows(
                         current.app_id,
@@ -5435,6 +5701,7 @@ class AppService:
                         created_by=owner_id,
                         row_owner_user_id=owner_override,
                         history_actor=history_actor,
+                        entity_hook=entity_hook,
                     )
                 elif upsert_key:
                     for index, item in enumerate(imported_rows):
@@ -5462,6 +5729,7 @@ class AppService:
                                 client_request_id=client_request_id,
                                 created_by=owner_id,
                                 row_owner_user_id=owner_override,
+                                entity_hook=entity_hook,
                             )
                             continue
                         source_key = "|".join(key_values)
@@ -5481,6 +5749,7 @@ class AppService:
                                 source_key=source_key,
                                 created_by=owner_id,
                                 row_owner_user_id=owner_override,
+                                entity_hook=entity_hook,
                             )
                         else:
                             self._check_transition(current, key, existing_row.values, item)
@@ -5490,6 +5759,7 @@ class AppService:
                                 item,
                                 history_actor=history_actor,
                                 history_source=source,
+                                entity_hook=entity_hook,
                             )
                             updated_count += 1
                 elif client_request_id_prefix:
@@ -5513,6 +5783,7 @@ class AppService:
                             client_request_id=client_request_id,
                             created_by=owner_id,
                             row_owner_user_id=owner_override,
+                            entity_hook=entity_hook,
                         )
                 else:
                     self._app_repo.append_data_rows(
@@ -5521,6 +5792,7 @@ class AppService:
                         imported_rows,
                         created_by=owner_id,
                         row_owner_user_id=owner_override,
+                        entity_hook=entity_hook,
                     )
                 await self._after_write(ws, current.app_id)
                 return ImportResult(
@@ -5669,6 +5941,7 @@ class AppService:
                 expected_version=expected_version,
                 history_actor=_history_actor(actor_user_id),
                 history_source=source,
+                entity_hook=self._entity_row_hook(current, key),
             )
             if updated is None:
                 raise OctopError(
@@ -5723,6 +5996,7 @@ class AppService:
                 expected_version=expected_version,
                 history_actor=_history_actor(actor_user_id),
                 history_source=source,
+                entity_hook=self._entity_row_hook(current, existing_row.table_key),
             ):
                 raise OctopError(
                     ErrorCode.APP_CONFLICT,
@@ -6154,6 +6428,7 @@ class AppService:
             source="restore",
             created_by=row.owner_user_id,
             row_ids=new_ids,
+            entity_hook=self._entity_row_hook(row, key),
         )
         await self._after_write(ws, row.app_id)
         if row_ids is None:

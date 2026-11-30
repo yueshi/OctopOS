@@ -36,6 +36,7 @@ from octop.infra.db.repos.channel_link_codes import ChannelLinkCodeRepo
 from octop.infra.db.repos.channels import ChannelRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.cron import CronJobRepo
+from octop.infra.db.repos.entities import EntityRepo
 from octop.infra.db.repos.external_deliveries import ExternalDeliveryRepo
 from octop.infra.db.repos.external_events import ExternalEventRepo
 from octop.infra.db.repos.external_sources import ExternalSourceRepo
@@ -45,6 +46,7 @@ from octop.infra.db.repos.hitl import HitlPendingRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
 from octop.infra.db.repos.notifications import NotificationRepo
+from octop.infra.db.repos.ontology import OntologyRepo
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
 from octop.infra.db.repos.providers import ProviderRepo
 from octop.infra.db.repos.published_experts import PublishedExpertRepo
@@ -61,6 +63,7 @@ from octop.infra.db.repos.team_task_deps import TeamTaskDepsRepo
 from octop.infra.db.repos.team_task_reviews import TeamTaskReviewRepo
 from octop.infra.db.repos.team_tasks import TeamTaskRepo
 from octop.infra.db.repos.team_waits import TeamWaitRepo
+from octop.infra.db.repos.thread_members import ThreadMemberRepo
 from octop.infra.db.repos.thread_messages import ThreadMessageRepo
 from octop.infra.db.repos.threads import ThreadRepo
 from octop.infra.db.repos.trajectory_events import TrajectoryEventRepo
@@ -68,6 +71,10 @@ from octop.infra.db.repos.usage import UsageRepo
 from octop.infra.db.repos.user_policies import UserPolicyRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.repos.voice_providers import VoiceProviderRepo
+from octop.infra.db.repos.workspace_files import WorkspaceFileRepo
+from octop.infra.db.repos.workspace_invites import WorkspaceInviteRepo
+from octop.infra.db.repos.workspace_memory import WorkspaceMemoryRepo
+from octop.infra.db.repos.workspaces import WorkspaceRepo
 from octop.infra.utils.paths import PathLayout
 
 
@@ -87,6 +94,7 @@ class RepoBundle:
     cron_repo: CronJobRepo
     session_repo: SessionRepo
     thread_repo: ThreadRepo
+    thread_member_repo: ThreadMemberRepo
     thread_message_repo: ThreadMessageRepo
     trajectory_event_repo: TrajectoryEventRepo
     secret_repo: SecretRepo
@@ -135,6 +143,12 @@ class RepoBundle:
     external_subscription_repo: ExternalSubscriptionRepo
     external_event_repo: ExternalEventRepo
     external_delivery_repo: ExternalDeliveryRepo
+    workspace_repo: WorkspaceRepo
+    workspace_file_repo: WorkspaceFileRepo
+    workspace_invite_repo: WorkspaceInviteRepo
+    workspace_memory_repo: WorkspaceMemoryRepo
+    ontology_repo: OntologyRepo
+    entity_repo: EntityRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -152,6 +166,7 @@ class RepoBundle:
             cron_repo=CronJobRepo(db),
             session_repo=SessionRepo(db),
             thread_repo=ThreadRepo(db),
+            thread_member_repo=ThreadMemberRepo(db),
             thread_message_repo=ThreadMessageRepo(db),
             trajectory_event_repo=TrajectoryEventRepo(db),
             secret_repo=SecretRepo(db),
@@ -200,6 +215,12 @@ class RepoBundle:
             external_subscription_repo=ExternalSubscriptionRepo(db),
             external_event_repo=ExternalEventRepo(db),
             external_delivery_repo=ExternalDeliveryRepo(db),
+            workspace_repo=WorkspaceRepo(db),
+            workspace_file_repo=WorkspaceFileRepo(db),
+            workspace_invite_repo=WorkspaceInviteRepo(db),
+            workspace_memory_repo=WorkspaceMemoryRepo(db),
+            ontology_repo=OntologyRepo(db),
+            entity_repo=EntityRepo(db),
         )
 
 
@@ -260,6 +281,10 @@ class SharedServices:
     @property
     def thread_repo(self) -> ThreadRepo:
         return self.repos.thread_repo
+
+    @property
+    def thread_member_repo(self) -> ThreadMemberRepo:
+        return self.repos.thread_member_repo
 
     @property
     def thread_message_repo(self) -> ThreadMessageRepo:
@@ -444,6 +469,30 @@ class SharedServices:
     @property
     def external_delivery_repo(self) -> ExternalDeliveryRepo:
         return self.repos.external_delivery_repo
+
+    @property
+    def workspace_repo(self) -> WorkspaceRepo:
+        return self.repos.workspace_repo
+
+    @property
+    def workspace_file_repo(self) -> WorkspaceFileRepo:
+        return self.repos.workspace_file_repo
+
+    @property
+    def workspace_invite_repo(self) -> WorkspaceInviteRepo:
+        return self.repos.workspace_invite_repo
+
+    @property
+    def workspace_memory_repo(self) -> WorkspaceMemoryRepo:
+        return self.repos.workspace_memory_repo
+
+    @property
+    def ontology_repo(self) -> OntologyRepo:
+        return self.repos.ontology_repo
+
+    @property
+    def entity_repo(self) -> EntityRepo:
+        return self.repos.entity_repo
 
 
 def build_shared_services(

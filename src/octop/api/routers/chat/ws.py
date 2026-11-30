@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 from starlette.websockets import WebSocketState
 
 from octop.api.common.agent import assert_agent_access
+from octop.api.common.thread_access import can_post_thread, can_read_thread
 from octop.api.deps import resolve_user_from_token
 from octop.api.routers.chat.models import UserTurnWsFrame
 from octop.api.routers.chat.sse import json_chunk_default
@@ -30,6 +32,7 @@ from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.steer import SteerAdmitOk, SteerAdmitReject, SteerCoordinator
 from octop.infra.gateway.steer.types import preview_text
 from octop.infra.gateway.ws import WS_CHANNEL_ID
+from octop.infra.workspaces.access import AgentCapability
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +71,7 @@ async def dashboard_chat_ws(
         return
 
     try:
-        assert_agent_access(server, agent_id, user)
+        assert_agent_access(server, agent_id, user, capability=AgentCapability.READ_CONTENT)
     except OctopError as exc:
         code = 4003 if exc.code == ErrorCode.FORBIDDEN else 4404
         await websocket.close(code=code, reason=str(exc.code.value))
@@ -108,7 +111,16 @@ async def dashboard_chat_ws(
                     await send_frame({"type": "error", "message": "subscribe requires thread_id"})
                     continue
                 row = gateway.thread_registry.get_thread(thread_id)
-                if row is None or row.agent_id != agent_id or row.user_id != user.id:
+                if (
+                    row is None
+                    or row.agent_id != agent_id
+                    or not can_read_thread(
+                        server,
+                        row,
+                        user.id,
+                        platform_admin=bool(getattr(user, "is_admin", False)),
+                    )
+                ):
                     await send_frame(
                         {"type": "error", "message": f"thread {thread_id!r} not found"},
                     )
@@ -153,7 +165,16 @@ async def dashboard_chat_ws(
                     await send_frame({"type": "error", "message": "cancel requires thread_id"})
                     continue
                 row = gateway.thread_registry.get_thread(thread_id)
-                if row is None or row.agent_id != agent_id or row.user_id != user.id:
+                if (
+                    row is None
+                    or row.agent_id != agent_id
+                    or not can_post_thread(
+                        server,
+                        row,
+                        user.id,
+                        platform_admin=bool(getattr(user, "is_admin", False)),
+                    )
+                ):
                     await send_frame(
                         {"type": "error", "message": f"thread {thread_id!r} not found"},
                     )
@@ -186,7 +207,8 @@ async def dashboard_chat_ws(
                     hub=hub,
                     send_frame=send_frame,
                     agent_id=agent_id,
-                    user_id=user.id,
+                    server=server,
+                    user=user,
                 )
                 continue
 
@@ -301,6 +323,25 @@ async def dashboard_chat_ws(
                 user_is_admin=bool(getattr(user, "is_admin", False)),
             )
             hub.subscribe(prepared_early.thread_id, connection_id)
+            # P3b: collaborators in the same shared thread see each other's
+            # prompts live. The origin socket already rendered its optimistic
+            # copy, so exclude it from the broadcast.
+            await hub.push_to_thread_except(
+                prepared_early.thread_id,
+                {
+                    "type": "user",
+                    "content": (turn.text or "").strip() or _plain_text_from_turn(turn),
+                    "message_id": f"collab_{uuid.uuid4().hex}",
+                    "timestamp": int(time.time() * 1000),
+                    "meta": {
+                        "collaboration": True,
+                        "author_user_id": user.id,
+                        "author_username": str(getattr(user, "username", "") or ""),
+                        "author_display_name": str(getattr(user, "display_name", "") or ""),
+                    },
+                },
+                connection_id,
+            )
             channel_manager.enqueue(WS_CHANNEL_ID, inbound)
 
     except WebSocketDisconnect:
@@ -757,7 +798,8 @@ async def _handle_steer_remove(
     hub: Any,
     send_frame: Any,
     agent_id: str,
-    user_id: int,
+    server: Any,
+    user: Any,
 ) -> None:
     thread_id = str(payload.get("thread_id") or "").strip()
     turn_id = str(payload.get("turn_id") or "").strip()
@@ -775,7 +817,16 @@ async def _handle_steer_remove(
         )
         return
     row = gateway.thread_registry.get_thread(thread_id)
-    if row is None or row.agent_id != agent_id or row.user_id != user_id:
+    if (
+        row is None
+        or row.agent_id != agent_id
+        or not can_post_thread(
+            server,
+            row,
+            user.id,
+            platform_admin=bool(getattr(user, "is_admin", False)),
+        )
+    ):
         await send_frame(
             {
                 "type": "steer.ack",

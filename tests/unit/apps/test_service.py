@@ -481,7 +481,7 @@ async def test_permissions_and_collaborators(world: World) -> None:
     )
 
 
-async def test_access_request_approval_shares_agent_and_grants_permission(
+async def test_access_request_approval_grants_app_acl_without_sharing_agent(
     world: World,
 ) -> None:
     app_id = await _create(world)
@@ -518,7 +518,9 @@ async def test_access_request_approval_shares_agent_and_grants_permission(
         approve=True,
     )
     assert approved.status == "approved"
-    assert world.agent_repo.get(world.agent_id).is_shared == 1
+    # Approval grants the app ACL only; the expert never becomes platform-shared.
+    assert world.agent_repo.get(world.agent_id).is_shared == 0
+    assert not world.service.is_agent_accessible(world.agent_id, world.bob_id)
     row = world.service.get(app_id)
     assert world.service.permission_for(row, world.bob_id, is_admin=False) == "edit_structure"
     assert world.audit_repo.query(action="miniapp.access_request", limit=10)
@@ -639,29 +641,19 @@ async def test_access_request_split_owners_app_owner_cannot_finish_alone(
     assert request.app_owner_user_id == world.bob_id
     assert request.agent_owner_user_id == world.alice_id
 
-    # The app owner can grant the app ACL, but not share someone else's expert.
-    partial = world.service.resolve_access_request(
+    # The app owner grants the app ACL. The expert stays private: agent access
+    # is a separate boundary and is never widened by an app access approval.
+    done = world.service.resolve_access_request(
         request_id=request.request_id,
         actor_user_id=world.bob_id,
         is_admin=False,
         approve=True,
     )
-    assert partial.status == "pending"
+    assert done.status == "approved"
     assert world.agent_repo.get(world.agent_id).is_shared == 0
     assert not world.service.is_agent_accessible(world.agent_id, carol_id)
     row = world.service.get(app.app_id)
     assert world.service.permission_for(row, carol_id, is_admin=False) == "edit_data"
-
-    # The expert owner completes the other half.
-    done = world.service.resolve_access_request(
-        request_id=request.request_id,
-        actor_user_id=world.alice_id,
-        is_admin=False,
-        approve=True,
-    )
-    assert done.status == "approved"
-    assert world.agent_repo.get(world.agent_id).is_shared == 1
-    assert world.service.is_agent_accessible(world.agent_id, carol_id)
 
 
 async def test_access_request_split_owners_agent_owner_grants_first(
@@ -704,6 +696,7 @@ async def test_access_request_split_owners_agent_owner_grants_first(
     )
     assert done.status == "approved"
     assert world.agent_repo.get(world.agent_id).is_shared == 0
+    assert not world.service.is_agent_accessible(world.agent_id, carol_id)
     assert world.service.permission_for(row, carol_id, is_admin=False) == "view"
 
 
@@ -1881,6 +1874,28 @@ async def test_transfer_rejects_an_unreachable_target(world: World) -> None:
         await world.service.transfer(
             row,
             target_agent_id="missing_agent",
+            actor_user_id=world.alice_id,
+        )
+    _assert_code(exc, ErrorCode.APP_SOURCE_INVALID)
+
+
+async def test_transfer_rejects_cross_workspace_handover(world: World) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    with world.db.transaction() as conn:
+        conn.execute(
+            "UPDATE agents SET workspace_id = ? WHERE agent_id = ?",
+            ("ws_team_a", world.agent_id),
+        )
+        conn.execute(
+            "UPDATE agents SET workspace_id = ? WHERE agent_id = ?",
+            ("ws_team_b", world.other_agent_id),
+        )
+
+    with pytest.raises(OctopError) as exc:
+        await world.service.transfer(
+            row,
+            target_agent_id=world.other_agent_id,
             actor_user_id=world.alice_id,
         )
     _assert_code(exc, ErrorCode.APP_SOURCE_INVALID)

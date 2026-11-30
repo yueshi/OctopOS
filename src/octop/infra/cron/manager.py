@@ -264,6 +264,17 @@ class CronManager:
         row = self._repos.cron_repo.get(cron_id)
         if row is None or (not row.enabled and not force):
             return
+        agent = self._repos.agent_repo.get(row.agent_id)
+        workspace_id = getattr(agent, "workspace_id", None) if agent is not None else None
+        if workspace_id:
+            workspace = self._repos.workspace_repo.get(str(workspace_id))
+            if workspace is not None and workspace.status == "archived":
+                logger.info(
+                    "CronJob %s skipped: workspace %s is archived",
+                    cron_id,
+                    workspace_id,
+                )
+                return
         try:
             await self._make_job(row).run(raise_on_error=raise_on_error)
         finally:

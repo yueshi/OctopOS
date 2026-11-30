@@ -39,6 +39,11 @@ class BoardSummaryOut(BaseModel):
     item_count: int = Field(description="MiniApps currently placed on the board.")
     created_at: int
     updated_at: int
+    owner_user_id: int = 0
+    workspace_id: str | None = None
+    visibility: str = "private"
+    shared_by: int | None = None
+    shared_at: int | None = None
 
 
 class BoardOut(BoardSummaryOut):
@@ -69,12 +74,17 @@ class DeleteBoardResponse(BaseModel):
     deleted: str
 
 
+class ShareBoardBody(BaseModel):
+    workspace_id: str = Field(description="Target team workspace.")
+
+
 def _service(server: OctopServer) -> BoardService:
     if server.services is None:
         raise OctopError(ErrorCode.INTERNAL_ERROR, "server is not started")
     return BoardService(
         board_repo=server.services.light_app_board_repo,
         app_repo=server.services.light_app_repo,
+        workspace_repo=server.services.workspace_repo,
     )
 
 
@@ -87,6 +97,11 @@ def _summary(view: BoardView) -> BoardSummaryOut:
         item_count=view.item_count,
         created_at=view.created_at,
         updated_at=view.updated_at,
+        owner_user_id=view.owner_user_id,
+        workspace_id=view.workspace_id,
+        visibility=view.visibility,
+        shared_by=view.shared_by,
+        shared_at=view.shared_at,
     )
 
 
@@ -168,6 +183,64 @@ async def delete_board(
 ) -> DeleteBoardResponse:
     _service(server).delete(board_id, user_id=user.id, is_admin=user.is_admin)
     return DeleteBoardResponse(deleted=board_id)
+
+
+@router.post(
+    "/{board_id}/share",
+    response_model=BoardOut,
+    summary="Share a board with a workspace",
+    description="Owner/platform admin only. Members see it read-only and only the tiles they can access.",
+)
+async def share_board(
+    board_id: str,
+    body: ShareBoardBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> BoardOut:
+    return _out(
+        _service(server).share(
+            board_id,
+            user_id=user.id,
+            is_admin=user.is_admin,
+            workspace_id=body.workspace_id,
+        )
+    )
+
+
+@router.delete(
+    "/{board_id}/share",
+    response_model=BoardOut,
+    summary="Stop sharing a board",
+)
+async def unshare_board(
+    board_id: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> BoardOut:
+    return _out(
+        _service(server).unshare(
+            board_id,
+            user_id=user.id,
+            is_admin=user.is_admin,
+        )
+    )
+
+
+workspace_router = APIRouter()
+
+
+@workspace_router.get(
+    "/{workspace_id}/boards",
+    response_model=list[BoardOut],
+    summary="List workspace-shared boards",
+    description="Active workspace members only; inaccessible MiniApp tiles are omitted.",
+)
+async def list_workspace_boards(
+    workspace_id: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> list[BoardOut]:
+    return [_out(view) for view in _service(server).list_workspace_boards(workspace_id, user.id)]
 
 
 @router.put(

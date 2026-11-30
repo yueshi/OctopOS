@@ -143,6 +143,185 @@ does not set these headers itself.
 | `PUT`    | `/agents/{id}/tool-settings` | owner | body `{disabled_builtin: string[], plugins?}` — persists denylist + plugin flags (hot-sync, no reload) |
 | `PATCH`  | `/agents/{id}/tool-settings/{tool_name}` | owner | body `{enabled, source, plugin_id?}` — toggle one tool (hot-sync) |
 
+`GET /agents` accepts `workspace_id=` to scope the management list. Each row
+includes `workspace_id`, `workspace_shared`, and `can_manage`; `is_owner` is
+kept for compatibility and now means "may manage". `PATCH /agents/{id}` accepts
+`workspace_shared` only for agents in a team workspace (owner/admin only;
+personal spaces and team hosts reject it). Platform-level `is_shared` and
+workspace-level `workspace_shared` are independent.
+
+`owner` in the table above means the agent `MANAGE` capability: creator,
+platform admin, or owner/admin of the agent's team workspace. Workspace
+members may use shared agents; viewers are read-only. The agent memory
+database, its storage/maintenance endpoints and the terminal stay with the
+creator/platform admin (`READ_SYSTEM` / `WRITE_SYSTEM` / `TERMINAL`), while
+`MEMORY.md` and `USER.md` use the user-memory capabilities. Every
+agent-scoped route declares its capability in
+`api/routers/agent_route_capabilities.py`; the registry test fails on an
+unregistered route.
+
+## Collaboration workspaces
+
+The workspace kernel exposes personal spaces (one per platform member), team
+spaces, the four-role membership matrix (`owner > admin > member > viewer`),
+archive/write guards, member removal with resource transfer, shared files,
+invite links, shared conversations, boards, workspace memory and the entity
+center.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET`    | `/workspaces` | user | Own personal space + active team memberships. Platform admins default to all team spaces plus their own personal space; `?include_personal=all` is the explicit support/audit view of every personal space. |
+| `POST`   | `/workspaces` | user | body `{name}` → `201`. Creates a team space; creator becomes owner. |
+| `GET`    | `/workspaces/{id}` | member | Detail with member/agent/app counts. Non-members get `403`. |
+| `PATCH`  | `/workspaces/{id}` | owner/admin | body `{name}`. Personal spaces are immutable. |
+| `POST`   | `/workspaces/{id}/archive` | owner/admin | Archived spaces are read-only; membership changes stay allowed. |
+| `POST`   | `/workspaces/{id}/restore` | owner/admin | Back to active. |
+| `GET`    | `/workspaces/{id}/members` | member | Active members with roles. |
+| `POST`   | `/workspaces/{id}/members` | owner/admin | body `{username, role}` where role is `admin/member/viewer`. Admins may not add admins; owners may. |
+| `PATCH`  | `/workspaces/{id}/members/{user_id}` | owner/admin | body `{role}`. Only owners may grant/revoke owner/admin; the last owner cannot be demoted. |
+| `GET`    | `/workspaces/{id}/members/{user_id}/removal-preview` | owner/admin | Resource counts (`agents/apps/rows/cron_jobs/channels`) that require `transfer_to`. |
+| `DELETE` | `/workspaces/{id}/members/{user_id}` | owner/admin | `?transfer_to=<user_id>` when the member owns resources. Running agents block removal; bound cron/channels are disabled. |
+
+### Shared files
+
+Paths are normalized POSIX paths relative to the workspace's `shared/` root.
+`version` is the optimistic-concurrency token: overwrite, delete and move
+require `If-Match: "<version>"` — a missing precondition is `428` and a stale
+version is `409`. `MAX_SHARED_FILE_BYTES` caps a single write. Archived
+workspaces are read-only; viewers may list and read only.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET`    | `/workspaces/{id}/files?path=.` | member | List one directory (files and subdirectories). |
+| `GET`    | `/workspaces/{id}/files/{path}` | member | Raw bytes; `ETag` is the version, `X-Octop-Sha256` the fingerprint. |
+| `PUT`    | `/workspaces/{id}/files/{path}` | member+ | Raw request body. Create without `If-Match`; overwrite with it. |
+| `DELETE` | `/workspaces/{id}/files/{path}` | member+ | File or directory subtree; `If-Match` on the target's version. |
+| `POST`   | `/workspaces/{id}/files/move` | member+ | body `{source, destination}`; `If-Match` applies to `source`. Directory subtrees are rewritten. |
+| `POST`   | `/workspaces/{id}/files/rebuild-index` | owner/admin | Walk the backend and repair the `workspace_files` index. |
+
+Shared-file writes enforce workspace quotas for total bytes and file count;
+memory creation enforces the entry quota and entity creation the active-entity
+quota. All return `409 WORKSPACE_QUOTA_EXCEEDED` with `{resource, limit, used}`.
+
+Runtime files (`.octop`, sessions, `memory.sqlite`, host-absolute paths) are
+never exposed through these routes. Bytes live under
+`~/.octop/shared_workspaces/<id>/shared/`; the database only stores metadata.
+
+### Invite links
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `POST`   | `/workspaces/{id}/invites` | owner/admin | body `{role?, expires_in_seconds?, max_uses?}` → `201` with the plaintext `token` (shown once). Role cannot be `owner`; only owners may invite admins. |
+| `GET`    | `/workspaces/{id}/invites` | owner/admin | List invite metadata (never the token). |
+| `DELETE` | `/workspaces/{id}/invites/{invite_id}` | owner/admin | Revoke. |
+| `POST`   | `/workspace-invites/{token}/accept` | user | Redeem a link; returns the workspace id/name and granted role. Archived workspaces, disabled users and guests are rejected. |
+
+### MiniApp page access
+
+A MiniApp page can read shared files through the host bridge
+(`octopApp.workspace.list/read`), backed by
+`GET /apps/{app_id}/workspace/files` and
+`GET /apps/{app_id}/workspace/files/{path}`. Both require the
+`workspace.read` page capability — owner-enabled, off by default, and not
+settable by agent tools — plus active membership in the app's team workspace.
+App collaborators and guests who are not workspace members get `403`.
+
+### Shared conversations
+
+Private threads stay private until their creator shares them. P3b adds
+multi-user posting: an active workspace member+ can bind their dashboard
+session to the shared thread and send turns; viewers stay read-only. Rename,
+delete, share/unshare, trajectory/export/context-usage and history migration
+remain creator-only. Shared history strips thinking, tool arguments/results,
+attachments and HITL metadata, but keeps message text, tool names and
+`author_user_id`/`author_username` labels. Participants live in `thread_members` (role + `last_read_seq`); unread is computed from that marker with a `sessions.unread_count` fallback. HITL resume is initiator-only unless a workspace owner/admin or platform admin overrides; the override is audited and still runs as the initiator.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `POST`   | `/agents/{id}/threads/{thread_id}/share` | thread creator | body `{workspace_id?}`. Defaults to the agent's workspace; caller must be an active member and the agent must be `workspace_shared=1` or `is_shared=1`. Dashboard/CLI threads only; archived spaces are rejected. |
+| `DELETE` | `/agents/{id}/threads/{thread_id}/share` | thread creator | Back to private; audience fields stay for audit. |
+| `PATCH`  | `/agents/{id}/session` | member+ | body `{thread_id}`. Bind the caller's dashboard session to a shared thread ("join collaboration"); viewers get `403`. |
+| `GET`    | `/agents/{id}/threads` | reader | Own threads plus shared threads for the agent; each row carries `shared`, `owner_username`, `can_post`, `unread_count`, `participant_count`. |
+| `GET`    | `/workspaces/{id}/threads` | member | Shared threads in the workspace, filtered by current agent access; `can_post` is false for viewers; includes per-caller `unread_count` and `participant_count`. |
+| `POST`   | `/agents/{id}/threads/{thread_id}/read` | reader | Clear only the caller's unread marker on the thread (shared members and viewers included). |
+| `POST`   | `/agents/{id}/threads/{thread_id}/fork` | member+ | Members may fork a shared transcript into their own thread; viewers get `403`. The fork is text-only. |
+
+### Shared boards
+
+Personal workbench boards (`miniapp_boards`) can be shared with one team
+workspace. The owner keeps editing the layout; other active members read it
+and only see tiles whose MiniApp they can already open. Sharing into an
+archived workspace is rejected.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `POST`   | `/boards/{board_id}/share` | board owner | body `{workspace_id}`. Team workspace, active membership, not archived; every tile must still be accessible to the owner. |
+| `DELETE` | `/boards/{board_id}/share` | board owner | Back to private. |
+| `GET`    | `/workspaces/{id}/boards` | member | Shared boards, tiles filtered per reader. |
+| `GET`    | `/boards/{board_id}` | owner / member | `GET /boards/{id}` also serves a shared board to active workspace members; non-members get `403`. |
+
+### Workspace memory
+
+Team workspaces have a shared memory plane backed by
+`workspace_memory_entries` plus FTS (`trigram` on SQLite, `tsvector` on
+PostgreSQL). The `workspace_<id>` octop-memory index is optional and
+rebuildable via `POST .../memory/reindex`; `atom_id` may be null.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET`    | `/workspaces/{id}/memory?q=&status=&limit=&offset=` | member | Full-text search, or newest entries when `q` is absent. Viewers never receive PII entries; members get masked PII; owner/admin see full text. |
+| `POST`   | `/workspaces/{id}/memory` | member+ | body `{content, summary?, pii?, source_kind?, status?}` → `201`. Duplicate content returns the existing entry with `deduplicated=true`. Archived spaces return `WORKSPACE_ARCHIVED`. |
+| `PATCH`  | `/workspaces/{id}/memory/{entry_id}` | owner/admin | body `{status}` (`active/needs_review/deprecated`) for review. |
+| `DELETE` | `/workspaces/{id}/memory/{entry_id}` | member+ | Soft delete; members may delete only their own entries. |
+| `GET`    | `/workspaces/{id}/memory/export` | member | JSON export (`octop-workspace-memory-v1`) using the caller's PII role. |
+| `POST`   | `/workspaces/{id}/memory/cleanup` | owner/admin | body `{older_than_days, statuses, dry_run}`. Soft-deletes old entries; `dry_run` defaults true. |
+| `POST`   | `/workspaces/{id}/memory/reindex` | owner/admin | Backfill missing semantic atoms from the control-plane table. |
+
+### Entity Center (ontology + entities)
+
+Workspace-level versioned ontology and master data. Application rows remain
+authoritative for their own fields; entities own identity and shared
+properties. `entity_key` is normalized and unique only for active entities;
+merged ids resolve to the winner on read while writes return `ENTITY_MERGED`.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET`    | `/workspaces/{id}/ontology` | member | Active ontology (`definition`). |
+| `GET`    | `/workspaces/{id}/ontology/versions` | member | Version history. |
+| `POST`   | `/workspaces/{id}/ontology` | member+ | body `{definition, activate?, allow_breaking?}`. Members create drafts; publishing needs owner/admin. Breaking changes require `allow_breaking`. |
+| `POST`   | `/workspaces/{id}/ontology/{version}/activate` | owner/admin | Publish a draft. |
+| `GET`    | `/workspaces/{id}/entities?type_key=&q=` | member | Search entities. PII properties are masked for members and hidden from viewers. |
+| `POST`   | `/workspaces/{id}/entities` | member+ | body `{type_key, properties, aliases?}`. Duplicate active key → `409`. |
+| `GET`    | `/workspaces/{id}/entities/{entity_id}` | member | Entity + aliases + binding summary. |
+| `PATCH`  | `/workspaces/{id}/entities/{entity_id}` | member+ | body `{properties, expected_version}`; key changes → `ENTITY_KEY_IMMUTABLE`; stale version → `409`. |
+| `DELETE` | `/workspaces/{id}/entities/{entity_id}` | owner/admin | Blocked while bindings/links exist unless `force=true`. |
+| `POST`   | `/workspaces/{id}/entities/{entity_id}/aliases` | member+ | body `{alias}`. |
+| `GET`    | `/workspaces/{id}/entities/{entity_id}/links` | member | Direct relations (`direction=both/in/out`). |
+| `GET`    | `/workspaces/{id}/entities/{entity_id}/neighbors?depth=1..3` | member | Bounded neighborhood; indexed by src/dst. |
+| `POST`   | `/workspaces/{id}/links` | member+ | body `{relation_key, src_entity_id, dst_entity_id}`; ontology/cardinality checks. |
+| `DELETE` | `/workspaces/{id}/links/{link_id}` | member+ | Soft-delete the edge. |
+| `POST`   | `/workspaces/{id}/entities/merge` | owner/admin | body `{winner_entity_id, loser_entity_ids}`; aliases/links/bindings move to the winner. |
+| `POST`   | `/workspaces/{id}/entities/{entity_id}/bindings` | member+ | Bind an app row/column to the entity (record/reference). |
+| `GET`    | `/workspaces/{id}/data-quality` | member | Duplicate candidates, orphan entities, types without a source, shared PII, dangling bindings. |
+| `GET`    | `/workspaces/{id}/pack` | owner/admin | Portable pack: ontology, entities, aliases, links, memory and file manifest (no file bytes). |
+| `POST`   | `/workspaces/{id}/pack/import` | owner/admin | body `{pack, dry_run}`. Imports a new ontology version, skips existing entity keys; `dry_run` default true. |
+| `PUT`    | `/apps/{app_id}/tables/{table_key}/entity-binding` | edit_structure + workspace owner/admin | body `{entity_type, entity_mode, key_columns, column_map}`. `source` claims the type; only one source per type. |
+| `POST`   | `/apps/{app_id}/entity-labels` | `entity.read` capability + workspace member | body `{entity_ids}` → opaque id/type/label. Non-members and external collaborators are rejected. |
+| `POST`   | `/apps/{app_id}/entities` | `entity.write` capability + workspace member | Create an entity from the page bridge. |
+| `PATCH`  | `/apps/{app_id}/entities/{entity_id}` | `entity.write` capability + workspace member | Update with `expected_version`. |
+
+MiniApp row writes with `entity_mode=source` upsert the entity and binding in
+the same DB transaction; `projection` mapped properties are read-only;
+`entity_ref` columns validate same-workspace/type/active. Public links and
+external collaborators never expand entity labels.
+
+The member's app permissions are the workspace role ceiling ∩ (explicit
+collaborator role or `light_apps.workspace_default_role`, default `view`).
+Changing that default is `PATCH /apps/{app_id}` with
+`workspace_default_role: "view" | "edit_data"` (app owner or workspace
+owner/admin). Approving an app access request no longer turns the hosting
+agent into a platform-shared agent.
+
 ## Skills and skill packages
 
 Skill copy operations create snapshots; they do not keep the source and

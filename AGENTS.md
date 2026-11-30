@@ -116,8 +116,10 @@ cli/ ──► launch.py ──► api/ + infra/
 | `infra/events/` | External event plane: webhook/connector-poll sources, subscriptions, delivery worker, expert/team/app targets | `server.py`, `api/routers/hooks.py`, `api/routers/external_events.py` |
 | `infra/history/` | Versioned message archive, trajectory, turn projection (`projection.py`) | `gateway/`, `api/routers/chat`, `cron/`, `agents/teams` |
 | `infra/setup/` | First-run wizard, system service install, TLS / Let's Encrypt | `server.py`, `launch.py`, `api/routers/setup.py`, `api/routers/tls.py` |
+| `infra/ontology/` | Workspace Entity Center: versioned ontology schema/validator, entity/alias/relation/merge service, agent tools | `api/routers/ontology.py`, `api/routers/entities.py`, `agents/manager.py` |
 | `infra/skills/` | Skill packages, SkillHub HTTP client (`skillhub_market`, `skillhub_common`) | `api/routers/skills.py`, `agents/experts` |
 | `infra/users/` | Users, roles, password hashing, `UserManager` | `server.py`, `api/routers/auth.py`, `users.py` |
+| `infra/workspaces/` | Collaboration workspaces: personal/team lifecycle, membership roles, `AgentAccess`/`AgentCapability` kernel, workspace path classification, shared files (`files.py`), invite links (`invites.py`), workspace memory (`memory.py`, `memory_tools.py`) | `api/routers/workspaces.py`, `api/routers/workspace_files.py`, `api/routers/workspace_invites.py`, `api/routers/workspace_memory.py`, `api/common/agent.py`, `agents/manager.py`, `apps/service.py` |
 | `infra/errors.py` | `OctopError`, `ErrorCode` — shared exception types | everywhere in `infra/` and `api/` |
 | `infra/metrics.py` | In-process counters (`METRICS`) | lazy-import inside hot paths |
 | `infra/server.py` | `OctopServer.start()` — wires infra singletons | `launch.py`, `api/app.py` |
@@ -224,7 +226,7 @@ New agents additionally keep system-scoped files under `{workspace}/.octop/` (e.
 
 **Database:** SQLite and PostgreSQL share one schema. Add or change tables via a numbered pair
 `infra/db/migrations/00N_description.sql` **and** `00N_description.pg.sql`, then bump the
-version assertion in `tests/unit/db/test_db_pool.py` (currently `v == 48`). Rebuilds that SQLite
+version assertion in `tests/unit/db/test_db_pool.py` (currently `v == 58`). Rebuilds that SQLite
 cannot express as `ALTER` live in `infra/db/migrate.py` helpers and must stay idempotent.
 
 Unreleased schema work on `develop` **folds into the current unreleased `00N`**, not a new
@@ -312,6 +314,10 @@ User-facing datetime display and cron/scheduling defaults MUST use the server ti
 
 **Workspace storage:** `infra/backend/resolver.py` resolves harness `BackendProtocol` from agent config; remote backends use `probe.py` for fast tree listing. Docker sandbox (`type: "docker"` / storage `kind=docker`) uses `sandbox_scope` + `sandbox_prefix` (Octop default `octop_sandbox`) — see `docs/agent-backend-file-io.md` §13.
 
+**Collaboration workspaces (P1/P2/P3):** `infra/workspaces/` is the team-sharing boundary — distinct from an agent's private `workspace_dir`. `workspace_id` columns are nullable and filled by services; personal spaces use `ws_u<user_id>`, team spaces `ws_<ulid>`. Agent access is resolved by `AgentAccess`/`require_agent_capability()`; do not read `workspace_shared` in routers. Every agent-scoped route declares its capability in `api/routers/agent_route_capabilities.py` (agent-id/team-id paths plus MBTI header routes); the registry test fails on missing or stale entries. `infra/workspaces/access.py` classifies agent file paths (content/role/system/user memory) and `api/common/workspace.py` enforces the capability. Shared file bytes live only under `~/.octop/shared_workspaces/<workspace_id>/shared/`, indexed in `workspace_files` (`infra/workspaces/files.py`, version = `If-Match`); agent tools `workspace_files_*`/`workspace_memory_*` are mounted only on team-workspace agents and resolve the human caller per turn (`infra/workspaces/tool_identity.py`, `tools.py`, `memory_tools.py`); invite tokens are stored as SHA-256 hashes (`infra/workspaces/invites.py`). Workspace memory uses `workspace_memory_entries` + FTS as truth; the `workspace_<id>` octop-memory SQLite index is optional/rebuildable (`memory.py`). Shared threads are P3b collaboration: active member+ can bind their dashboard session to the thread and post; viewers are read-only; rename/delete/share/export stay creator-only. Shared history/fork strip thinking, tool payloads and attachments, while keeping `octop_author_*` labels; HITL resume is initiator or workspace owner/admin (override audited), shared posts are rate-limited, and unread/participant counts derive from sessions bound to the thread. The shared root is denied to host path pickers and agent directory deletion, and is archived by system backups when workspaces are included. MiniApp pages reach it only through the host bridge with the opt-in `workspace.read` page capability (`apps.capabilities`), and still need workspace membership. Workspace write paths enforce built-in quotas (`infra/workspaces/quotas.py`): shared file bytes/count, memory entries and active entities return `WORKSPACE_QUOTA_EXCEEDED` when full. `infra/workspaces/pack.py` exports/imports ontology + entities/links/memory + a file manifest (`octop-workspace-pack-v1`); file bytes are intentionally out of scope.
+
+**Entity Center (P4):** `infra/ontology/` owns the versioned workspace ontology (`schema.py`, `validator.py`), entities/aliases/links/bindings (`service.py`), row-write binding (`bindings.py`), label resolution (`labels.py`) and agent tools (`tools.py`). Application rows remain authoritative for their own fields; entities own identity and shared properties. Entity keys are normalized and unique only while `status='active'`; merged ids resolve on read but writes return `ENTITY_MERGED`. MiniApp row writes with `entity_mode=source` upsert entities/bindings in the same DB transaction; `projection` mapped columns are read-only; `entity_ref` columns validate same-workspace/type/active. Page bridges use the opt-in `entity.read`/`entity.write` capabilities, and labels are never expanded for public/external callers.
+
 **Connectors:** `infra/connectors/` — catalog, OAuth registry, MCP gateway; HTTP surface in `api/routers/connectors.py`.
 
 **Metrics:** `from octop.infra.metrics import METRICS` — lazy-import inside functions to avoid circular imports.
@@ -377,6 +383,8 @@ Boundary rules are in [§5](#5-module-boundaries). Additionally:
 | Pre-commit hooks | `make install-hooks` → `.githooks/pre-commit` (`make all` incl. `format-all` + dashboard build) |
 | What is a Thread? | `infra/gateway/threads.py`, `infra/db/repos/threads.py` |
 | Workspace backend resolution | `infra/backend/resolver.py`, `infra/backend/adapter.py` |
+| Collaboration workspaces (P1/P2/P3) | `infra/workspaces/` (`service.py`, `members.py`, `access.py`, `files.py`, `invites.py`, `memory.py`, `tools.py`, `memory_tools.py`), `infra/db/repos/{workspaces,workspace_files,workspace_invites,workspace_memory}.py`, `api/routers/{workspaces,workspace_files,workspace_invites,workspace_memory}.py`; shared threads: `api/routers/chat/history.py`, `infra/db/repos/threads.py`; design: `docs/shared-workspace-data-foundation-design.md` |
+| Entity Center (P4 kernel) | `infra/ontology/` (`schema.py`, `validator.py`, `service.py`, `tools.py`), `infra/db/repos/{ontology,entities}.py`, `api/routers/{ontology,entities}.py`; design §6 of `docs/shared-workspace-data-foundation-design.md` |
 | Connectors & OAuth | `infra/connectors/catalog.json` (built-in metadata + i18n), `infra/connectors/`, `api/routers/connectors.py`; human list: `docs/connectors.md` |
 | OpenAPI tags and API intro | `api/openapi_meta.py` |
 | Human-readable API reference | `docs/api.md` |

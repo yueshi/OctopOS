@@ -14,14 +14,14 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from octop.api.common.agent import assert_agent_owner
+from octop.api.common.agent import require_agent_capability
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.persona.mbti_profiles import (
     MBTIProfile,
     get_all_profiles,
     get_profile,
 )
-from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.workspaces.access import AgentCapability
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +37,15 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_agent_row(server: Any, user: Any, agent_id: str) -> Any:
-    """Look up the agent row by id via AgentManager."""
-    assert server.app_runtime is not None
-    row = server.app_runtime.agent_registry.get_row(agent_id)
-    if row is None:
-        raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id} not found")
-    assert_agent_owner(row, user)
-    return row
+def _resolve_agent_row(
+    server: Any,
+    user: Any,
+    agent_id: str,
+    *,
+    capability: AgentCapability = AgentCapability.READ_CONTENT,
+) -> Any:
+    """Look up the agent row after the persona capability check."""
+    return require_agent_capability(agent_id, capability, user=user, as_user=None, server=server)
 
 
 def _parse_config(row: Any) -> dict[str, Any]:
@@ -704,7 +705,12 @@ async def submit_test(
                 status_code=400,
                 detail="X-Octop-Agent-Id header required when auto_apply is true",
             )
-        row = _resolve_agent_row(server, user, x_octop_agent_id)
+        row = _resolve_agent_row(
+            server,
+            user,
+            x_octop_agent_id,
+            capability=AgentCapability.WRITE_ROLE_FILES,
+        )
         try:
             await _persist_persona(server, x_octop_agent_id, row, code)
             applied = True
@@ -756,7 +762,9 @@ async def apply_type(
     if profile is None:
         raise HTTPException(status_code=404, detail=f"Unknown MBTI type: {code}")
 
-    row = _resolve_agent_row(server, user, x_octop_agent_id)
+    row = _resolve_agent_row(
+        server, user, x_octop_agent_id, capability=AgentCapability.WRITE_ROLE_FILES
+    )
     try:
         await _persist_persona(server, x_octop_agent_id, row, code)
     except Exception as exc:

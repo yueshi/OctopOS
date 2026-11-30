@@ -73,6 +73,21 @@ const CAPABILITY_OPTIONS: {
     labelKey: "apps.capabilities.schedulesManage",
     fallback: "Manage schedules",
   },
+  {
+    value: CAP.WORKSPACE_READ,
+    labelKey: "apps.capabilities.workspaceRead",
+    fallback: "Read shared workspace files",
+  },
+  {
+    value: CAP.ENTITY_READ,
+    labelKey: "apps.capabilities.entityRead",
+    fallback: "Read entity labels",
+  },
+  {
+    value: CAP.ENTITY_WRITE,
+    labelKey: "apps.capabilities.entityWrite",
+    fallback: "Create or update entities",
+  },
 ];
 
 export interface CapabilityPickerProps {

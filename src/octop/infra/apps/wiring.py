@@ -14,6 +14,7 @@ from octop.infra.apps.ingress import AppIngressService
 from octop.infra.apps.service import AppService, ExternalToolRunner
 from octop.infra.apps.webhooks import AppWebhookService
 from octop.infra.db.services import RepoBundle
+from octop.infra.ontology.bindings import EntityRowWriter
 
 
 def build_app_service(
@@ -28,6 +29,7 @@ def build_app_service(
         agent_repo=repos.agent_repo,
         user_repo=repos.user_repo,
         workspaces=workspaces,  # type: ignore[arg-type]
+        workspace_repo=repos.workspace_repo,
         secret_repo=repos.secret_repo,
         audit_repo=repos.audit_repo,
         access_repo=repos.app_access_repo,
@@ -45,6 +47,11 @@ def build_app_service(
         external_subscription_repo=repos.external_subscription_repo,
         setup_plan_repo=repos.app_setup_plan_repo,
         external_tool_runner=external_tool_runner,
+        entity_writer=EntityRowWriter(
+            app_repo=repos.light_app_repo,
+            entity_repo=repos.entity_repo,
+            ontology_repo=repos.ontology_repo,
+        ),
     )
 
 

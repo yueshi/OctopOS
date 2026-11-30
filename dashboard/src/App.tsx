@@ -34,6 +34,7 @@ import GlobalErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider, useTheme } from "./context/ThemeContext";
 import { AgentProvider } from "./context/AgentContext";
 import { LayoutModeProvider } from "./context/LayoutModeContext";
+import { WorkspaceProvider } from "./context/WorkspaceContext";
 import { VoiceOutputProvider } from "./context/VoiceOutputContext";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { useUnauthorizedRedirect } from "./hooks/useUnauthorizedRedirect";
@@ -266,13 +267,15 @@ function ThemedApp() {
                 path="/*"
                 element={
                   <AuthGuard>
-                    <AgentProvider>
-                      <LayoutModeProvider>
-                        <VoiceOutputProvider>
-                          <MainLayout />
-                        </VoiceOutputProvider>
-                      </LayoutModeProvider>
-                    </AgentProvider>
+                    <WorkspaceProvider>
+                      <AgentProvider>
+                        <LayoutModeProvider>
+                          <VoiceOutputProvider>
+                            <MainLayout />
+                          </VoiceOutputProvider>
+                        </LayoutModeProvider>
+                      </AgentProvider>
+                    </WorkspaceProvider>
                   </AuthGuard>
                 }
               />

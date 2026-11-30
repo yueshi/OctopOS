@@ -14,13 +14,14 @@ import {
   FolderOpen,
   Activity,
 } from "lucide-react";
-import { Alert, Button, Tooltip } from "antd";
+import { Alert, Button, Modal, Select, Tooltip } from "antd";
 import { message as antMessage } from "@/utils/antdMessage";
 import { showConfirmModal } from "../../utils/confirmModal";
 import PlanReadyCard from "./components/PlanReadyCard";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useHitlEnabled } from "../../hooks/useHitlEnabled";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useWorkspace } from "../../context/WorkspaceContext";
 import { navAllowed, userCan } from "../../utils/permissions";
 import { useChat } from "./hooks/useChat";
 import { useSessions, fetchAndSyncSessionArtifacts } from "./hooks/useSessions";
@@ -428,6 +429,20 @@ function ChatPageInner() {
     clearMessages,
     resumeHitl,
   } = useChat(activeThreadId, resolvedAgentId, isTeamChat);
+
+  useEffect(() => {
+    if (
+      !resolvedAgentId ||
+      !activeThreadId ||
+      !historyHydrated ||
+      isStreaming
+    ) {
+      return;
+    }
+    void octopThreadsApi
+      .markRead(resolvedAgentId, activeThreadId)
+      .catch(() => undefined);
+  }, [resolvedAgentId, activeThreadId, historyHydrated, isStreaming]);
 
   // A turn attached mid-flight (page reload / WS resume) never received the
   // tokens streamed before the attach. Once it ends and history is persisted,
@@ -1312,6 +1327,64 @@ function ChatPageInner() {
     [activeThreadId, editAndResend, resolvedAgentId, hasPendingHitlPause, t],
   );
 
+  const { workspaces: allWorkspaces } = useWorkspace();
+  const shareTargets = useMemo(
+    () =>
+      allWorkspaces.filter(
+        (workspace) =>
+          workspace.kind === "team" && workspace.status === "active",
+      ),
+    [allWorkspaces],
+  );
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareTarget, setShareTarget] = useState("");
+  const [shareBusy, setShareBusy] = useState(false);
+
+  const openShareDialog = useCallback(() => {
+    if (!activeThreadId) return;
+    const session = sessions.find((item) => item.id === activeThreadId);
+    const preferred =
+      session?.workspaceId ?? shareTargets[0]?.workspace_id ?? "";
+    setShareTarget(preferred);
+    setShareOpen(true);
+  }, [activeThreadId, sessions, shareTargets]);
+
+  const confirmShare = useCallback(async () => {
+    if (!resolvedAgentId || !activeThreadId || !shareTarget) return;
+    setShareBusy(true);
+    try {
+      await octopThreadsApi.share(resolvedAgentId, activeThreadId, shareTarget);
+      await fetchSessions(activeThreadId);
+      setShareOpen(false);
+      antMessage.success(t("chat.shareSuccess", "已共享到工作空间"));
+    } catch (err) {
+      antMessage.error(
+        apiErrorMessage(err, t("chat.shareFailed", "共享失败"), t),
+      );
+    } finally {
+      setShareBusy(false);
+    }
+  }, [activeThreadId, fetchSessions, resolvedAgentId, shareTarget, t]);
+
+  const handleUnshareThread = useCallback(
+    async (threadId: string) => {
+      if (!resolvedAgentId || threadId !== activeThreadId) return;
+      setShareBusy(true);
+      try {
+        await octopThreadsApi.unshare(resolvedAgentId, threadId);
+        await fetchSessions(threadId);
+        antMessage.success(t("chat.unshareSuccess", "已取消共享"));
+      } catch (err) {
+        antMessage.error(
+          apiErrorMessage(err, t("chat.unshareFailed", "取消共享失败"), t),
+        );
+      } finally {
+        setShareBusy(false);
+      }
+    },
+    [activeThreadId, fetchSessions, resolvedAgentId, t],
+  );
+
   const [forking, setForking] = useState(false);
   const forkDisabled = forking || isStreaming || hasPendingHitlPause;
   const forkDisabledHint =
@@ -1462,6 +1535,18 @@ function ChatPageInner() {
     if (!name || name === "New Chat") return t("chatWelcome.newChat");
     return name;
   }, [activeSession, t]);
+
+  const sharedWithMe = Boolean(
+    activeSession?.shared &&
+      activeSession.ownerUserId != null &&
+      activeSession.ownerUserId !== user?.id,
+  );
+  const sharedThreadReadOnly = Boolean(
+    activeSession?.shared && activeSession.canPost === false,
+  );
+  const canManageActiveThread = Boolean(
+    !activeSession?.ownerUserId || activeSession.ownerUserId === user?.id,
+  );
 
   const chatSidebarPanel = (
     <ChatSidebarPanel
@@ -1650,7 +1735,15 @@ function ChatPageInner() {
                 onPin={pinSession}
                 onFork={handleForkSession}
                 onDelete={handleDeleteSession}
-                forkDisabled={sessionForkDisabled}
+                onShare={openShareDialog}
+                onUnshare={handleUnshareThread}
+                canManage={canManageActiveThread}
+                shared={Boolean(activeSession.shared)}
+                shareDisabled={
+                  shareBusy ||
+                  !["dashboard", "cli"].includes(activeSession.channelType)
+                }
+                forkDisabled={sessionForkDisabled || sharedThreadReadOnly}
                 forkDisabledHint={sessionForkDisabledHint}
                 isTeam={isTeamChat}
                 agent={activeAgent}
@@ -1658,6 +1751,36 @@ function ChatPageInner() {
                 onToggleApps={toggleSessionApps}
               />
             )}
+
+            <Modal
+              open={shareOpen}
+              title={t("chat.shareToWorkspace", "共享到工作空间")}
+              okText={t("common.confirm", "确定")}
+              cancelText={t("common.cancel", "取消")}
+              confirmLoading={shareBusy}
+              onOk={() => void confirmShare()}
+              onCancel={() => setShareOpen(false)}
+            >
+              <div
+                style={{ display: "flex", flexDirection: "column", gap: 12 }}
+              >
+                <div>
+                  {t(
+                    "chat.shareToWorkspaceHint",
+                    "同空间成员可只读查看该会话，并可分叉到自己的会话。",
+                  )}
+                </div>
+                <Select
+                  value={shareTarget || undefined}
+                  placeholder={t("workspaces.title", "工作空间")}
+                  options={shareTargets.map((workspace) => ({
+                    value: workspace.workspace_id,
+                    label: workspace.name || workspace.workspace_id,
+                  }))}
+                  onChange={setShareTarget}
+                />
+              </div>
+            </Modal>
 
             {memoryMaintVisible && memoryMaint && (
               <MemoryMaintenanceBanner
@@ -1713,48 +1836,75 @@ function ChatPageInner() {
                   isTeam={isTeamChat}
                 />
               ) : (
-                <ChatAgentProfileProvider
-                  canOpen={Boolean(resolvedAgentId) && !sharedExpertViewer}
-                  onOpen={(agentId) => {
-                    setProfileAgentId(
-                      agentId && agentId !== resolvedAgentId ? agentId : null,
-                    );
-                    setAgentProfileOpen(true);
-                  }}
-                  isTeam={isTeamChat}
-                >
-                  <MessageList
-                    messages={messages}
-                    agentId={resolvedAgentId}
-                    composerLookups={composerLookups}
-                    loading={awaitingThreadHistory}
-                    historyHasMore={historyHasMore}
-                    historyLoadingMore={historyLoadingMore}
-                    historyRefreshing={historyRefreshing}
-                    onLoadMoreHistory={loadMoreHistory}
-                    onRefreshHistory={refreshHistory}
-                    isStreaming={isStreaming}
-                    liveSpeakers={liveSpeakers}
-                    thinkingStartedAt={thinkingStartedAt}
-                    sessionKey={activeThreadId ?? undefined}
-                    onRegenerate={handleRegenerate}
-                    onDisableStreamUsage={handleDisableStreamUsage}
-                    onEditUserMessage={handleEditUserMessage}
-                    onWithdrawSteer={handleWithdrawSteer}
-                    onForkAssistantMessage={handleForkAssistantMessage}
-                    forkDisabled={forkDisabled}
-                    forkDisabledHint={forkDisabledHint}
-                    onAcpPermissionSelect={handleAcpPermissionSelect}
-                    onHitlDecision={handleHitlDecision}
-                    onTurnRailVisibilityChange={setTurnRailVisible}
-                    onOpenBrowser={hasBrowserTool ? openBrowserTab : undefined}
-                    onEditFile={
-                      !sharedExpertViewer && panelFilePaths.length > 0
-                        ? openFileList
-                        : undefined
-                    }
-                  />
-                </ChatAgentProfileProvider>
+                <>
+                  {sharedWithMe ? (
+                    <div style={{ padding: "8px 16px 0" }}>
+                      <Alert
+                        type={sharedThreadReadOnly ? "warning" : "info"}
+                        showIcon
+                        message={`${
+                          sharedThreadReadOnly
+                            ? t(
+                                "chat.sharedThread.readOnly",
+                                "协作会话 · 只读（由 {{name}} 共享）",
+                                { name: activeSession?.ownerUsername || "" },
+                              )
+                            : t(
+                                "chat.sharedThread.collaborating",
+                                "协作会话 · 由 {{name}} 共享，你可以直接发言",
+                                { name: activeSession?.ownerUsername || "" },
+                              )
+                        } · ${t("chat.sharedThread.participants", {
+                          count: activeSession?.participantCount ?? 1,
+                        })}`}
+                      />
+                    </div>
+                  ) : null}
+                  <ChatAgentProfileProvider
+                    canOpen={Boolean(resolvedAgentId) && !sharedExpertViewer}
+                    onOpen={(agentId) => {
+                      setProfileAgentId(
+                        agentId && agentId !== resolvedAgentId ? agentId : null,
+                      );
+                      setAgentProfileOpen(true);
+                    }}
+                    isTeam={isTeamChat}
+                  >
+                    <MessageList
+                      messages={messages}
+                      agentId={resolvedAgentId}
+                      composerLookups={composerLookups}
+                      loading={awaitingThreadHistory}
+                      historyHasMore={historyHasMore}
+                      historyLoadingMore={historyLoadingMore}
+                      historyRefreshing={historyRefreshing}
+                      onLoadMoreHistory={loadMoreHistory}
+                      onRefreshHistory={refreshHistory}
+                      isStreaming={isStreaming}
+                      liveSpeakers={liveSpeakers}
+                      thinkingStartedAt={thinkingStartedAt}
+                      sessionKey={activeThreadId ?? undefined}
+                      onRegenerate={handleRegenerate}
+                      onDisableStreamUsage={handleDisableStreamUsage}
+                      onEditUserMessage={handleEditUserMessage}
+                      onWithdrawSteer={handleWithdrawSteer}
+                      onForkAssistantMessage={handleForkAssistantMessage}
+                      forkDisabled={forkDisabled}
+                      forkDisabledHint={forkDisabledHint}
+                      onAcpPermissionSelect={handleAcpPermissionSelect}
+                      onHitlDecision={handleHitlDecision}
+                      onTurnRailVisibilityChange={setTurnRailVisible}
+                      onOpenBrowser={
+                        hasBrowserTool ? openBrowserTab : undefined
+                      }
+                      onEditFile={
+                        !sharedExpertViewer && panelFilePaths.length > 0
+                          ? openFileList
+                          : undefined
+                      }
+                    />
+                  </ChatAgentProfileProvider>
+                </>
               )}
             </div>
 
@@ -2015,7 +2165,12 @@ function ChatPageInner() {
               turnStartedAt={thinkingStartedAt}
               holdSend={membersStillTalking}
               isTeam={isTeamChat}
-              disabled={!agentChatReady || noAgents || memoryMaintBlocking}
+              disabled={
+                !agentChatReady ||
+                noAgents ||
+                memoryMaintBlocking ||
+                sharedThreadReadOnly
+              }
               initialText={prefillInputRef.current}
               onComposerCleared={() => {
                 prefillInputRef.current = "";

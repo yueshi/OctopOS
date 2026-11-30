@@ -77,6 +77,8 @@ class AgentRow:
     kind: str = "expert"
     autonomy_enabled: int = 0
     external_sharing_policy: str = "{}"
+    workspace_id: str | None = None
+    workspace_shared: int = 0
 
     @classmethod
     def from_row(cls, r: DbRow) -> AgentRow:
@@ -84,6 +86,10 @@ class AgentRow:
             is_shared = int(r["is_shared"])
         except KeyError:
             is_shared = 0
+        try:
+            workspace_shared = int(r["workspace_shared"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            workspace_shared = 0
         try:
             kind_raw = r["kind"]
         except (KeyError, IndexError):
@@ -125,6 +131,8 @@ class AgentRow:
             kind=kind,
             autonomy_enabled=autonomy_enabled,
             external_sharing_policy=_opt_str(r, "external_sharing_policy") or "{}",
+            workspace_id=_opt_str(r, "workspace_id"),
+            workspace_shared=workspace_shared,
         )
 
 
@@ -154,6 +162,8 @@ class AgentRepo:
         knowledge_base_ids: str | None = None,
         mcp_servers: str | None = None,
         kind: str = "expert",
+        workspace_id: str | None = None,
+        workspace_shared: bool = False,
     ) -> str:
         ts = now_ts()
         agent_kind = kind if kind in {"expert", "team"} else "expert"
@@ -163,8 +173,8 @@ class AgentRepo:
                 "persona_mbti, default_model, system_prompt, enabled, config_json, icon, "
                 "template_name, color, icon_name, icon_url, skill_package_ids, "
                 "published_expert_id, welcome_message, knowledge_base_ids, mcp_servers, "
-                "kind, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "kind, workspace_id, workspace_shared, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     agent_id,
                     user_id,
@@ -185,6 +195,8 @@ class AgentRepo:
                     knowledge_base_ids,
                     mcp_servers,
                     agent_kind,
+                    workspace_id,
+                    bool_int(workspace_shared),
                     ts,
                     ts,
                 ),
@@ -253,6 +265,45 @@ class AgentRepo:
                 "UPDATE agents SET is_shared = ?, updated_at = ? WHERE agent_id = ?",
                 (bool_int(shared), now_ts(), agent_id),
             )
+
+    def set_workspace_shared(self, agent_id: str, shared: bool) -> None:
+        """Toggle workspace-level sharing (never touches platform ``is_shared``)."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE agents SET workspace_shared = ?, updated_at = ? WHERE agent_id = ?",
+                (bool_int(shared), now_ts(), agent_id),
+            )
+
+    def list_by_workspace(
+        self, workspace_id: str, *, include_disabled: bool = True
+    ) -> list[AgentRow]:
+        sql = "SELECT * FROM agents WHERE workspace_id = ?"
+        if not include_disabled:
+            sql += " AND enabled = 1"
+        sql += " ORDER BY created_at ASC, id ASC"
+        with self._db.connect() as conn:
+            rows = conn.execute(sql, (workspace_id,)).fetchall()
+        return map_rows(rows, AgentRow)
+
+    def list_workspace_shared_for_user(
+        self, user_id: int, *, exclude_user_id: int | None = None
+    ) -> list[AgentRow]:
+        """Agents shared by workspace, visible to one active member."""
+        sql = (
+            "SELECT DISTINCT a.* FROM agents a "
+            "INNER JOIN workspace_members m "
+            "  ON m.workspace_id = a.workspace_id "
+            " AND m.user_id = ? AND m.status = 'active' "
+            "WHERE a.workspace_shared = 1 AND a.workspace_id IS NOT NULL"
+        )
+        params: list[object] = [user_id]
+        if exclude_user_id is not None:
+            sql += " AND (a.user_id IS NULL OR a.user_id <> ?)"
+            params.append(exclude_user_id)
+        sql += " ORDER BY a.created_at ASC, a.id ASC"
+        with self._db.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return map_rows(rows, AgentRow)
 
     def set_external_sharing_policy(self, agent_id: str, policy_json: str) -> None:
         with self._db.transaction() as conn:

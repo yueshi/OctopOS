@@ -44,6 +44,7 @@ import {
   type PublishedExpert,
 } from "../../api/modules/publishedExperts";
 import { useAgent } from "../../context/AgentContext";
+import { useWorkspace } from "../../context/WorkspaceContext";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useCardTableView } from "../../hooks/useCardTableView";
 import type { OctopAgent } from "../../context/AgentContext";
@@ -114,6 +115,7 @@ export default function ExpertsPage() {
   const lang: "zh" | "en" = i18n.language?.startsWith("zh") ? "zh" : "en";
   const isMobile = useIsMobile();
   const { agents, refresh: refreshAgents } = useAgent();
+  const { currentWorkspaceId } = useWorkspace();
   const currentUser = useCurrentUser();
 
   const canManagePublished = useCallback(
@@ -228,7 +230,19 @@ export default function ExpertsPage() {
   }, [t]);
 
   // ── Local agent state (extends AgentContext for optimistic updates) ──
-  const ownedAgents = useMemo(() => ownedExperts(agents), [agents]);
+  // Switching the collaboration workspace filters the management list; agents
+  // without a workspace_id (legacy/system rows) stay visible everywhere.
+  const scopedAgents = useMemo(
+    () =>
+      agents.filter(
+        (agent) =>
+          !currentWorkspaceId ||
+          !agent.workspace_id ||
+          agent.workspace_id === currentWorkspaceId,
+      ),
+    [agents, currentWorkspaceId],
+  );
+  const ownedAgents = useMemo(() => ownedExperts(scopedAgents), [scopedAgents]);
   const [localAgents, setLocalAgents] = useState<OctopAgent[]>(ownedAgents);
   const expertAgents = useMemo(
     () => localAgents.filter((item) => item.kind !== "team"),
@@ -259,11 +273,11 @@ export default function ExpertsPage() {
   );
   const pickableExperts = useMemo(
     () =>
-      agents.filter(
+      scopedAgents.filter(
         (item) =>
           item.kind !== "team" && (isOwnedExpert(item) || item.is_shared),
       ),
-    [agents],
+    [scopedAgents],
   );
   const localTeamMembers = useMemo(
     () => pickableExperts.filter((item) => !item.bridge),
@@ -272,8 +286,8 @@ export default function ExpertsPage() {
   const [newAgentId, setNewAgentId] = useState<string | null>(null);
 
   useEffect(() => {
-    setLocalAgents(ownedExperts(agents));
-  }, [agents]);
+    setLocalAgents(ownedExperts(scopedAgents));
+  }, [scopedAgents]);
 
   const handleStateChange = useCallback((agentId: string, newState: string) => {
     setLocalAgents((prev) =>
@@ -315,6 +329,7 @@ export default function ExpertsPage() {
         | "description"
         | "default_model"
         | "is_shared"
+        | "workspace_shared"
         | "color"
         | "icon_url"
       >,
@@ -329,6 +344,7 @@ export default function ExpertsPage() {
                 description: updated.description,
                 default_model: updated.default_model,
                 is_shared: updated.is_shared,
+                workspace_shared: updated.workspace_shared,
                 color: updated.color,
                 icon_url: updated.icon_url,
               }

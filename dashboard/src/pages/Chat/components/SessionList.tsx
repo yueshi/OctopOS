@@ -31,6 +31,7 @@ import RemoteExpertHint from "./RemoteExpertHint";
 import TeamChatBadge from "./TeamChatBadge";
 import { useExpertSessionCatalog } from "../hooks/useExpertSessionCatalog";
 import { usePinnedExperts } from "../hooks/usePinnedExperts";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useSessionWorkIds } from "../hooks/useSessionWorkIds";
 import { octopThreadsApi } from "../../../api/modules/octopThreads";
 import { formatThreadTitle } from "../utils/threadTitle";
@@ -92,6 +93,9 @@ const SessionItem = memo(function SessionItem({
   forkDisabledHint,
 }: SessionItemProps) {
   const { t } = useTranslation();
+  const currentUser = useCurrentUser();
+  const canManageSession =
+    !session.ownerUserId || session.ownerUserId === currentUser?.id;
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState(session.name);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -129,6 +133,7 @@ const SessionItem = memo(function SessionItem({
         ? t("chat.unpin", "取消置顶")
         : t("chat.pin", "置顶"),
       icon: session.pinned ? <PinOff size={14} /> : <Pin size={14} />,
+      disabled: !canManageSession,
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation();
         onPin(session.id, !session.pinned);
@@ -149,6 +154,7 @@ const SessionItem = memo(function SessionItem({
       key: "rename",
       label: t("common.rename"),
       icon: <Pencil size={14} />,
+      disabled: !canManageSession,
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation();
         setIsEditing(true);
@@ -159,6 +165,7 @@ const SessionItem = memo(function SessionItem({
       label: t("common.delete", "Delete"),
       icon: <Trash2 size={14} />,
       danger: true,
+      disabled: !canManageSession,
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation();
         confirmDeleteConversation(t, (compact) => {
@@ -213,6 +220,7 @@ const SessionItem = memo(function SessionItem({
       ) : (
         <>
           <span className={styles.sessionRowTitle}>{session.name}</span>
+          <AgentUnreadBadge count={session.unreadCount ?? 0} />
           {session.pinned ? (
             <span
               className={styles.sessionRowPinIndicator}

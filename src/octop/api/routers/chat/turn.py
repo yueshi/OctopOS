@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from octop_gateway.models import (
@@ -15,7 +17,8 @@ from octop_gateway.models import (
     TextContent,
 )
 
-from octop.api.common.agent import require_agent_row
+from octop.api.common.agent import require_agent_capability
+from octop.api.common.thread_access import require_thread_post
 from octop.api.common.validators import validate_chat_mcp_servers, validate_chat_skills
 from octop.api.routers.chat.models import ChatTurnBody
 from octop.infra.errors import ErrorCode, OctopError
@@ -32,6 +35,11 @@ from octop.infra.gateway.process.message_keys import (
 from octop.infra.gateway.process.usage_record import extract_usage_from_chunk
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.gateway.ws import WS_CHANNEL_ID
+from octop.infra.workspaces.access import AgentCapability
+
+_SHARED_TURN_WINDOW_SECONDS = 60.0
+_SHARED_TURN_MAX = 12
+_shared_turn_log: dict[tuple[str, int], deque[float]] = {}
 
 __all__ = [
     "COMPOSER_CTX_KEY",
@@ -66,6 +74,8 @@ async def resolve_thread_id(
     thread_registry: Any,
     thread_id: str | None,
     session_key: str | None,
+    server: Any | None = None,
+    user: Any | None = None,
 ) -> tuple[str, str]:
     sk = session_key or ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=user_id)
     if thread_id:
@@ -73,7 +83,14 @@ async def resolve_thread_id(
         if row is None or row.agent_id != agent_id:
             raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"thread {thread_id!r} not found")
         if row.user_id != user_id:
-            raise OctopError(ErrorCode.FORBIDDEN, "thread not owned by user")
+            if server is None or user is None:
+                raise OctopError(ErrorCode.FORBIDDEN, "thread not owned by user")
+            require_thread_post(
+                server,
+                row,
+                user_id,
+                platform_admin=bool(getattr(user, "is_admin", False)),
+            )
         await thread_registry.rebind(session_key=sk, thread_id=thread_id, agent_id=agent_id)
         return thread_id, sk
     bound = thread_registry.get_bound_thread_id(sk)
@@ -86,6 +103,21 @@ async def resolve_thread_id(
         channel_type=ThreadRegistry.CHANNEL_DASHBOARD,
     )
     return tid, sk
+
+
+def _check_shared_turn_rate(thread_id: str, user_id: int) -> None:
+    """Bound one member's posting rate inside a shared thread (in-process)."""
+    now = monotonic()
+    key = (thread_id, user_id)
+    log = _shared_turn_log.setdefault(key, deque())
+    while log and now - log[0] > _SHARED_TURN_WINDOW_SECONDS:
+        log.popleft()
+    if len(log) >= _SHARED_TURN_MAX:
+        raise OctopError(
+            ErrorCode.THREAD_RATE_LIMITED,
+            "too many turns in this shared conversation; retry later",
+        )
+    log.append(now)
 
 
 def _turn_plain_text(turn: ChatTurnBody) -> str:
@@ -233,7 +265,13 @@ async def prepare_dashboard_turn(
     turn: ChatTurnBody,
 ) -> PreparedDashboardTurn:
     """Validate MCP/skills, resolve thread, return data for gateway enqueue."""
-    row = require_agent_row(agent_id, user=user, as_user=None, server=server)
+    row = require_agent_capability(
+        agent_id,
+        AgentCapability.USE,
+        user=user,
+        as_user=None,
+        server=server,
+    )
     default_model = (row.default_model or "").strip() or None
 
     mcp_servers = await validate_chat_mcp_servers(server, user_id=user.id, names=turn.mcp_servers)
@@ -264,7 +302,12 @@ async def prepare_dashboard_turn(
         thread_registry=thread_registry,
         thread_id=turn.thread_id,
         session_key=turn.session_key,
+        server=server,
+        user=user,
     )
+    thread_row = thread_registry.get_thread(thread_id)
+    if thread_row is not None and thread_row.user_id != user.id:
+        _check_shared_turn_rate(thread_id, user.id)
     model_ref = (turn.default_model or "").strip() or None
     if (
         model_ref is not None

@@ -56,9 +56,10 @@ async def test_shared_agent_hides_owner_cron_from_peer(env) -> None:
     )
     assert response.status_code == 403
 
+    # Platform admins have the MANAGE capability on every agent.
     response = await client.get(f"/api/agents/{agent_id}/cron", headers=admin_auth)
     assert response.status_code == 200, response.text
-    assert response.json() == []
+    assert [row["id"] for row in response.json()] == [created["id"]]
 
     response = await client.post(
         f"/api/agents/{agent_id}/cron",
@@ -66,19 +67,20 @@ async def test_shared_agent_hides_owner_cron_from_peer(env) -> None:
         json={
             "name": "Admin morning brief",
             "trigger": "cron:0 11 * * *",
-            "prompt": "Admin should not create this",
+            "prompt": "Admin manages this agent",
             "enabled": False,
             "task_type": "agent",
         },
     )
-    assert response.status_code == 403, response.text
+    assert response.status_code == 201, response.text
+    admin_created = response.json()
 
     response = await client.get(
         f"/api/agents/{agent_id}/cron/{created['id']}",
         headers=admin_auth,
     )
-    assert response.status_code == 403
+    assert response.status_code == 200, response.text
 
     response = await client.get(f"/api/agents/{agent_id}/cron", headers=owner_auth)
     assert response.status_code == 200, response.text
-    assert [row["id"] for row in response.json()] == [created["id"]]
+    assert {row["id"] for row in response.json()} == {created["id"], admin_created["id"]}

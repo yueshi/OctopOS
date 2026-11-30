@@ -32,6 +32,13 @@ export interface Session {
   artifacts?: ThreadArtifact[];
   turnActive?: boolean;
   awaitingUser?: boolean;
+  shared?: boolean;
+  workspaceId?: string | null;
+  ownerUserId?: number | null;
+  ownerUsername?: string | null;
+  canPost?: boolean;
+  unreadCount?: number;
+  participantCount?: number;
 }
 
 /** Result of probing whether a thread exists for the current agent. */
@@ -58,6 +65,13 @@ export function toSession(row: {
   agent_id?: string | null;
   turn_active?: boolean;
   awaiting_user?: boolean;
+  shared?: boolean;
+  workspace_id?: string | null;
+  owner_user_id?: number | null;
+  owner_username?: string | null;
+  can_post?: boolean;
+  unread_count?: number;
+  participant_count?: number;
 }): Session {
   const hasActivity =
     Boolean(row.has_messages) || Boolean(row.title) || row.last_active > 0;
@@ -93,6 +107,13 @@ export function toSession(row: {
     ),
     turnActive: Boolean(row.turn_active),
     awaitingUser: Boolean(row.awaiting_user),
+    shared: Boolean(row.shared),
+    workspaceId: row.workspace_id ?? null,
+    ownerUserId: row.owner_user_id ?? null,
+    ownerUsername: row.owner_username ?? null,
+    canPost: row.can_post !== false,
+    unreadCount: row.unread_count ?? 0,
+    participantCount: row.participant_count ?? 1,
   };
 }
 

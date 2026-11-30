@@ -70,7 +70,7 @@ def _owned_agent(server: Any, user: Any, agent_id: str) -> Any:
     row = _repos(server).agent_repo.get(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    assert_agent_access_row(row, user)
+    assert_agent_access_row(row, user, server)
     return row
 
 
@@ -131,7 +131,7 @@ async def create_agent_task(
     host tools enforce.
     """
     row = _owned_agent(server, user, agent_id)
-    assert_agent_owner(row, user)
+    assert_agent_owner(row, user, server=server)
     repos = _repos(server)
     if repos.team_task_repo.count_open(agent_id) >= TEAM_DRIVE_OPEN_TASK_LIMIT:
         raise OctopError(
@@ -186,7 +186,7 @@ async def patch_agent_task(
     agent.
     """
     row = _owned_agent(server, user, agent_id)
-    assert_agent_owner(row, user)
+    assert_agent_owner(row, user, server=server)
     repos = _repos(server)
     updated, _terminal = patch_task(
         repos.team_task_repo,
@@ -224,7 +224,7 @@ async def review_agent_task(
     accepted it and what they checked.
     """
     row = _owned_agent(server, user, agent_id)
-    assert_agent_owner(row, user)
+    assert_agent_owner(row, user, server=server)
     repos = _repos(server)
     current = repos.team_task_repo.get(task_id)
     if current is None or current.team_id != agent_id:
@@ -276,8 +276,7 @@ async def list_task_reviews(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
-    row = _owned_agent(server, user, agent_id)
-    assert_agent_owner(row, user)
+    _owned_agent(server, user, agent_id)
     task = _repos(server).team_task_repo.get(task_id)
     if task is None or task.team_id != agent_id:
         raise OctopError(ErrorCode.NOT_FOUND, f"task {task_id!r} not found")

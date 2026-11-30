@@ -259,6 +259,39 @@ class SessionRepo:
                 (thread_id,),
             )
 
+    def clear_unread_for_thread_user(self, thread_id: str, user_id: int) -> None:
+        """Clear only this member's unread marker on a shared thread."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE sessions SET unread_count = 0 WHERE thread_id = ? AND user_id = ?",
+                (thread_id, user_id),
+            )
+
+    def increment_unread_for_thread(
+        self,
+        thread_id: str,
+        *,
+        exclude_user_id: int | None = None,
+        delta: int = 1,
+    ) -> None:
+        """Bump unread for every other member bound to a shared thread."""
+        sql = "UPDATE sessions SET unread_count = unread_count + ?, updated_at = ? WHERE thread_id = ?"
+        params: list[object] = [delta, now_ts(), thread_id]
+        if exclude_user_id is not None:
+            sql += " AND user_id != ?"
+            params.append(exclude_user_id)
+        with self._db.transaction() as conn:
+            conn.execute(sql, params)
+
+    def unread_count_for_thread_user(self, thread_id: str, user_id: int) -> int:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(unread_count), 0) AS total FROM sessions "
+                "WHERE thread_id = ? AND user_id = ?",
+                (thread_id, user_id),
+            ).fetchone()
+        return int(row["total"] or 0) if row is not None else 0
+
     def clear_unread_for_agent(self, agent_id: str, user_id: int) -> None:
         with self._db.transaction() as conn:
             conn.execute(

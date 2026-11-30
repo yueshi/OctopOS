@@ -37,6 +37,12 @@ export interface OctopAgent {
   is_shared?: boolean;
   /** Whether the current user owns this expert. */
   is_owner?: boolean;
+  /** Whether the current user may manage it (owner or workspace manager). */
+  can_manage?: boolean;
+  /** Collaboration workspace this agent belongs to. */
+  workspace_id?: string | null;
+  /** True when the agent is shared with the whole team workspace. */
+  workspace_shared?: boolean;
   name: string;
   description: string | null;
   persona_mbti: string | null;

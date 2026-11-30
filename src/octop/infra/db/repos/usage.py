@@ -167,6 +167,8 @@ class UsageRepo:
         team_id: str | None = None,
         app_id: str = "",
         task_id: str = "",
+        workspace_id: str | None = None,
+        billing_subject: str | None = None,
         ts: int | None = None,
     ) -> int:
         """Append one usage row. Returns the new row id."""
@@ -179,8 +181,8 @@ class UsageRepo:
                     input_tokens, uncached_input_tokens,
                     cache_read_tokens, cache_write_tokens,
                     output_tokens, reasoning_tokens, total_tokens, model_calls, source, team_id,
-                    app_id, task_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    app_id, task_id, workspace_id, billing_subject
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ts or now_ts(),
@@ -202,6 +204,8 @@ class UsageRepo:
                     team_id,
                     app_id,
                     task_id,
+                    workspace_id,
+                    billing_subject,
                 ),
             )
 

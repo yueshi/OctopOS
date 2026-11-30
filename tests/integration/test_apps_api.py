@@ -2762,7 +2762,7 @@ async def test_access_request_owner_approval(
     assert r.json()["requests"] == []
 
 
-async def test_access_request_split_owners_two_step_approval(
+async def test_access_request_app_owner_grants_without_sharing_agent(
     env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
 ) -> None:
     from tests.support.auth import auth_header, create_user
@@ -2771,13 +2771,13 @@ async def test_access_request_split_owners_two_step_approval(
     admin_auth = await auth_header(client)
     carol_auth = await create_user(client, admin_auth, username="carol")
 
-    # Share briefly so bob can create an app under alice's expert, then unshare
-    # to reproduce the split-owner state.
-    r = await client.patch(f"/api/agents/{agent_id}", headers=alice_auth, json={"is_shared": True})
-    assert r.status_code == 200, r.text
-    app_id = await _create_app(srv, agent_id, "bob")
-    r = await client.patch(f"/api/agents/{agent_id}", headers=alice_auth, json={"is_shared": False})
-    assert r.status_code == 200, r.text
+    # Legacy split ownership: alice created the app under her agent, then
+    # transferred app ownership to bob. New apps cannot be created across
+    # personal workspaces, but this row shape still exercises the ACL path.
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert bob is not None
+    app_id = await _create_app(srv, agent_id, "alice")
+    srv.services.light_app_repo.set_owner(app_id, bob.id)
 
     r = await client.post(
         "/api/apps/access-requests",
@@ -2800,28 +2800,19 @@ async def test_access_request_split_owners_two_step_approval(
         assert r.status_code == 200, r.text
         assert [row["request_id"] for row in r.json()["requests"]] == [request_id]
 
-    # The app owner grants the app ACL, but cannot mark it approved while the
-    # expert is still unshared.
+    # The app owner grants the app ACL; the expert is not platform-shared.
     r = await client.post(f"/api/apps/access-requests/{request_id}/approve", headers=bob_auth)
     assert r.status_code == 200, r.text
-    assert r.json()["status"] == "pending"
+    assert r.json()["status"] == "approved"
     r = await client.get(f"/api/apps/{app_id}", headers=carol_auth)
     assert r.status_code == 200, r.text
     assert r.json()["permission"] == "edit_data"
     assert srv.services is not None
     agent = srv.services.agent_repo.get(agent_id)
     assert agent is not None and agent.is_shared == 0
-
-    # The expert owner completes the other half.
-    r = await client.post(f"/api/apps/access-requests/{request_id}/approve", headers=alice_auth)
-    assert r.status_code == 200, r.text
-    assert r.json()["status"] == "approved"
-    agent = srv.services.agent_repo.get(agent_id)
-    assert agent is not None and agent.is_shared == 1
-    assert srv.services.user_repo.get_by_username("carol") is not None
     carol = srv.services.user_repo.get_by_username("carol")
     assert carol is not None
-    assert _service(srv).is_agent_accessible(agent_id, carol.id)
+    assert not _service(srv).is_agent_accessible(agent_id, carol.id)
 
 
 async def test_admin_http_writes_are_audited(
@@ -5108,3 +5099,155 @@ async def test_ai_task_api_lifecycle(
     )
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "APP_CAPABILITY_DENIED"
+
+
+async def test_app_page_reads_shared_workspace_files_only_as_member(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    assert srv.services is not None
+    created = await client.post("/api/workspaces", headers=alice_auth, json={"name": "Team"})
+    assert created.status_code == 201, created.text
+    ws_id = created.json()["workspace_id"]
+    added = await client.post(
+        f"/api/workspaces/{ws_id}/members",
+        headers=alice_auth,
+        json={"username": "bob", "role": "member"},
+    )
+    assert added.status_code == 201, added.text
+    with srv.services.db.transaction() as conn:
+        conn.execute(
+            "UPDATE agents SET workspace_id = ? WHERE agent_id = ?",
+            (ws_id, agent_id),
+        )
+    app_id = await _create_app(srv, agent_id, "alice")
+    written = await client.put(
+        f"/api/workspaces/{ws_id}/files/docs/readme.md",
+        headers=alice_auth,
+        content=b"# shared",
+    )
+    assert written.status_code == 200, written.text
+
+    files_url = f"/api/apps/{app_id}/workspace/files"
+    denied = await client.get(files_url, headers=alice_auth)
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "APP_CAPABILITY_DENIED"
+
+    enabled = await client.put(
+        f"/api/apps/{app_id}/capabilities",
+        headers=alice_auth,
+        json={"capabilities": list(app_capabilities.ALL_CAPABILITIES)},
+    )
+    assert enabled.status_code == 200, enabled.text
+
+    listing = await client.get(files_url, headers=bob_auth)
+    assert listing.status_code == 200, listing.text
+    assert [row["path"] for row in listing.json()["files"]] == ["docs"]
+    read = await client.get(f"{files_url}/docs/readme.md", headers=bob_auth)
+    assert read.status_code == 200, read.text
+    assert read.json()["content"] == "# shared"
+
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert bob is not None
+    removed = await client.delete(f"/api/workspaces/{ws_id}/members/{bob.id}", headers=alice_auth)
+    assert removed.status_code == 204, removed.text
+    shared = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "view"}]},
+    )
+    assert shared.status_code == 200, shared.text
+    # An app collaborator who is not a workspace member must not reach files.
+    outsider = await client.get(files_url, headers=bob_auth)
+    assert outsider.status_code == 403
+    assert outsider.json()["error"]["code"] == "WORKSPACE_FORBIDDEN"
+
+
+async def test_app_entity_labels_require_capability_and_workspace_membership(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    assert srv.services is not None
+    created = await client.post("/api/workspaces", headers=alice_auth, json={"name": "Data"})
+    ws_id = created.json()["workspace_id"]
+    added = await client.post(
+        f"/api/workspaces/{ws_id}/members",
+        headers=alice_auth,
+        json={"username": "bob", "role": "member"},
+    )
+    assert added.status_code == 201
+    with srv.services.db.transaction() as conn:
+        conn.execute(
+            "UPDATE agents SET workspace_id = ? WHERE agent_id = ?",
+            (ws_id, agent_id),
+        )
+    app_id = await _create_app(srv, agent_id, "alice")
+    enabled = await client.put(
+        f"/api/apps/{app_id}/capabilities",
+        headers=alice_auth,
+        json={"capabilities": list(app_capabilities.ALL_CAPABILITIES)},
+    )
+    assert enabled.status_code == 200, enabled.text
+    ontology = {
+        "version": 1,
+        "types": {
+            "customer": {
+                "key_property": "customer_no",
+                "display_property": "name",
+                "properties": {
+                    "customer_no": {"type": "string", "required": True},
+                    "name": {"type": "string", "required": True},
+                },
+            }
+        },
+        "relations": {},
+    }
+    saved = await client.post(
+        f"/api/workspaces/{ws_id}/ontology",
+        headers=alice_auth,
+        json={"definition": ontology, "activate": True},
+    )
+    assert saved.status_code == 201, saved.text
+    entity = await client.post(
+        f"/api/workspaces/{ws_id}/entities",
+        headers=alice_auth,
+        json={
+            "type_key": "customer",
+            "properties": {"customer_no": "C-1", "name": "Acme"},
+        },
+    )
+    assert entity.status_code == 201, entity.text
+    entity_id = entity.json()["entity_id"]
+
+    labels = await client.post(
+        f"/api/apps/{app_id}/entity-labels",
+        headers=bob_auth,
+        json={"entity_ids": [entity_id, "ent_missing"]},
+    )
+    assert labels.status_code == 200, labels.text
+    assert labels.json()["labels"] == [
+        {
+            "entity_id": entity_id,
+            "type_key": "customer",
+            "label": "Acme",
+            "pii_masked": False,
+        }
+    ]
+
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert bob is not None
+    removed = await client.delete(f"/api/workspaces/{ws_id}/members/{bob.id}", headers=alice_auth)
+    assert removed.status_code == 204
+    shared = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "view"}]},
+    )
+    assert shared.status_code == 200
+    denied = await client.post(
+        f"/api/apps/{app_id}/entity-labels",
+        headers=bob_auth,
+        json={"entity_ids": [entity_id]},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "WORKSPACE_FORBIDDEN"

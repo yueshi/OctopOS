@@ -9,9 +9,11 @@ import pytest
 from octop.infra.agents.workspace.dir import (
     agent_facing_workspace_dir_from_config,
     agent_facing_workspace_root,
+    agent_host_data_dirs,
     default_agent_workspace_dir,
     harness_workspace_path,
     join_agent_facing,
+    remove_agent_host_dirs,
     resolve_workspace_host_path,
     scoped_workspace_dir_str,
     seed_workspace_dir_on_create,
@@ -29,6 +31,20 @@ def _scoped_cfg(root: Path, **extra: object) -> dict:
         },
         **extra,
     }
+
+
+def test_shared_workspace_root_is_never_an_agent_dir(tmp_path: Path) -> None:
+    paths = PathLayout(tmp_path / "octop-home")
+    shared = paths.shared_workspaces_dir / "ws_team" / "shared"
+    shared.mkdir(parents=True)
+    (shared / "files").mkdir()
+    cfg = {"workspace_dir": str(shared)}
+
+    dirs = agent_host_data_dirs(cfg, paths=paths, agent_id="A1B2C3")
+    assert shared.resolve() not in dirs
+    remove_agent_host_dirs(cfg, paths=paths, agent_id="A1B2C3")
+    assert shared.is_dir()
+    assert (shared / "files").is_dir()
 
 
 def test_scoped_default_persists_agent_facing_path(tmp_path: Path) -> None:

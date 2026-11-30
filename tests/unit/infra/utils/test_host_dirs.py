@@ -254,6 +254,24 @@ def test_rename_host_dir_rejects_path_separators(tmp_path: Path) -> None:
         rename_host_dir(str(target), "nested/child")
 
 
+def test_octop_shared_workspaces_root_is_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "os_home"
+    home.mkdir()
+    monkeypatch.setattr("octop.infra.utils.host_dirs.Path.home", lambda: home)
+    monkeypatch.setenv("OCTOP_HOME", str(home / ".octop"))
+    shared = home / ".octop" / "shared_workspaces"
+    (shared / "ws_team" / "shared").mkdir(parents=True)
+    agents = home / ".octop" / "agents" / "agent-a"
+    agents.mkdir(parents=True)
+
+    for denied in (shared, shared / "ws_team", shared / "ws_team" / "shared"):
+        with pytest.raises(ValueError):
+            assert_safe_host_path(str(denied))
+    assert assert_safe_host_path(str(agents)) == agents.resolve()
+
+
 def test_is_within_host_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "os_home"
     home.mkdir()

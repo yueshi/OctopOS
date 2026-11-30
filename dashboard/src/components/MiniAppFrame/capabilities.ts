@@ -21,6 +21,9 @@ export const CAP = {
   EXTERNAL_WRITE: "external.write",
   EVENTS_EMIT: "events.emit",
   SCHEDULES_MANAGE: "schedules.manage",
+  WORKSPACE_READ: "workspace.read",
+  ENTITY_READ: "entity.read",
+  ENTITY_WRITE: "entity.write",
 } as const;
 
 export const ALL_CAPABILITIES: readonly string[] = Object.values(CAP);
@@ -86,6 +89,11 @@ const METHOD_CAPABILITY: Record<string, string> = {
   events: CAP.EVENTS_READ,
   ackEvents: CAP.EVENTS_READ,
   emitEvent: CAP.EVENTS_EMIT,
+  workspaceList: CAP.WORKSPACE_READ,
+  workspaceRead: CAP.WORKSPACE_READ,
+  entityLabels: CAP.ENTITY_READ,
+  entityCreate: CAP.ENTITY_WRITE,
+  entityUpdate: CAP.ENTITY_WRITE,
   systemQuery: SYSTEM_CAP.READ,
   systemAction: SYSTEM_CAP.ACT,
   openManager: SYSTEM_CAP.MANAGE,

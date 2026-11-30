@@ -28,6 +28,7 @@ import { isAgentChatReady } from "../../../utils/agentError";
 import { useAgentFormResources } from "../../../hooks/useAgentFormResources";
 import { octopAgentsApi } from "../../../api/modules/octopAgents";
 import { useAgent, type OctopAgent } from "../../../context/AgentContext";
+import { useWorkspace } from "../../../context/WorkspaceContext";
 import {
   CONVERSATION_MODES,
   parseConversationMode,
@@ -138,6 +139,7 @@ interface EditFormValues {
   description: string;
   welcome_message?: string;
   is_shared?: boolean;
+  workspace_shared?: boolean;
   default_model: string;
   conversation_mode: ConversationMode;
   backend_choice: string;
@@ -165,6 +167,7 @@ interface EditAgentDrawerProps {
       | "description"
       | "default_model"
       | "is_shared"
+      | "workspace_shared"
       | "color"
       | "icon_url"
     >,
@@ -231,6 +234,14 @@ function EditAgentDrawerBody({
   const { t } = useTranslation();
   const { modal, message } = App.useApp();
   const { refresh } = useAgent();
+  const { currentWorkspace } = useWorkspace();
+  const canShareWorkspace = Boolean(
+    agent.kind !== "team" &&
+      agent.workspace_id &&
+      currentWorkspace?.kind === "team" &&
+      currentWorkspace.workspace_id === agent.workspace_id &&
+      (agent.can_manage ?? agent.is_owner),
+  );
   const skillDisplayName = useSkillDisplayName();
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
   const [form] = Form.useForm<EditFormValues>();
@@ -315,6 +326,7 @@ function EditAgentDrawerBody({
           welcome_message:
             typeof ag.welcome_message === "string" ? ag.welcome_message : "",
           is_shared: agent.is_shared ?? false,
+          workspace_shared: agent.workspace_shared ?? false,
           default_model: defaultModelToForm(ag.default_model),
           conversation_mode: parseConversationMode(cfg.conversation_mode),
           backend_choice: parsedBackend.backendChoice,
@@ -389,7 +401,16 @@ function EditAgentDrawerBody({
     return () => {
       cancelled = true;
     };
-  }, [agent.agent_id, agent.state, form, message, t]);
+  }, [
+    agent.agent_id,
+    agent.color,
+    agent.is_shared,
+    agent.state,
+    agent.workspace_shared,
+    form,
+    message,
+    t,
+  ]);
 
   const handleSave = useCallback(async () => {
     const values = await form.validateFields();
@@ -483,6 +504,9 @@ function EditAgentDrawerBody({
           name: values.name,
           description: values.description || null,
           is_shared: values.is_shared ?? false,
+          ...(canShareWorkspace
+            ? { workspace_shared: values.workspace_shared ?? false }
+            : {}),
           default_model: defaultModelFromForm(values.default_model),
           color: nextColor,
           config: nextConfig,
@@ -516,6 +540,9 @@ function EditAgentDrawerBody({
         description: values.description || null,
         default_model: defaultModel,
         is_shared: values.is_shared ?? false,
+        workspace_shared: canShareWorkspace
+          ? values.workspace_shared ?? false
+          : agent.workspace_shared ?? false,
         color: nextColor,
         icon_url: iconUrl,
       });
@@ -528,11 +555,14 @@ function EditAgentDrawerBody({
   }, [
     agent.agent_id,
     agent.state,
+    agent.workspace_shared,
     agentConfig,
+    canShareWorkspace,
     remote,
     colorPalette,
     form,
     iconUrl,
+    message,
     onClose,
     onSaved,
     pathMappings,
@@ -821,6 +851,18 @@ function EditAgentDrawerBody({
               >
                 <Switch />
               </Form.Item>
+              {canShareWorkspace ? (
+                <Form.Item
+                  name="workspace_shared"
+                  label={t(
+                    "workspaces.shareToWorkspace",
+                    "Share with this workspace",
+                  )}
+                  valuePropName="checked"
+                >
+                  <Switch />
+                </Form.Item>
+              ) : null}
               <Form.Item
                 name="conversation_mode"
                 label={t("experts.defaultModeLabel")}

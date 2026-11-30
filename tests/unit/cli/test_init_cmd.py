@@ -48,6 +48,7 @@ def test_init_non_interactive_creates_admin(fake_home: Path) -> None:
 
     from octop.infra.db.pool import SqlitePool
     from octop.infra.db.repos.users import UserRepo
+    from octop.infra.db.repos.workspaces import WorkspaceRepo
     from octop.infra.utils.paths import PathLayout
 
     paths = PathLayout(fake_home / ".octop")
@@ -55,6 +56,9 @@ def test_init_non_interactive_creates_admin(fake_home: Path) -> None:
     row = UserRepo(db).get_by_username("alice")
     assert row is not None
     assert row.role == "admin"
+    workspace = WorkspaceRepo(db).get(f"ws_u{row.id}")
+    assert workspace is not None and workspace.kind == "personal"
+    assert WorkspaceRepo(db).get_member(f"ws_u{row.id}", row.id) is not None
 
 
 def test_init_allows_sidecar_files_without_database(fake_home: Path) -> None:

@@ -207,7 +207,7 @@ def test_memory_dashboard_rejects_busy_before_opening_database(phase, monkeypatc
     from octop.api.common import memory_client
     from octop.infra.errors import ErrorCode, OctopError
 
-    monkeypatch.setattr(memory_client, "require_agent_owner_row", lambda *args, **kwargs: None)
+    monkeypatch.setattr(memory_client, "require_agent_capability", lambda *args, **kwargs: None)
     opened = []
     bridge = SimpleNamespace(handle=lambda _: {"result": "ok"})
 
@@ -215,7 +215,10 @@ def test_memory_dashboard_rejects_busy_before_opening_database(phase, monkeypatc
         opened.append(True)
         return None, bridge
 
-    monkeypatch.setattr(memory_client, "_open_memory_for_agent", open_memory)
+    monkeypatch.setattr(
+        "octop.infra.agents.memory.client.open_agent_memory",
+        open_memory,
+    )
     current = {"phase": phase}
     host = SimpleNamespace(
         app_runtime=SimpleNamespace(

@@ -68,6 +68,9 @@ export interface OctopThread {
   turn_active?: boolean;
   /** True when this thread is paused on a HITL approval or question. */
   awaiting_user?: boolean;
+  /** True when the thread is shared read-only with a workspace. */
+  shared?: boolean;
+  workspace_id?: string | null;
 }
 
 export interface OctopThreadHistory {
@@ -105,6 +108,10 @@ export interface OctopThreadHistory {
   turn_active?: boolean;
   /** Pending tool approval for this thread (survives page reload). */
   hitl_pending?: HitlPendingPayload | null;
+  /** True when another workspace member shared this thread with the caller. */
+  shared?: boolean;
+  owner_user_id?: number;
+  workspace_id?: string | null;
   /** Legacy path list (compat). Prefer ``artifact_refs`` when present. */
   artifacts?: Array<string | ThreadArtifact>;
   /** Structured refs with producer ``agent_id``. */
@@ -284,6 +291,33 @@ export const octopThreadsApi = {
         threadId,
       )}/fork`,
       { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  share: (agentId: string, threadId: string, workspaceId?: string | null) =>
+    request<{
+      thread_id: string;
+      workspace_id: string;
+      visibility: string;
+      shared_by: number;
+      shared_at: number | null;
+    }>(
+      `/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(
+        threadId,
+      )}/share`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          workspace_id: workspaceId || undefined,
+        }),
+      },
+    ),
+
+  unshare: (agentId: string, threadId: string) =>
+    request<void>(
+      `/agents/${encodeURIComponent(agentId)}/threads/${encodeURIComponent(
+        threadId,
+      )}/share`,
+      { method: "DELETE" },
     ),
 
   markRead: (agentId: string, threadId: string) =>

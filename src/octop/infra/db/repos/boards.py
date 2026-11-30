@@ -27,9 +27,14 @@ class LightAppBoardRow:
     version: int
     created_at: int
     updated_at: int
+    workspace_id: str | None = None
+    visibility: str = "private"
+    shared_by: int | None = None
+    shared_at: int | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> LightAppBoardRow:
+        keys = set(r.keys())
         return cls(
             board_id=str(r["board_id"]),
             pk=int(r["id"]),
@@ -40,6 +45,16 @@ class LightAppBoardRow:
             version=int(r["version"] or 1),
             created_at=int(r["created_at"]),
             updated_at=int(r["updated_at"]),
+            workspace_id=str(r["workspace_id"])
+            if "workspace_id" in keys and r["workspace_id"]
+            else None,
+            visibility=str(r["visibility"] or "private") if "visibility" in keys else "private",
+            shared_by=int(r["shared_by"])
+            if "shared_by" in keys and r["shared_by"] is not None
+            else None,
+            shared_at=int(r["shared_at"])
+            if "shared_at" in keys and r["shared_at"] is not None
+            else None,
         )
 
 
@@ -93,6 +108,41 @@ class LightAppBoardRepo:
                 (owner_user_id,),
             ).fetchall()
         return map_rows(rows, LightAppBoardRow)
+
+    def list_shared_for_workspace(self, workspace_id: str) -> list[LightAppBoardRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM miniapp_boards WHERE workspace_id = ? "
+                "AND visibility = 'workspace' ORDER BY updated_at DESC",
+                (workspace_id,),
+            ).fetchall()
+        return map_rows(rows, LightAppBoardRow)
+
+    def share(
+        self,
+        board_id: str,
+        *,
+        workspace_id: str,
+        shared_by: int,
+        ts: int | None = None,
+    ) -> bool:
+        stamp = now_ts() if ts is None else ts
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE miniapp_boards SET workspace_id = ?, visibility = 'workspace', "
+                "shared_by = ?, shared_at = ?, updated_at = ? WHERE board_id = ?",
+                (workspace_id, shared_by, stamp, stamp, board_id),
+            )
+        return int(cursor.rowcount or 0) > 0
+
+    def unshare(self, board_id: str) -> bool:
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE miniapp_boards SET visibility = 'private', updated_at = ? "
+                "WHERE board_id = ?",
+                (now_ts(), board_id),
+            )
+        return int(cursor.rowcount or 0) > 0
 
     def update_metadata(
         self,

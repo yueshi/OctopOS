@@ -116,6 +116,7 @@ class Gateway:
         self._thread_registry = ThreadRegistry(
             session_repo=repos.session_repo,
             thread_repo=repos.thread_repo,
+            thread_member_repo=repos.thread_member_repo,
         )
         self._channel_manager: ChannelManager | None = None
         self._processor: GlobalProcessor | None = None
@@ -142,6 +143,7 @@ class Gateway:
         self._thread_registry.replace_repos(
             session_repo=repos.session_repo,
             thread_repo=repos.thread_repo,
+            thread_member_repo=repos.thread_member_repo,
         )
         if self._processor is not None:
             self._processor.replace_thread_message_repo(repos.thread_message_repo)

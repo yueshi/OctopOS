@@ -12,7 +12,7 @@ import json
 import time
 from collections.abc import AsyncIterator
 from dataclasses import asdict
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -65,11 +65,18 @@ from octop.infra.apps.wiring import (
     build_webhook_service,
 )
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.ontology.labels import EntityLabelResolver
+from octop.infra.ontology.service import EntityService
 from octop.infra.server import OctopServer
 from octop.infra.users.identity import User
 from octop.infra.users.principals import principal_from_user_row, principal_of
 from octop.infra.utils.locale import Locale, resolve_request_locale
 from octop.infra.utils.ulid import new_short_id
+from octop.infra.workspaces.files import WorkspaceFileService
+from octop.infra.workspaces.service import WorkspaceService
+
+if TYPE_CHECKING:
+    from octop.infra.db.repos.workspaces import WorkspaceRow
 
 router = APIRouter(prefix="/apps")
 
@@ -201,6 +208,13 @@ class AppTableOut(BaseModel):
     columns: list[AppColumn] = Field(
         default_factory=list,
         description="Column definitions of the table.",
+    )
+    entity_type: str | None = Field(default=None, description="Bound ontology type.")
+    entity_mode: str = Field(default="none", description="none | source | projection.")
+    entity_key_json: str = Field(default="[]", description="Entity key app-column list.")
+    entity_map_json: str = Field(default="{}", description="App column → property map.")
+    entity_ontology_version: int | None = Field(
+        default=None, description="Ontology version used when the table was bound."
     )
 
 
@@ -947,6 +961,13 @@ class AlterSchemaBody(BaseModel):
 class UpdateAppBody(BaseModel):
     name: str | None = Field(default=None, description="New display name.")
     description: str | None = Field(default=None, description="New description.")
+    workspace_default_role: Literal["view", "edit_data"] | None = Field(
+        default=None,
+        description=(
+            "Default role workspace members get on this app (team workspaces only). "
+            "The workspace role is still the ceiling."
+        ),
+    )
 
 
 class CapabilitiesBody(BaseModel):
@@ -1075,6 +1096,11 @@ async def _table_out(service: AppService, row: AppRecord, table: AppTableView) -
         row_scope=table.row_scope,
         rules=table.rules,
         columns=columns,
+        entity_type=table.entity_type,
+        entity_mode=table.entity_mode,
+        entity_key_json=table.entity_key_json,
+        entity_map_json=table.entity_map_json,
+        entity_ontology_version=table.entity_ontology_version,
     )
 
 
@@ -1184,6 +1210,25 @@ def _authorize(
             via="http",
         )
     return service, row, decision
+
+
+def _app_shared_workspace(server: OctopServer, row: AppRecord, user: User) -> WorkspaceRow:
+    """Resolve the app's team workspace; the caller must be an active member.
+
+    Deliberately no platform-admin bypass: workspace content is collaborative
+    data, and externally shared app collaborators are not workspace members.
+    """
+    workspace_id = getattr(row, "workspace_id", None)
+    if not workspace_id or server.services is None:
+        raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
+    workspace = server.services.workspace_repo.get(str(workspace_id))
+    if workspace is None or workspace.kind != "team":
+        raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
+    WorkspaceService(server.services).require_member(
+        workspace.workspace_id,
+        user.id,
+    )
+    return workspace
 
 
 def _schedule_write_access(
@@ -1549,6 +1594,10 @@ class CreateFromTemplateBody(BaseModel):
     )
     name: str | None = Field(default=None, max_length=100, description="New app name.")
     description: str = Field(default="", max_length=2000, description="New app description.")
+    workspace_default_role: Literal["view", "edit_data"] = Field(
+        default="view",
+        description="Default role for workspace members (team workspaces only).",
+    )
 
 
 class QuickInspectResponse(BaseModel):
@@ -1763,6 +1812,10 @@ class QuickCreateBody(BaseModel):
     upsert_key: list[str] | None = Field(
         default=None, description="Columns whose combined value identifies an existing row."
     )
+    workspace_default_role: Literal["view", "edit_data"] = Field(
+        default="view",
+        description="Default role for workspace members (team workspaces only).",
+    )
 
 
 def _assert_agent_access(service: AppService, user: User, agent_id: str) -> None:
@@ -1854,6 +1907,7 @@ async def create_app_from_template(
         name=body.name,
         description=body.description,
         grant_template_capabilities=True,
+        workspace_default_role=body.workspace_default_role,
     )
     return await _app_detail(service, row)
 
@@ -1917,6 +1971,7 @@ async def quick_create_app(
             name=body.name,
             description=body.description,
             include_pii=body.include_pii,
+            workspace_default_role=body.workspace_default_role,
         )
         audit_payload = {"path": body.path, "sheets": [sheet.sheet for sheet in body.sheets]}
     else:
@@ -1937,6 +1992,7 @@ async def quick_create_app(
             group_column=body.group_column,
             include_pii=body.include_pii,
             upsert_key=body.upsert_key,
+            workspace_default_role=body.workspace_default_role,
         )
         audit_payload = {"path": body.path, "view": body.view}
     _audit(
@@ -3724,6 +3780,248 @@ async def list_app_files(
     )
 
 
+MAX_PAGE_WORKSPACE_READ_BYTES = 256 * 1024
+
+
+class AppWorkspaceFileOut(BaseModel):
+    path: str = Field(description="Path relative to the workspace shared root.")
+    name: str = Field(description="Basename.")
+    kind: Literal["file", "dir"] = Field(description="File or directory.")
+    size: int = Field(description="File size in bytes; 0 for directories.")
+    version: int = Field(description="Current version token.")
+    sha256: str = Field(default="", description="Content fingerprint when indexed.")
+
+
+class AppWorkspaceFilesResponse(BaseModel):
+    files: list[AppWorkspaceFileOut]
+
+
+class AppWorkspaceReadOut(BaseModel):
+    path: str
+    version: int
+    content: str = Field(description="UTF-8 text (at most 256 KB).")
+
+
+@router.get(
+    "/{app_id}/workspace/files",
+    response_model=AppWorkspaceFilesResponse,
+    summary="List shared workspace files for a MiniApp",
+    description=(
+        "Requires the ``workspace.read`` page capability and active membership "
+        "in the app's team workspace. Paths are relative to the shared root."
+    ),
+)
+async def list_app_workspace_files(
+    app_id: str,
+    path: str = Query(default=".", description="Directory relative to the shared root."),
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> AppWorkspaceFilesResponse:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    service.require_capability(row, app_capabilities.CAP_WORKSPACE_READ)
+    workspace = _app_shared_workspace(server, row, user)
+    assert server.services is not None
+    files = WorkspaceFileService(server.services, workspace)
+    entries = await files.list(path)
+    return AppWorkspaceFilesResponse(
+        files=[
+            AppWorkspaceFileOut(
+                path=str(item["path"]),
+                name=str(item["name"]),
+                kind="dir" if item.get("kind") == "dir" else "file",
+                size=int(str(item.get("size") or 0)),
+                version=int(str(item.get("version") or 1)),
+                sha256=str(item.get("sha256") or ""),
+            )
+            for item in entries
+        ]
+    )
+
+
+@router.get(
+    "/{app_id}/workspace/files/{path:path}",
+    response_model=AppWorkspaceReadOut,
+    summary="Read a shared workspace text file for a MiniApp",
+    description=(
+        "Requires the ``workspace.read`` page capability and active membership "
+        "in the app's team workspace. Files over 256 KB and non-UTF-8 files are "
+        "rejected."
+    ),
+)
+async def read_app_workspace_file(
+    app_id: str,
+    path: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> AppWorkspaceReadOut:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    service.require_capability(row, app_capabilities.CAP_WORKSPACE_READ)
+    workspace = _app_shared_workspace(server, row, user)
+    assert server.services is not None
+    files = WorkspaceFileService(server.services, workspace)
+    content = await files.read_text(path, max_bytes=MAX_PAGE_WORKSPACE_READ_BYTES)
+    indexed = files.index_row(path)
+    return AppWorkspaceReadOut(
+        path=path,
+        version=indexed.version if indexed is not None else 1,
+        content=content,
+    )
+
+
+class AppEntityLabelOut(BaseModel):
+    entity_id: str
+    type_key: str
+    label: str
+    pii_masked: bool = False
+
+
+class AppEntityLabelsBody(BaseModel):
+    entity_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class AppEntityLabelsResponse(BaseModel):
+    labels: list[AppEntityLabelOut]
+
+
+class AppTableEntityBindingBody(BaseModel):
+    entity_type: str | None = Field(
+        default=None, description="Ontology type key; null/omit clears the binding."
+    )
+    entity_mode: Literal["none", "source", "projection"] = "none"
+    key_columns: list[str] = Field(default_factory=list)
+    column_map: dict[str, str] = Field(
+        default_factory=dict, description="MiniApp column → ontology property."
+    )
+
+
+class AppEntityWriteBody(BaseModel):
+    type_key: str
+    properties: dict[str, Any]
+
+
+class AppEntityUpdateBody(BaseModel):
+    properties: dict[str, Any]
+    expected_version: int = Field(ge=1)
+
+
+@router.post(
+    "/{app_id}/entity-labels",
+    response_model=AppEntityLabelsResponse,
+    summary="Resolve entity labels for a MiniApp page",
+    description=(
+        "Requires the ``entity.read`` page capability and workspace membership. "
+        "Missing, merged-away or deleted entities are omitted; PII follows the "
+        "caller's workspace role."
+    ),
+)
+async def app_entity_labels(
+    app_id: str,
+    body: AppEntityLabelsBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> AppEntityLabelsResponse:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    service.require_capability(row, app_capabilities.CAP_ENTITY_READ)
+    workspace = _app_shared_workspace(server, row, user)
+    assert server.services is not None
+    resolved = EntityLabelResolver(server.services).resolve(
+        actor_user_id=user.id,
+        workspace_id=workspace.workspace_id,
+        entity_ids=body.entity_ids,
+    )
+    return AppEntityLabelsResponse(
+        labels=[
+            AppEntityLabelOut(
+                entity_id=item["entity_id"],
+                type_key=item["type_key"],
+                label=item["label"],
+            )
+            for item in resolved
+        ]
+    )
+
+
+@router.post(
+    "/{app_id}/entities",
+    summary="Create an entity from a MiniApp page",
+    description="Requires the owner-enabled ``entity.write`` capability and workspace membership.",
+)
+async def app_entity_create(
+    app_id: str,
+    body: AppEntityWriteBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> dict[str, Any]:
+    service, row, _decision = _authorize(server, user, app_id, Action.EDIT_DATA)
+    service.require_capability(row, app_capabilities.CAP_ENTITY_WRITE)
+    workspace = _app_shared_workspace(server, row, user)
+    assert server.services is not None
+    return EntityService(server.services).create(
+        actor_user_id=user.id,
+        workspace_id=workspace.workspace_id,
+        type_key=body.type_key,
+        properties=body.properties,
+        source_kind="app_row",
+        source_ref=app_id,
+    )
+
+
+@router.patch(
+    "/{app_id}/entities/{entity_id}",
+    summary="Update an entity from a MiniApp page",
+    description="Requires the owner-enabled ``entity.write`` capability and workspace membership.",
+)
+async def app_entity_update(
+    app_id: str,
+    entity_id: str,
+    body: AppEntityUpdateBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> dict[str, Any]:
+    service, row, _decision = _authorize(server, user, app_id, Action.EDIT_DATA)
+    service.require_capability(row, app_capabilities.CAP_ENTITY_WRITE)
+    workspace = _app_shared_workspace(server, row, user)
+    assert server.services is not None
+    return EntityService(server.services).update(
+        actor_user_id=user.id,
+        workspace_id=workspace.workspace_id,
+        entity_id=entity_id,
+        properties=body.properties,
+        expected_version=body.expected_version,
+    )
+
+
+@router.put(
+    "/{app_id}/tables/{table_key}/entity-binding",
+    summary="Bind a MiniApp table to an ontology type",
+    description=(
+        "Requires edit_structure and workspace owner/admin. ``source`` claims "
+        "the type for this table; ``projection`` is read-only for mapped "
+        "properties. Only one table per type may be ``source``."
+    ),
+)
+async def configure_app_table_entity_binding(
+    app_id: str,
+    table_key: str,
+    body: AppTableEntityBindingBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> dict[str, Any]:
+    service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_STRUCTURE)
+    workspace = _app_shared_workspace(server, row, user)
+    assert server.services is not None
+    return EntityService(server.services).configure_table_binding(
+        actor_user_id=user.id,
+        workspace_id=workspace.workspace_id,
+        app_id=app_id,
+        table_key=table_key,
+        entity_type=body.entity_type,
+        entity_mode=body.entity_mode,
+        key_columns=body.key_columns,
+        column_map=body.column_map,
+    )
+
+
 class AssetOut(BaseModel):
     name: str = Field(description="Asset file name inside the app's assets directory.")
     size: int = Field(default=0, description="Asset size in bytes.")
@@ -4271,6 +4569,13 @@ async def update_app(
 ) -> AppDetail:
     service, row, decision = _authorize(server, user, app_id, Action.MANAGE_STRUCTURE)
     row = await service.update_metadata(row, name=body.name, description=body.description)
+    if body.workspace_default_role is not None:
+        row = service.set_workspace_default_role(
+            app_id,
+            actor_user_id=user.id,
+            role=body.workspace_default_role,
+            is_admin=user.is_admin,
+        )
     schema = await service.read_schema(row)
     base = _summary(service, row, decision.role or "view")
     return AppDetail(

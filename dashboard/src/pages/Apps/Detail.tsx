@@ -42,6 +42,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useWorkspace } from "../../context/WorkspaceContext";
 import { message } from "../../utils/antdMessage";
 
 import {
@@ -209,7 +210,20 @@ export default function AppDetailPage({
   }, [htmlReloadKey, appId]);
 
   const [renameOpen, setRenameOpen] = useState(false);
-  const [renameForm] = Form.useForm<{ name: string; description: string }>();
+  const { workspaces } = useWorkspace();
+  const teamWorkspace = Boolean(
+    detail?.workspace_id &&
+      workspaces.some(
+        (workspace) =>
+          workspace.workspace_id === detail.workspace_id &&
+          workspace.kind === "team",
+      ),
+  );
+  const [renameForm] = Form.useForm<{
+    name: string;
+    description: string;
+    workspace_default_role?: "view" | "edit_data";
+  }>();
   const [shareOpen, setShareOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publication, setPublication] = useState<AppPublication | null>(null);
@@ -869,6 +883,7 @@ export default function AppDetailPage({
     renameForm.setFieldsValue({
       name: detail.name,
       description: detail.description,
+      workspace_default_role: detail.workspace_default_role ?? "view",
     });
     setRenameOpen(true);
   };
@@ -876,11 +891,15 @@ export default function AppDetailPage({
   const submitRename = async (values: {
     name: string;
     description: string;
+    workspace_default_role?: "view" | "edit_data";
   }) => {
     try {
       const updated = await appsApi.update(appId, {
         name: values.name,
         description: values.description ?? "",
+        ...(teamWorkspace
+          ? { workspace_default_role: values.workspace_default_role ?? "view" }
+          : {}),
       });
       setDetail(updated);
       setRenameOpen(false);
@@ -1968,6 +1987,32 @@ export default function AppDetailPage({
               autoSize={{ minRows: 2, maxRows: 6 }}
             />
           </Form.Item>
+          {teamWorkspace ? (
+            <Form.Item
+              name="workspace_default_role"
+              label={t(
+                "apps.workspaceDefaultRole",
+                "Space members' default access",
+              )}
+              extra={t(
+                "apps.workspaceDefaultRoleHint",
+                "The workspace role is still the ceiling.",
+              )}
+            >
+              <Select
+                options={[
+                  {
+                    value: "view",
+                    label: t("apps.workspaceDefaultView", "Read-only"),
+                  },
+                  {
+                    value: "edit_data",
+                    label: t("apps.workspaceDefaultEdit", "Can edit data"),
+                  },
+                ]}
+              />
+            </Form.Item>
+          ) : null}
         </Form>
       </Modal>
 

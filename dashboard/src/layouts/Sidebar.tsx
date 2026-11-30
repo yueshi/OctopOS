@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import AvatarDropdown from "../components/AvatarDropdown";
+import WorkspaceSwitcher from "../components/WorkspaceSwitcher";
 import { ArrowRightLeft, ChevronDown, X } from "lucide-react";
 import { useTheme } from "../context/ThemeContext";
 import { useLayoutMode } from "../context/LayoutModeContext";
@@ -679,7 +680,12 @@ export default function Sidebar({
     </div>
   );
 
-  const navScrollBody = isMinimal ? minimalNavBody : classicNavBody;
+  const navScrollBody = (
+    <>
+      <WorkspaceSwitcher collapsed={isRailCollapsed} />
+      {isMinimal ? minimalNavBody : classicNavBody}
+    </>
+  );
 
   // Mobile: fixed overlay drawer
   if (isMobile) {

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import httpx
 from langchain_core.tools import StructuredTool
@@ -1343,6 +1343,15 @@ def build_app_tools(
                 )
             ),
         ] = None,
+        workspace_default_role: Annotated[
+            Literal["view", "edit_data"],
+            Field(
+                description=(
+                    "Default role for workspace members when the hosting agent is in "
+                    "a team workspace. Defaults to view."
+                )
+            ),
+        ] = "view",
     ) -> str:
         try:
             agent_id, user_id = _tool_ctx()
@@ -1375,6 +1384,7 @@ def build_app_tools(
                 description=description,
                 columns=columns,
                 capabilities=selected,
+                workspace_default_role=workspace_default_role,
             )
             if is_admin and not service.is_agent_owner(agent_id, user_id):
                 service.audit_admin_override(
@@ -1582,6 +1592,15 @@ def build_app_tools(
             Field(description="Optional app name; defaults to the template name."),
         ] = None,
         description: Annotated[str, Field(description="Optional app description.")] = "",
+        workspace_default_role: Annotated[
+            Literal["view", "edit_data"],
+            Field(
+                description=(
+                    "Default role for workspace members when the hosting agent is in "
+                    "a team workspace. Defaults to view."
+                )
+            ),
+        ] = "view",
     ) -> str:
         try:
             agent_id, user_id = _tool_ctx()
@@ -1604,6 +1623,7 @@ def build_app_tools(
                 source=source,
                 name=name,
                 description=description,
+                workspace_default_role=workspace_default_role,
             )
             if active_plan is not None:
                 await service.supersede_setup_plan(

@@ -11,6 +11,8 @@ import {
   Pencil,
   Trash2,
   GitFork,
+  Share2,
+  Lock,
 } from "lucide-react";
 import { confirmDeleteConversation } from "../utils/deleteConversation";
 import type { Session } from "../hooks/useSessions";
@@ -29,9 +31,15 @@ interface ChatTitleBarProps {
   onPin: (id: string, pinned: boolean) => void;
   onFork: (id: string) => void;
   onDelete: (id: string, compact: boolean) => void | Promise<boolean | void>;
+  onShare?: (id: string) => void;
+  onUnshare?: (id: string) => void;
+  shared?: boolean;
+  shareDisabled?: boolean;
   forkDisabled?: boolean;
   forkDisabledHint?: string;
   isTeam?: boolean;
+  /** False on a shared thread owned by another member. */
+  canManage?: boolean;
   /** Whether the MiniApp sidebar (dock "apps" tab) is showing. */
   appsOpen?: boolean;
   onToggleApps?: () => void;
@@ -49,9 +57,14 @@ export default function ChatTitleBar({
   onPin,
   onFork,
   onDelete,
+  onShare,
+  onUnshare,
+  shared = false,
+  shareDisabled = false,
   forkDisabled,
   forkDisabledHint,
   isTeam = false,
+  canManage = true,
   appsOpen = false,
   onToggleApps,
   agent = null,
@@ -103,14 +116,18 @@ export default function ChatTitleBar({
         onClick: () => setCollapseThinking(!collapseThinking),
       },
       { type: "divider" },
-      {
-        key: "pin",
-        label: session.pinned
-          ? t("chat.unpin", "取消置顶")
-          : t("chat.pin", "置顶"),
-        icon: session.pinned ? <PinOff size={14} /> : <Pin size={14} />,
-        onClick: () => onPin(session.id, !session.pinned),
-      },
+      ...(canManage
+        ? [
+            {
+              key: "pin",
+              label: session.pinned
+                ? t("chat.unpin", "取消置顶")
+                : t("chat.pin", "置顶"),
+              icon: session.pinned ? <PinOff size={14} /> : <Pin size={14} />,
+              onClick: () => onPin(session.id, !session.pinned),
+            },
+          ]
+        : []),
       {
         key: "fork",
         label: t("chat.fork", "分叉"),
@@ -119,17 +136,35 @@ export default function ChatTitleBar({
         title: forkDisabled && forkDisabledHint ? forkDisabledHint : undefined,
         onClick: () => onFork(session.id),
       },
-      {
-        key: "delete",
-        label: t("common.delete"),
-        icon: <Trash2 size={14} />,
-        danger: true,
-        onClick: () => {
-          confirmDeleteConversation(t, (compact) => {
-            void onDelete(session.id, compact);
-          });
-        },
-      },
+      ...(onShare && canManage
+        ? [
+            {
+              key: "share",
+              label: shared
+                ? t("chat.unshareFromWorkspace", "取消共享")
+                : t("chat.shareToWorkspace", "共享到工作空间"),
+              icon: shared ? <Lock size={14} /> : <Share2 size={14} />,
+              disabled: shareDisabled,
+              onClick: () =>
+                shared ? onUnshare?.(session.id) : onShare?.(session.id),
+            },
+          ]
+        : []),
+      ...(canManage
+        ? [
+            {
+              key: "delete",
+              label: t("common.delete"),
+              icon: <Trash2 size={14} />,
+              danger: true,
+              onClick: () => {
+                confirmDeleteConversation(t, (compact) => {
+                  void onDelete(session.id, compact);
+                });
+              },
+            },
+          ]
+        : []),
     ],
     [
       collapseThinking,
@@ -139,8 +174,13 @@ export default function ChatTitleBar({
       onPin,
       onFork,
       onDelete,
+      onShare,
+      onUnshare,
+      shared,
+      shareDisabled,
       forkDisabled,
       forkDisabledHint,
+      canManage,
       t,
     ],
   );
@@ -186,15 +226,17 @@ export default function ChatTitleBar({
                 aria-hidden
               />
             ) : null}
-            <button
-              type="button"
-              className={styles.chatTitleEditBtn}
-              onClick={() => setIsEditing(true)}
-              aria-label={t("common.edit")}
-              title={t("common.edit")}
-            >
-              <Pencil size={14} strokeWidth={2} aria-hidden />
-            </button>
+            {canManage ? (
+              <button
+                type="button"
+                className={styles.chatTitleEditBtn}
+                onClick={() => setIsEditing(true)}
+                aria-label={t("common.edit")}
+                title={t("common.edit")}
+              >
+                <Pencil size={14} strokeWidth={2} aria-hidden />
+              </button>
+            ) : null}
             <Dropdown
               menu={{ items: menuItems }}
               trigger={["click"]}

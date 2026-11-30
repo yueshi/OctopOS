@@ -80,6 +80,9 @@ def test_roundtrip_backup(layout: PathLayout, tmp_path: Path) -> None:
     kb_doc = layout.knowledge_dir / "kb01" / "docs" / "doc1.md"
     kb_doc.parent.mkdir(parents=True, exist_ok=True)
     kb_doc.write_text("# note", encoding="utf-8")
+    shared_doc = layout.shared_workspaces_dir / "ws_team01" / "shared" / "docs" / "team.md"
+    shared_doc.parent.mkdir(parents=True, exist_ok=True)
+    shared_doc.write_text("# team", encoding="utf-8")
     layout.config.write_text('{"port": 8088}', encoding="utf-8")
 
     class Row:
@@ -112,6 +115,7 @@ def test_roundtrip_backup(layout: PathLayout, tmp_path: Path) -> None:
     restore_pool.close()
 
     assert result["agents"] == 1
+    assert result["shared_workspace_files"] == 1
     assert result["skill_package_files"] == 1
     assert result["plugin_files"] == 1
     assert result["knowledge_files"] == 1
@@ -129,6 +133,9 @@ def test_roundtrip_backup(layout: PathLayout, tmp_path: Path) -> None:
     assert (restore_layout.knowledge_dir / "kb01" / "docs" / "doc1.md").read_text(
         encoding="utf-8"
     ) == "# note"
+    assert (
+        restore_layout.shared_workspaces_dir / "ws_team01" / "shared" / "docs" / "team.md"
+    ).read_text(encoding="utf-8") == "# team"
     assert json.loads(restore_layout.config.read_text(encoding="utf-8"))["port"] == 8088
 
     with tarfile.open(archive, mode="r:gz") as tf:
@@ -551,6 +558,9 @@ def test_backup_can_omit_config_and_workspaces(layout: PathLayout, tmp_path: Pat
     layout.config.write_text('{"port": 8088}', encoding="utf-8")
     workspace = layout.ensure_agent_workspace("agent01")
     (workspace / "SOUL.md").write_text("# soul", encoding="utf-8")
+    shared_doc = layout.shared_workspaces_dir / "ws_team01" / "shared" / "team.md"
+    shared_doc.parent.mkdir(parents=True, exist_ok=True)
+    shared_doc.write_text("# team", encoding="utf-8")
 
     class Row:
         agent_id = "agent01"
@@ -581,6 +591,7 @@ def test_backup_can_omit_config_and_workspaces(layout: PathLayout, tmp_path: Pat
     assert manifest["agents"][0]["workspace_included"] is False
     assert "config/config.json" not in names
     assert "workspaces/agent01/SOUL.md" not in names
+    assert "shared-workspaces/ws_team01/shared/team.md" not in names
 
 
 def test_backup_can_include_skill_packages_and_plugins_without_workspaces(
@@ -1178,7 +1189,7 @@ def test_restore_repairs_old_physical_schema_with_current_watermark(tmp_path: Pa
             "SELECT instance_id, shared FROM connectors WHERE instance_id = 'instance-1'"
         ).fetchone()
 
-    assert result["schema_version"] == 52
+    assert result["schema_version"] == 58
     assert "shared" in columns
     assert connector is not None
     assert connector["shared"] == 0
@@ -1232,7 +1243,7 @@ def test_refuse_newer_schema_backup_before_database_replace(
     assert excinfo.value.code == ErrorCode.BACKUP_SCHEMA_INCOMPATIBLE
     assert excinfo.value.details == {
         "archive_schema_version": 999,
-        "runtime_schema_version": 48,
+        "runtime_schema_version": 58,
     }
     with pool.connect() as conn:
         assert (

@@ -37,6 +37,15 @@ const AdminStoragePage = lazy(() => import("../pages/Admin/Storage"));
 const AdminPluginsPage = lazy(() => import("../pages/Admin/Plugins"));
 const AdminSetupPlansPage = lazy(() => import("../pages/Admin/SetupPlans"));
 const AgentConfigPage = lazy(() => import("../pages/Agent/Config"));
+const WorkspacesPage = lazy(() => import("../pages/Workspaces"));
+const WorkspaceFilesPage = lazy(() => import("../pages/WorkspaceFiles"));
+const WorkspaceSharedThreadsPage = lazy(
+  () => import("../pages/Workspaces/SharedThreads"),
+);
+const WorkspaceMemoryPage = lazy(() => import("../pages/Workspaces/Memory"));
+const WorkspaceBoardsPage = lazy(() => import("../pages/Workspaces/Boards"));
+const DataCenterPage = lazy(() => import("../pages/DataCenter"));
+const WorkspaceInvitePage = lazy(() => import("../pages/WorkspaceInvite"));
 
 // Misc
 const PwaDebugPage = lazy(() => import("../pages/PwaDebug"));
@@ -59,6 +68,12 @@ export const pathToKey: Record<string, string> = {
   "/apps": "apps",
   // Common
   "/experts": "experts",
+  "/workspaces": "workspaces",
+  "/workspace-files": "workspaces",
+  "/workspace-threads": "workspaces",
+  "/workspace-memory": "workspaces",
+  "/workspace-boards": "workspaces",
+  "/data-center": "workspaces",
   "/tasks": "tasks",
   "/connectors": "connectors",
   "/skill-packages": "skill-packages",
@@ -177,6 +192,13 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/apps/boards/:boardId/view", element: <BoardViewPage /> },
   { path: "/apps/:appId", element: <AppDetailPage /> },
   { path: "/experts", element: <ExpertsPage /> },
+  { path: "/workspaces", element: <WorkspacesPage /> },
+  { path: "/workspace-files", element: <WorkspaceFilesPage /> },
+  { path: "/workspace-threads", element: <WorkspaceSharedThreadsPage /> },
+  { path: "/workspace-memory", element: <WorkspaceMemoryPage /> },
+  { path: "/workspace-boards", element: <WorkspaceBoardsPage /> },
+  { path: "/data-center", element: <DataCenterPage /> },
+  { path: "/workspace-invite/:token", element: <WorkspaceInvitePage /> },
   { path: "/teams/:teamId/board", element: <TeamBoardPage /> },
   // A digital employee's board is the same page; the host is just an agent.
   { path: "/agents/:agentId/board", element: <TeamBoardPage /> },

@@ -47,6 +47,10 @@ class ThreadRow:
     conversation_mode: str | None = None
     pending_plan_path: str | None = None
     hitl_policy: str | None = None
+    workspace_id: str | None = None
+    visibility: str = "private"
+    shared_by: int | None = None
+    shared_at: int | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> ThreadRow:
@@ -54,6 +58,22 @@ class ThreadRow:
             raw_artifacts = r["artifacts"]
         except (KeyError, IndexError):
             raw_artifacts = None
+        try:
+            workspace_id = r["workspace_id"]
+        except (KeyError, IndexError):
+            workspace_id = None
+        try:
+            visibility = r["visibility"]
+        except (KeyError, IndexError):
+            visibility = "private"
+        try:
+            shared_by = r["shared_by"]
+        except (KeyError, IndexError):
+            shared_by = None
+        try:
+            shared_at = r["shared_at"]
+        except (KeyError, IndexError):
+            shared_at = None
         try:
             conversation_mode = r["conversation_mode"]
         except (KeyError, IndexError):
@@ -84,6 +104,10 @@ class ThreadRow:
             conversation_mode=str(conversation_mode) if conversation_mode else None,
             pending_plan_path=str(pending_plan_path) if pending_plan_path else None,
             hitl_policy=str(hitl_policy) if hitl_policy else None,
+            workspace_id=str(workspace_id) if workspace_id else None,
+            visibility=str(visibility or "private"),
+            shared_by=int(shared_by) if shared_by is not None else None,
+            shared_at=int(shared_at) if shared_at is not None else None,
         )
 
 
@@ -245,6 +269,45 @@ class ThreadRepo:
                 (session_key, limit),
             ).fetchall()
         return map_rows(rows, ThreadRow)
+
+    def list_shared_by_workspace(self, *, workspace_id: str, limit: int = 100) -> list[ThreadRow]:
+        """Workspace-audience threads, newest activity first."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM threads WHERE workspace_id = ? AND visibility = 'workspace' "
+                "ORDER BY "
+                "CASE WHEN last_active > 0 THEN last_active ELSE created_at END DESC, "
+                "thread_id DESC LIMIT ?",
+                (workspace_id, limit),
+            ).fetchall()
+        return map_rows(rows, ThreadRow)
+
+    def share_workspace(
+        self,
+        thread_id: str,
+        *,
+        workspace_id: str,
+        shared_by: int,
+        ts: int | None = None,
+    ) -> bool:
+        """Set a thread's audience; False when the thread row is missing."""
+        stamp = now_ts() if ts is None else ts
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE threads SET workspace_id = ?, visibility = 'workspace', "
+                "shared_by = ?, shared_at = ? WHERE thread_id = ?",
+                (workspace_id, shared_by, stamp, thread_id),
+            )
+            return int(cursor.rowcount or 0) > 0
+
+    def unshare_workspace(self, thread_id: str) -> bool:
+        """Return a thread to private, keeping workspace_id/shared_* for audit."""
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE threads SET visibility = 'private' WHERE thread_id = ?",
+                (thread_id,),
+            )
+            return int(cursor.rowcount or 0) > 0
 
     def set_title_if_null(self, thread_id: str, title: str) -> None:
         with self._db.transaction() as conn:

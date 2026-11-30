@@ -146,7 +146,18 @@ def _browse_tree_base() -> str:
     return os.path.realpath(str(host_home_dir()))
 
 
+def _octop_shared_workspaces_root() -> str:
+    from octop.infra.utils.paths import PathLayout  # noqa: PLC0415
+
+    return os.path.realpath(str(PathLayout.from_env().shared_workspaces_dir))
+
+
 def _is_denied_host_path(resolved: Path) -> bool:
+    # Collaboration content roots hold team files; the dashboard host picker
+    # must never browse, mkdir, rename or delete them — even though they live
+    # under the process home (which is otherwise selectable).
+    if _path_within_base(os.path.realpath(str(resolved)), _octop_shared_workspaces_root()):
+        return True
     if os.name != "posix":
         return False
     # Process home may coincide with a denylist prefix (uid 0 → ``/root``).

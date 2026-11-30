@@ -16,6 +16,8 @@ export interface BoardLayout {
   items: BoardItem[];
 }
 
+export type BoardVisibility = "private" | "workspace";
+
 export interface BoardSummary {
   board_id: string;
   name: string;
@@ -25,6 +27,12 @@ export interface BoardSummary {
   item_count: number;
   created_at: number;
   updated_at: number;
+  owner_user_id: number;
+  /** Team workspace the board is shared with; null for personal boards. */
+  workspace_id: string | null;
+  visibility: BoardVisibility;
+  shared_by: number | null;
+  shared_at: number | null;
 }
 
 export interface BoardDetail extends BoardSummary {
@@ -74,4 +82,19 @@ export const boardsApi = {
       ...jsonBody(input),
       method: "PUT",
     }),
+
+  share: (boardId: string, workspaceId: string) =>
+    request<BoardDetail>(`/boards/${encodeURIComponent(boardId)}/share`, {
+      ...jsonBody({ workspace_id: workspaceId }),
+    }),
+
+  unshare: (boardId: string) =>
+    request<BoardDetail>(`/boards/${encodeURIComponent(boardId)}/share`, {
+      method: "DELETE",
+    }),
+
+  workspaceBoards: (workspaceId: string) =>
+    request<BoardDetail[]>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/boards`,
+    ),
 };

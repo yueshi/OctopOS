@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 from octop.infra.db.repos.sessions import SessionRepo, SessionRow
+from octop.infra.db.repos.thread_members import ThreadMemberRepo, ThreadMemberRow
 from octop.infra.db.repos.threads import ThreadRepo, ThreadRow
 from octop.infra.utils.ulid import new_ulid
 
@@ -111,15 +112,30 @@ class ThreadRegistry:
             channel_chat_type=f"call-{call_id}",
         )
 
-    def __init__(self, *, session_repo: SessionRepo, thread_repo: ThreadRepo) -> None:
+    def __init__(
+        self,
+        *,
+        session_repo: SessionRepo,
+        thread_repo: ThreadRepo,
+        thread_member_repo: ThreadMemberRepo | None = None,
+    ) -> None:
         self._sessions = session_repo
         self._threads = thread_repo
+        self._thread_members = thread_member_repo
         self._lock = asyncio.Lock()
 
-    def replace_repos(self, *, session_repo: SessionRepo, thread_repo: ThreadRepo) -> None:
+    def replace_repos(
+        self,
+        *,
+        session_repo: SessionRepo,
+        thread_repo: ThreadRepo,
+        thread_member_repo: ThreadMemberRepo | None = None,
+    ) -> None:
         """Point at repos from a rebound control-plane pool."""
         self._sessions = session_repo
         self._threads = thread_repo
+        if thread_member_repo is not None:
+            self._thread_members = thread_member_repo
 
     def _refresh_session_if_needed(
         self,
@@ -296,15 +312,27 @@ class ThreadRegistry:
             else:
                 channel_id = None
                 metadata = None
+            session_user_id = row.user_id
+            if key_channel_type in (
+                ThreadRegistry.CHANNEL_DASHBOARD,
+                ThreadRegistry.CHANNEL_CLI,
+                ThreadRegistry.CHANNEL_MCP,
+            ):
+                try:
+                    parsed_uid = int(key_subject_id)
+                    if parsed_uid > 0:
+                        session_user_id = parsed_uid
+                except (TypeError, ValueError):
+                    pass
             if key_channel_type:
                 channel_type = key_channel_type
                 chat_type = key_chat_type or "dm"
-                subject_id = key_subject_id or str(row.user_id)
+                subject_id = key_subject_id or str(session_user_id)
                 channel_chat_type = chat_type
                 if metadata is None:
                     metadata = {
                         "channel_type": channel_type,
-                        "user_id": row.user_id,
+                        "user_id": session_user_id,
                     }
             elif ref is not None:
                 channel_type = ref.channel_type
@@ -324,7 +352,7 @@ class ThreadRegistry:
                 self._sessions.upsert(
                     session_key=session_key,
                     agent_id=agent_id,
-                    user_id=row.user_id,
+                    user_id=session_user_id,
                     channel_type=channel_type,
                     chat_type=chat_type,
                     thread_id=thread_id,
@@ -464,6 +492,17 @@ class ThreadRegistry:
     def list_threads_for_session(self, *, session_key: str, limit: int = 50) -> list[ThreadRow]:
         return self._threads.list_by_session(session_key=session_key, limit=limit)
 
+    def list_shared_threads(self, *, workspace_id: str, limit: int = 100) -> list[ThreadRow]:
+        return self._threads.list_shared_by_workspace(workspace_id=workspace_id, limit=limit)
+
+    def share_thread(self, thread_id: str, *, workspace_id: str, shared_by: int) -> bool:
+        return self._threads.share_workspace(
+            thread_id, workspace_id=workspace_id, shared_by=shared_by
+        )
+
+    def unshare_thread(self, thread_id: str) -> bool:
+        return self._threads.unshare_workspace(thread_id)
+
     def create_thread(
         self,
         *,
@@ -520,8 +559,57 @@ class ThreadRegistry:
     def touch_session(self, session_key: str) -> None:
         self._sessions.touch(session_key)
 
-    def mark_thread_read(self, thread_id: str) -> None:
-        self._sessions.clear_unread_for_thread(thread_id)
+    def mark_thread_read(self, thread_id: str, user_id: int | None = None) -> None:
+        """Clear unread; pass ``user_id`` for one shared-thread member."""
+        if user_id is None:
+            self._sessions.clear_unread_for_thread(thread_id)
+        else:
+            self._sessions.clear_unread_for_thread_user(thread_id, user_id)
+
+    def increment_unread_for_thread(
+        self,
+        thread_id: str,
+        *,
+        exclude_user_id: int | None = None,
+    ) -> None:
+        self._sessions.increment_unread_for_thread(thread_id, exclude_user_id=exclude_user_id)
+
+    def unread_count_for_thread(self, thread_id: str, user_id: int) -> int:
+        return self._sessions.unread_count_for_thread_user(thread_id, user_id)
+
+    def member(self, thread_id: str, user_id: int) -> ThreadMemberRow | None:
+        if self._thread_members is None:
+            return None
+        return self._thread_members.get(thread_id, user_id)
+
+    def members_for_thread(self, thread_id: str) -> list[ThreadMemberRow]:
+        if self._thread_members is None:
+            return []
+        return self._thread_members.list_for_thread(thread_id)
+
+    def upsert_member(
+        self,
+        thread_id: str,
+        user_id: int,
+        *,
+        role: str = "member",
+        last_read_seq: int | None = None,
+        touch: bool = True,
+    ) -> None:
+        if self._thread_members is None:
+            return
+        self._thread_members.upsert(
+            thread_id,
+            user_id,
+            role=role,
+            last_read_seq=last_read_seq,
+            touch=touch,
+        )
+
+    def mark_member_read(self, thread_id: str, user_id: int, seq: int) -> None:
+        if self._thread_members is None:
+            return
+        self._thread_members.mark_read(thread_id, user_id, seq)
 
     def mark_agent_read(self, agent_id: str, user_id: int) -> None:
         self._sessions.clear_unread_for_agent(agent_id, user_id)

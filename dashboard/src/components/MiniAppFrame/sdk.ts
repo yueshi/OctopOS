@@ -188,6 +188,26 @@ export const APP_SDK = `(function () {
     },
     openExternal: function (url) { return call("openExternal", { url: url || "" }); },
     asset: function (name) { return call("asset", { name: name || "" }); },
+    workspace: {
+      list: function (path) { return call("workspaceList", { path: path || "." }); },
+      read: function (path) { return call("workspaceRead", { path: path || "" }); }
+    },
+    entity: {
+      labels: function (entityIds) { return call("entityLabels", { entityIds: entityIds || [] }); },
+      create: function (typeKey, properties) {
+        return call("entityCreate", {
+          entityTypeKey: typeKey || "",
+          entityProperties: properties || {}
+        });
+      },
+      update: function (entityId, properties, expectedVersion) {
+        return call("entityUpdate", {
+          rowId: entityId || "",
+          entityProperties: properties || {},
+          expectedVersion: expectedVersion
+        });
+      }
+    },
     events: function (options) { return call("events", options || {}); },
     ackEvents: function (eventIds) {
       return call("ackEvents", { event_ids: eventIds || [] });

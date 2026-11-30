@@ -53,6 +53,10 @@ describe("MiniApp capabilities", () => {
     expect(isMethodAllowed("events", [CAP.EVENTS_READ])).toBe(true);
     expect(isMethodAllowed("ackEvents", [CAP.EVENTS_READ])).toBe(true);
     expect(isMethodAllowed("events", [CAP.DATA_READ])).toBe(false);
+    expect(isMethodAllowed("workspaceList", [CAP.WORKSPACE_READ])).toBe(true);
+    expect(isMethodAllowed("workspaceRead", [CAP.WORKSPACE_READ])).toBe(true);
+    expect(isMethodAllowed("workspaceList", [CAP.DATA_READ])).toBe(false);
+    expect(isMethodAllowed("workspaceList", undefined)).toBe(false);
   });
 
   it("gates the row write methods behind data.write", () => {

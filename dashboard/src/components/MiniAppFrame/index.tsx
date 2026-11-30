@@ -270,6 +270,38 @@ export default function MiniAppFrame({
               params.expectedVersion,
             );
           }
+          if (method === "entityLabels") {
+            return await appsApi.entityLabels(
+              appId,
+              Array.isArray(params.entityIds) ? params.entityIds : [],
+            );
+          }
+          if (method === "entityCreate") {
+            return await appsApi.entityCreate(appId, {
+              type_key: String(params.entityTypeKey ?? ""),
+              properties: params.entityProperties ?? {},
+            });
+          }
+          if (method === "entityUpdate") {
+            return await appsApi.entityUpdate(
+              appId,
+              String(params.rowId ?? ""),
+              params.entityProperties ?? {},
+              Number(params.expectedVersion ?? 0),
+            );
+          }
+          if (method === "workspaceList") {
+            return await appsApi.workspaceFiles(
+              appId,
+              String(params.path || "."),
+            );
+          }
+          if (method === "workspaceRead") {
+            return await appsApi.workspaceFile(
+              appId,
+              String(params.path ?? ""),
+            );
+          }
           if (method === "generate") {
             return await appsApi.generate(appId, {
               prompt: String(params.prompt ?? ""),

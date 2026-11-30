@@ -42,12 +42,16 @@ from typing import Any
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 
-from octop.api.common.agent import require_agent_owner_row
+from octop.api.common.agent import (
+    require_agent_capability,
+    require_agent_owner_row,
+)
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
 from octop.api.common.memory_client import call_memory_rpc
 from octop.api.common.workspace import require_agent_workspace, require_running_workspace
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.workspaces.access import AgentCapability
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +91,7 @@ async def get_strong_memory(
     server: Any = Depends(get_server),
 ) -> StrongMemoryFile:
     ws = await require_agent_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
+        agent_id, user=user, as_user=as_user, server=server, path="MEMORY.md"
     )
     data = await ws.adownload_bytes("MEMORY.md")
     return StrongMemoryFile(
@@ -108,7 +112,13 @@ async def put_strong_memory(
     user: Any = Depends(require_permission("memory")),
     server: Any = Depends(get_server),
 ) -> StrongMemoryFile:
-    require_agent_owner_row(agent_id, user=user, as_user=as_user, server=server)
+    require_agent_capability(
+        agent_id,
+        AgentCapability.WRITE_USER_MEMORY,
+        user=user,
+        as_user=as_user,
+        server=server,
+    )
     await server.app_runtime.agent_registry.save_manual_memory_document(
         agent_id, "MEMORY.md", body.content
     )
@@ -128,7 +138,7 @@ async def get_user_profile(
     server: Any = Depends(get_server),
 ) -> UserProfileFile:
     ws = await require_agent_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
+        agent_id, user=user, as_user=as_user, server=server, path="USER.md"
     )
     data = await ws.adownload_bytes("USER.md")
     return UserProfileFile(
@@ -149,7 +159,13 @@ async def put_user_profile(
     user: Any = Depends(require_permission("memory")),
     server: Any = Depends(get_server),
 ) -> UserProfileFile:
-    require_agent_owner_row(agent_id, user=user, as_user=as_user, server=server)
+    require_agent_capability(
+        agent_id,
+        AgentCapability.WRITE_USER_MEMORY,
+        user=user,
+        as_user=as_user,
+        server=server,
+    )
     await server.app_runtime.agent_registry.save_manual_memory_document(
         agent_id, "USER.md", body.content
     )
@@ -179,7 +195,13 @@ async def review_manual_memory(
     user: Any = Depends(require_permission("memory")),
     server: Any = Depends(get_server),
 ) -> ManualMemoryReview:
-    require_agent_owner_row(agent_id, user=user, as_user=as_user, server=server)
+    require_agent_capability(
+        agent_id,
+        AgentCapability.WRITE_USER_MEMORY,
+        user=user,
+        as_user=as_user,
+        server=server,
+    )
     result = await server.app_runtime.agent_registry.review_manual_memory_documents(agent_id)
     return ManualMemoryReview.model_validate(result)
 
@@ -197,7 +219,7 @@ async def get_manual_memory_review(
     server: Any = Depends(get_server),
 ) -> ManualMemoryReview:
     ws = await require_agent_workspace(
-        agent_id, user=user, as_user=as_user, server=server, owner_only=True
+        agent_id, user=user, as_user=as_user, server=server, path="USER.md"
     )
     documents = {}
     for filename in ("USER.md", "MEMORY.md"):
@@ -312,7 +334,9 @@ async def list_daily_memory(
     user: Any = Depends(require_permission("memory")),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
-    rt = _resolve_runtime(agent_id, user=user, as_user=as_user, server=server)
+    rt = require_agent_capability(
+        agent_id, AgentCapability.READ_SYSTEM, user=user, as_user=as_user, server=server
+    )
     ws = await require_running_workspace(rt.agent_id, user=user, as_user=as_user, server=server)
     result = await ws.als("daily")
     if result is None:
@@ -354,7 +378,9 @@ async def read_daily_memory(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     date = _validate_filename(filename)
-    rt = _resolve_runtime(agent_id, user=user, as_user=as_user, server=server)
+    rt = require_agent_capability(
+        agent_id, AgentCapability.READ_SYSTEM, user=user, as_user=as_user, server=server
+    )
     ws = await require_running_workspace(rt.agent_id, user=user, as_user=as_user, server=server)
     target = f"daily/{filename}"
     content = await ws.aread_text(target)
@@ -372,7 +398,9 @@ async def delete_daily_memory(
     server: Any = Depends(get_server),
 ) -> Response:
     _validate_filename(filename)
-    rt = _resolve_runtime(agent_id, user=user, as_user=as_user, server=server)
+    rt = require_agent_capability(
+        agent_id, AgentCapability.WRITE_SYSTEM, user=user, as_user=as_user, server=server
+    )
     # ``BackendProtocol`` has no delete — fall back to the filesystem
     # path we know lives behind the local_shell / filesystem backends.
     workspace = resolve_agent_workspace_dir(server, rt.agent_id)

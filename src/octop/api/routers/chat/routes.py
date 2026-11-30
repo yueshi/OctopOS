@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from octop.api.common.agent import assert_agent_access
+from octop.api.common.thread_access import shared_thread_role
 from octop.api.deps import current_user, get_server
 from octop.api.routers.chat.models import HitlResumeBody, PolishBody
 from octop.api.routers.chat.sse import format_sse
@@ -36,6 +38,7 @@ from octop.infra.gateway.hitl.store import HitlPendingRecord
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.utils.llm_text import ainvoke_text
 from octop.infra.utils.locale import normalize_locale, resolve_request_locale
+from octop.infra.workspaces.access import AgentCapability
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -71,7 +74,7 @@ async def get_chat_welcome(
     Team hosts keep the team intro and show members' own quick cards — the host
     is not turned into cards.
     """
-    assert_agent_access(server, agent_id, user)
+    assert_agent_access(server, agent_id, user, capability=AgentCapability.USE)
     assert server.app_runtime is not None
     registry = server.app_runtime.agent_registry
     catalog = server.expert_catalog
@@ -314,16 +317,46 @@ async def resume_hitl(
     server: Any = Depends(get_server),
 ) -> StreamingResponse:
     """Resume a paused human-in-the-loop tool approval and stream subsequent chunks."""
-    assert_agent_access(server, agent_id, user)
+    assert_agent_access(server, agent_id, user, capability=AgentCapability.USE)
     processor = server.app_runtime.gateway.processor
     hitl_coordinator = processor.hitl_coordinator
     requested_id = (body.pending_id or "").strip()
+    thread_row = server.app_runtime.gateway.thread_registry.get_thread(body.thread_id)
     pending = hitl_coordinator.store.resolve_pending_for_thread(
         body.thread_id,
         agent_id=agent_id,
         user_id=user.id,
         pending_id=requested_id or None,
     )
+    overridden = False
+    if pending is None:
+        # Another member may own the pause. Workspace owner/admin (and platform
+        # admins) can approve it; resume still runs as the initiator so model,
+        # connectors and audit stay with the member who started the turn.
+        candidate = hitl_coordinator.store.resolve_pending_for_thread(
+            body.thread_id,
+            agent_id=agent_id,
+            pending_id=requested_id or None,
+        )
+        if candidate is not None:
+            approver = bool(user.is_admin) or (
+                thread_row is not None
+                and shared_thread_role(server, thread_row, user.id) in {"owner", "admin"}
+            )
+            if not approver:
+                raise HTTPException(
+                    status_code=403,
+                    detail="only the initiator or a workspace admin may resume this approval",
+                )
+            pending = candidate
+            overridden = True
+    if (
+        pending is None
+        and thread_row is not None
+        and thread_row.visibility == "workspace"
+        and thread_row.user_id != user.id
+    ):
+        raise HTTPException(status_code=403, detail="only the initiator may resume this approval")
     if requested_id and pending is None:
         from octop.i18n.domains.slash import tr as slash_tr  # noqa: PLC0415
         from octop.infra.utils.locale import normalize_locale  # noqa: PLC0415
@@ -337,11 +370,29 @@ async def resume_hitl(
             )
 
         return StreamingResponse(missing(), media_type="text/event-stream")
+    runtime_user_id = pending.user_id if pending is not None else user.id
+    if overridden and pending is not None and server.services is not None:
+        actor = server.services.user_repo.get(user.id)
+        try:
+            server.services.audit_repo.write(
+                actor=actor.username if actor is not None else f"user:{user.id}",
+                action="hitl.resume_override",
+                target=body.thread_id,
+                payload=json.dumps(
+                    {
+                        "pending_id": pending.pending_id,
+                        "initiator_user_id": pending.user_id,
+                    }
+                ),
+                workspace_id=thread_row.workspace_id if thread_row is not None else None,
+            )
+        except Exception:  # noqa: BLE001 - audit must not block approval
+            logging.getLogger(__name__).warning("failed to audit HITL override", exc_info=True)
     session_key, channel_type = _dashboard_hitl_stream_context(
         server,
         agent_id=agent_id,
         thread_id=body.thread_id,
-        user_id=user.id,
+        user_id=runtime_user_id,
         pending=pending,
     )
     if pending is not None:
@@ -359,7 +410,7 @@ async def resume_hitl(
             hitl_coordinator=hitl_coordinator,
             agent_id=agent_id,
             thread_id=body.thread_id,
-            user_id=user.id,
+            user_id=runtime_user_id,
             decisions=body.decisions,
             pending=pending,
             session_key=session_key,
@@ -383,7 +434,7 @@ async def polish_prompt(
     """One-shot prompt refinement without touching thread history."""
     from langchain_core.messages import HumanMessage, SystemMessage  # noqa: PLC0415
 
-    assert_agent_access(server, agent_id, user)
+    assert_agent_access(server, agent_id, user, capability=AgentCapability.USE)
 
     draft = body.text.strip()
     if not draft:

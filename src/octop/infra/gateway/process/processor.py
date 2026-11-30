@@ -70,6 +70,7 @@ from octop.infra.gateway.process.message_keys import (
     sender_id_from_message,
     session_key_from_message,
     session_metadata_from_message,
+    stamp_message_author,
 )
 from octop.infra.gateway.process.stream_project import (
     StreamBudget,
@@ -1040,6 +1041,12 @@ class GlobalProcessor:
             attachments = inbound_attachments_from_parts(msg.content)
         if attachments:
             message_kwargs[INBOUND_ATTACHMENTS_KEY] = attachments
+        stamp_message_author(
+            message_kwargs,
+            user_id=user_id,
+            user_repo=self._user_repo,
+            channel_type=msg.channel_type or "",
+        )
         if mcp_servers:
             # Keep history chips aligned with the servers actually injected.
             if isinstance(composer, dict) and composer:
@@ -1598,6 +1605,7 @@ class GlobalProcessor:
                 await self._finish_history(history_tracker, completed=stream_ok)
         if stream_ok:
             self._touch_thread_after_turn(thread_id, msg.text)
+            self._increment_shared_unread(thread_id, user_id=user_id)
             self._record_turn_usage(
                 agent_id=agent_id,
                 user_id=user_id,
@@ -1695,6 +1703,7 @@ class GlobalProcessor:
                 await self._finish_history(history_tracker, completed=completed)
             if completed:
                 self._touch_thread_after_turn(thread_id, None)
+                self._increment_shared_unread(thread_id, user_id=user_id)
                 self._record_turn_usage(
                     agent_id=agent_id,
                     user_id=user_id,
@@ -1753,6 +1762,12 @@ class GlobalProcessor:
             attachments = inbound_attachments_from_parts(msg.content)
         if attachments:
             message_kwargs[INBOUND_ATTACHMENTS_KEY] = attachments
+        stamp_message_author(
+            message_kwargs,
+            user_id=user_id,
+            user_repo=self._user_repo,
+            channel_type=msg.channel_type or "",
+        )
 
         explicit_mcp = meta.get("mcp_servers")
         # Dashboard always sends mcp_servers (possibly []); trust that list so
@@ -2092,6 +2107,13 @@ class GlobalProcessor:
         self._thread_registry.touch_last_active(thread_id)
         if title_source:
             self._thread_registry.set_title_if_null(thread_id, title_source)
+
+    def _increment_shared_unread(self, thread_id: str, *, user_id: int) -> None:
+        """Notify other members after an assistant turn in a shared thread."""
+        row = self._thread_registry.get_thread(thread_id)
+        if row is None or row.visibility != "workspace":
+            return
+        self._thread_registry.increment_unread_for_thread(thread_id, exclude_user_id=user_id)
 
     def _record_turn_usage(
         self,

@@ -175,6 +175,7 @@ class UserManager:
                         f"email {normalized_email!r} already exists",
                     ) from exc
                 raise
+            self._services.workspace_repo.ensure_personal_workspace(uid)
             user = User(
                 id=uid,
                 username=username,
@@ -302,6 +303,7 @@ class UserManager:
                         )
                         if sso_policies:
                             self._services.user_policy_repo.merge(uid, dict(sso_policies))
+                        self._services.workspace_repo.ensure_personal_workspace(uid)
                         self._services.user_repo.upsert_sso_identity(
                             uid, provider_id=provider_id, subject=subject
                         )
@@ -748,6 +750,9 @@ class UserManager:
 
     async def disable(self, username: str) -> None:
         row = self._member_row(username)
+        from octop.infra.workspaces.service import WorkspaceService  # noqa: PLC0415
+
+        WorkspaceService(self._services).assert_user_removable(row.id)
         async with self._lock:
             self._users.pop(username, None)
         self._services.user_repo.set_disabled(row.id, True)
@@ -787,6 +792,9 @@ class UserManager:
         is removed. Without it (CLI), only the on-disk store is cleaned.
         """
         row = self._member_row(username)
+        from octop.infra.workspaces.service import WorkspaceService  # noqa: PLC0415
+
+        WorkspaceService(self._services).assert_user_removable(row.id)
         owned = self._services.agent_repo.list_by_user(row.id)
         owned_ids = {agent.agent_id for agent in owned}
         if agent_manager is not None:
@@ -803,6 +811,9 @@ class UserManager:
         async with self._lock:
             self._users.pop(username, None)
         await asyncio.to_thread(self._remove_user_files, row.id, row.username)
+        # Personal spaces follow their user; team memberships cascade from the
+        # users FK. The last-owner guard above already blocked unsafe deletes.
+        self._services.workspace_repo.delete_personal_workspace(row.id)
         self._services.user_repo.delete(row.id)
         self._services.audit_repo.write(actor=ACTOR_ADMIN, action="user.delete", target=username)
 

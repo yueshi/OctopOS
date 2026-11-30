@@ -517,6 +517,18 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
           ? entry.speaker_agent_id.trim()
           : undefined,
       teamWrapup: Boolean(entry.team_wrapup),
+      authorUserId:
+        typeof entry.author_user_id === "number"
+          ? entry.author_user_id
+          : undefined,
+      authorName:
+        typeof entry.author_display_name === "string" &&
+        entry.author_display_name.trim()
+          ? entry.author_display_name.trim()
+          : typeof entry.author_username === "string" &&
+            entry.author_username.trim()
+          ? entry.author_username.trim()
+          : undefined,
       decision: parseDecisionNotice(entry.decision) ?? undefined,
       editedFiles: Array.isArray(entry.edited_files)
         ? entry.edited_files
@@ -719,6 +731,9 @@ export function convertHistoryMessages(
     error_code?: string;
     agent_id?: string;
     team_wrapup?: boolean;
+    author_user_id?: number;
+    author_username?: string;
+    author_display_name?: string;
     edited_files?: string[];
     decision?: unknown;
     hitl?: unknown;
@@ -742,6 +757,9 @@ export function convertHistoryMessages(
       timestamp:
         typeof message.timestamp === "number" ? message.timestamp : undefined,
       metadata: Object.keys(meta).length > 0 ? meta : undefined,
+      author_user_id: message.author_user_id,
+      author_username: message.author_username,
+      author_display_name: message.author_display_name,
       status: message.status,
       error_code: message.error_code,
       speaker_agent_id:

@@ -76,7 +76,7 @@ def _owned_agent(server: Any, user: Any, agent_id: str) -> Any:
     row = _repos(server).agent_repo.get(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    assert_agent_owner(row, user)
+    assert_agent_owner(row, user, server)
     return row
 
 

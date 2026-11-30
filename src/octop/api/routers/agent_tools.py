@@ -19,6 +19,7 @@ from octop.infra.agents.settings.tool_catalog import (
     normalize_tools_disabled,
 )
 from octop.infra.agents.teams import HOST_TOOLS_ALLOWED, is_team_agent
+from octop.infra.db.repos.workspaces import WORKSPACE_KIND_TEAM
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.server import OctopServer
 from octop.infra.utils.locale import resolve_request_locale
@@ -170,19 +171,31 @@ async def get_tool_settings(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server)
 
     locale = resolve_request_locale(request)
     agent_cfg = server.app_runtime.agent_registry.get_config(agent_id)
     disabled = set(normalize_tools_disabled(agent_cfg.get("tools_disabled")))
     mobile_enabled = bool(server.config is not None and server.config.capabilities.mobile.enabled)
     team_host = is_team_agent(row)
+    workspace_row = (
+        server.services.workspace_repo.get(str(row.workspace_id))
+        if server.services is not None and row.workspace_id
+        else None
+    )
+    workspace_enabled = bool(
+        not team_host and workspace_row is not None and workspace_row.kind == WORKSPACE_KIND_TEAM
+    )
 
     tools: list[ToolSettingsItem] = []
     catalog = (
         tuple(entry for entry in BUILTIN_TOOL_CATALOG if entry.name in HOST_TOOLS_ALLOWED)
         if team_host
-        else BUILTIN_TOOL_CATALOG
+        else tuple(
+            entry
+            for entry in BUILTIN_TOOL_CATALOG
+            if workspace_enabled or entry.category not in {"workspaces", "entities"}
+        )
     )
     for entry in catalog:
         allowed = not team_host or entry.name in HOST_TOOLS_ALLOWED
@@ -201,6 +214,7 @@ async def get_tool_settings(
                     entry.name,
                     agent_cfg=agent_cfg,
                     mobile_enabled=mobile_enabled,
+                    workspace_enabled=workspace_enabled,
                 ),
                 plugin_id=None,
             )
@@ -225,7 +239,7 @@ async def put_tool_settings(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server)
 
     if is_team_agent(row):
         raise HTTPException(
@@ -261,7 +275,7 @@ async def patch_tool_setting(
     row = server.app_runtime.agent_registry.get_row(agent_id)
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-    _assert_agent_owner(row, user)
+    _assert_agent_owner(row, user, server)
 
     name = tool_name.strip()
     if not name:

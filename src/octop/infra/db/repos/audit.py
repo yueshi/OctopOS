@@ -43,11 +43,13 @@ class AuditRepo:
         action: str,
         target: str | None = None,
         payload: str | None = None,
+        workspace_id: str | None = None,
     ) -> None:
         with self._db.transaction() as conn:
             conn.execute(
-                "INSERT INTO audit_log(ts, actor, action, target, payload) VALUES (?, ?, ?, ?, ?)",
-                (now_ts(), actor, action, target, payload or None),
+                "INSERT INTO audit_log(ts, actor, action, target, payload, workspace_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (now_ts(), actor, action, target, payload or None, workspace_id),
             )
 
     def system_event(
@@ -55,9 +57,17 @@ class AuditRepo:
         action: str,
         target: str | None = None,
         payload: str | None = None,
+        *,
+        workspace_id: str | None = None,
     ) -> None:
         """Write an audit event with actor = ``_system``."""
-        self.write(actor=ACTOR_SYSTEM, action=action, target=target, payload=payload)
+        self.write(
+            actor=ACTOR_SYSTEM,
+            action=action,
+            target=target,
+            payload=payload,
+            workspace_id=workspace_id,
+        )
 
     def admin_event(
         self,

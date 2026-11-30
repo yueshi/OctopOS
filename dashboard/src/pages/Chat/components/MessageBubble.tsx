@@ -714,6 +714,14 @@ function MessageBubble({
   }
 
   const isUser = message.role === "user";
+  const authorLabel =
+    isUser &&
+    message.authorName &&
+    (message.authorUserId != null
+      ? message.authorUserId !== user?.id
+      : message.authorName !== userName)
+      ? message.authorName
+      : undefined;
   const showUserComposerTags =
     isUser && !isEditing && hasUserComposerTags(message.composerContext);
   const isStreaming = message.status === "streaming";
@@ -839,6 +847,9 @@ function MessageBubble({
         {isUser ? (
           <div className={styles.userMsgRow}>
             <div className={styles.userMsgColumn}>
+              {authorLabel ? (
+                <div className={styles.userAuthorName}>{authorLabel}</div>
+              ) : null}
               {isEditing ? (
                 <div className={styles.editArea}>
                   <textarea

@@ -1,4 +1,4 @@
-"""Owner-authorized storage inspection and host-coordinated expert maintenance."""
+"""Creator/platform-admin storage inspection and host-coordinated maintenance."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from octop.api.common.agent import require_agent_owner_row
+from octop.api.common.agent import require_agent_capability
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.utils.locale import resolve_request_locale
+from octop.infra.workspaces.access import AgentCapability
 
 router = APIRouter(
     prefix="/agents/{agent_id}/memory/storage",
@@ -139,7 +140,9 @@ async def backups(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> Any:
-    require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+    require_agent_capability(
+        agent_id, AgentCapability.READ_SYSTEM, user=user, as_user=None, server=server
+    )
     try:
         return await server.app_runtime.agent_registry.memory_slim.backups(
             agent_id, locale=resolve_request_locale(request)
@@ -161,7 +164,9 @@ async def delete_backup(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> Response:
-    row = require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+    row = require_agent_capability(
+        agent_id, AgentCapability.WRITE_SYSTEM, user=user, as_user=None, server=server
+    )
     try:
         await server.app_runtime.agent_registry.memory_slim.delete_backup(
             agent_id, row.user_id or 0, body.backup_id, locale=resolve_request_locale(request)
@@ -187,7 +192,9 @@ async def restore(
 ) -> Any:
     from octop.api.common.memory_client import invalidate_cached_memory
 
-    row = require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+    row = require_agent_capability(
+        agent_id, AgentCapability.WRITE_SYSTEM, user=user, as_user=None, server=server
+    )
     try:
         result = server.app_runtime.agent_registry.memory_slim.start_restore(
             agent_id, row.user_id or 0, body.backup_id, locale=resolve_request_locale(request)
@@ -209,7 +216,9 @@ async def check_storage(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> Any:
-    require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+    require_agent_capability(
+        agent_id, AgentCapability.READ_SYSTEM, user=user, as_user=None, server=server
+    )
     try:
         return await server.app_runtime.agent_registry.memory_slim.inspect_storage(
             agent_id, locale=resolve_request_locale(request)
@@ -228,7 +237,9 @@ async def maintenance_status(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> Any:
-    require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+    require_agent_capability(
+        agent_id, AgentCapability.READ_SYSTEM, user=user, as_user=None, server=server
+    )
     return server.app_runtime.agent_registry.memory_slim.storage_status(agent_id)
 
 
@@ -245,7 +256,9 @@ async def start_maintenance(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> Any:
-    row = require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+    row = require_agent_capability(
+        agent_id, AgentCapability.WRITE_SYSTEM, user=user, as_user=None, server=server
+    )
     try:
         return server.app_runtime.agent_registry.memory_slim.start_current(
             agent_id, row.user_id or 0, locale=resolve_request_locale(request)

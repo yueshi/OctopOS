@@ -67,6 +67,25 @@ class ThreadMessageRepo:
             ).fetchone()
         return int(row[0])
 
+    def count_after(
+        self,
+        thread_id: str,
+        seq: int,
+        *,
+        roles: tuple[str, ...] = ("user", "assistant"),
+    ) -> int:
+        """Count text-bearing messages after a member's last read marker."""
+        if not roles:
+            return 0
+        placeholders = ",".join("?" for _ in roles)
+        with self._db.connect() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) FROM thread_messages "
+                f"WHERE thread_id=? AND seq>? AND role IN ({placeholders})",
+                (thread_id, max(0, seq), *roles),
+            ).fetchone()
+        return int(row[0]) if row is not None else 0
+
     def range_rows(self, thread_id: str, start: int, end: int) -> list[ThreadMessageRow]:
         """Read an immutable legacy interval without triggering projection backfill."""
         with self._db.connect() as conn:

@@ -30,6 +30,28 @@ _WEB_SEARCH_TOOLS: frozenset[str] = frozenset(
 )
 _MEDIA_TOOLS: frozenset[str] = frozenset({"generate_image", "generate_video"})
 _MEMORY_TOOLS: frozenset[str] = frozenset({"memory_search", "memory_get", "memory_save"})
+_WORKSPACE_TOOLS: frozenset[str] = frozenset(
+    {
+        "workspace_files_list",
+        "workspace_files_read",
+        "workspace_files_write",
+        "workspace_files_delete",
+        "workspace_memory_search",
+        "workspace_memory_add",
+        "workspace_memory_delete",
+        "entity_search",
+        "entity_get",
+        "entity_links",
+        "entity_create",
+        "entity_update",
+        "entity_link",
+        "entity_unlink",
+        "entity_merge",
+        "entity_delete",
+        "ontology_get",
+        "ontology_propose",
+    }
+)
 _MOBILE_TOOLS: frozenset[str] = frozenset(
     {
         "mobile_screenshot",
@@ -88,6 +110,24 @@ BUILTIN_TOOL_CATALOG: tuple[BuiltinToolEntry, ...] = (
     BuiltinToolEntry("cronjob_delete", "cron"),
     BuiltinToolEntry("cronjob_run_now", "cron"),
     BuiltinToolEntry("search_knowledge", "knowledge"),
+    BuiltinToolEntry("workspace_files_list", "workspaces"),
+    BuiltinToolEntry("workspace_files_read", "workspaces"),
+    BuiltinToolEntry("workspace_files_write", "workspaces"),
+    BuiltinToolEntry("workspace_files_delete", "workspaces"),
+    BuiltinToolEntry("workspace_memory_search", "workspaces"),
+    BuiltinToolEntry("workspace_memory_add", "workspaces"),
+    BuiltinToolEntry("workspace_memory_delete", "workspaces"),
+    BuiltinToolEntry("entity_search", "entities"),
+    BuiltinToolEntry("entity_get", "entities"),
+    BuiltinToolEntry("entity_links", "entities"),
+    BuiltinToolEntry("entity_create", "entities"),
+    BuiltinToolEntry("entity_update", "entities"),
+    BuiltinToolEntry("entity_link", "entities"),
+    BuiltinToolEntry("entity_unlink", "entities"),
+    BuiltinToolEntry("entity_merge", "entities"),
+    BuiltinToolEntry("entity_delete", "entities"),
+    BuiltinToolEntry("ontology_get", "entities"),
+    BuiltinToolEntry("ontology_propose", "entities"),
     BuiltinToolEntry("mobile_screenshot", "mobile"),
     BuiltinToolEntry("mobile_tap", "mobile"),
     BuiltinToolEntry("mobile_swipe", "mobile"),
@@ -216,8 +256,11 @@ def builtin_tool_available(
     *,
     agent_cfg: Mapping[str, Any],
     mobile_enabled: bool = False,
+    workspace_enabled: bool = False,
 ) -> bool:
     """Whether a catalog builtin is expected to be mounted for this agent."""
+    if name in _WORKSPACE_TOOLS:
+        return workspace_enabled
     if name in _MOBILE_TOOLS:
         return mobile_enabled
     if name in _MEMORY_TOOLS:

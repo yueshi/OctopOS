@@ -2799,6 +2799,36 @@ export async function attachThread(
         }
 
         if (data.type === "pong") return;
+        if (
+          frameType === "user" &&
+          (data.meta as { collaboration?: boolean } | undefined)?.collaboration
+        ) {
+          const meta = data.meta as Record<string, unknown>;
+          const messageId = String(data.message_id || generateId());
+          const content = String(data.content || "").trim();
+          if (
+            content &&
+            !state.messages.some((message) => message.id === messageId)
+          ) {
+            const authorName =
+              String(meta.author_display_name || "").trim() ||
+              String(meta.author_username || "").trim();
+            state.messages.push({
+              id: messageId,
+              role: "user",
+              content,
+              timestamp: Number(data.timestamp) || Date.now(),
+              status: "done",
+              authorUserId:
+                typeof meta.author_user_id === "number"
+                  ? meta.author_user_id
+                  : undefined,
+              authorName: authorName || undefined,
+            });
+            notify(state);
+          }
+          return;
+        }
         if (applySteerProtocolFrame(state, data, sessionId)) {
           notify(state);
           if (

@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from octop.infra.agents.threads.fork import (
     _fork_title,
+    _sanitize_shared_prefix,
     find_assistant_fork_index,
     fork_dashboard_thread,
     write_checkpoint_messages,
@@ -24,6 +25,28 @@ def test_fork_title_suffix() -> None:
     assert _fork_title("My chat", "zh") == "My chat（分叉）"
     assert _fork_title(None, "en") == "Forked chat"
     assert _fork_title("", "zh") == "分叉对话"
+
+
+def test_shared_fork_prefix_is_text_only() -> None:
+    messages = [
+        HumanMessage(content="question", id="u1"),
+        AIMessage(
+            content="",
+            id="a1",
+            tool_calls=[{"name": "bash", "args": {"cmd": "secret"}, "id": "c1"}],
+        ),
+        ToolMessage(content="secret output", tool_call_id="c1", name="bash", id="t1"),
+        AIMessage(
+            content="answer",
+            id="a2",
+            additional_kwargs={"reasoning_content": "secret thinking"},
+        ),
+    ]
+    out = _sanitize_shared_prefix(messages)
+    assert [message.type for message in out] == ["human", "ai"]
+    assert [message.content for message in out] == ["question", "answer"]
+    assert all(not getattr(message, "tool_calls", None) for message in out)
+    assert all(message.additional_kwargs == {} for message in out)
 
 
 def test_find_assistant_fork_index_by_suffix_count() -> None:

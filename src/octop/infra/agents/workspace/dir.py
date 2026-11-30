@@ -209,7 +209,16 @@ def _safe_agent_dir(path: Path, *, paths: PathLayout) -> bool:
     }
     if resolved in blocked:
         return False
-    for parent in (root, home):
+    # Shared collaboration content is never an agent-private workspace; an
+    # agent configured with workspace_dir under it would delete team files.
+    shared_root = (root / "shared_workspaces").resolve()
+    try:
+        resolved.relative_to(shared_root)
+    except ValueError:
+        pass
+    else:
+        return False
+    for parent in (root, home, shared_root):
         try:
             parent.relative_to(resolved)
         except ValueError:

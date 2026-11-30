@@ -57,6 +57,7 @@ COLUMN_TYPES = frozenset(
         "datetime",
         "enum",
         "reference",
+        "entity_ref",
     }
 )
 
@@ -156,6 +157,7 @@ class Column:
     pii: str | None = None
     """Sensitive-data kind (id_card, bank_card, phone, address, salary)."""
     ref_table: str | None = None
+    entity_type: str | None = None
     """Target table key for a ``reference`` column."""
     ref_label: str | None = None
     """Target column used as the display label; falls back to a text column."""
@@ -171,6 +173,8 @@ class Column:
             data["values"] = list(self.values)
         if self.pii:
             data["pii"] = self.pii
+        if self.entity_type:
+            data["entity_type"] = self.entity_type
         if self.ref_table:
             data["ref_table"] = self.ref_table
         if self.ref_label:
@@ -218,6 +222,7 @@ def _parse_column(raw: object, *, index: int) -> Column:
         "pii",
         "ref_table",
         "ref_label",
+        "entity_type",
     }
     if unknown:
         raise _invalid(
@@ -309,6 +314,25 @@ def _parse_column(raw: object, *, index: int) -> Column:
             ErrorCode.APP_SCHEMA_INVALID,
             f"column {name!r} only accepts ref_table/ref_label for reference columns",
         )
+    entity_type: str | None = None
+    if col_type == "entity_ref":
+        raw_entity_type = str(raw.get("entity_type") or "").strip()
+        if not raw_entity_type:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"entity_ref column {name!r} requires entity_type",
+            )
+        if not COLUMN_NAME_RE.fullmatch(raw_entity_type):
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"column {name!r} has an invalid entity_type {raw_entity_type!r}",
+            )
+        entity_type = raw_entity_type
+    elif raw.get("entity_type") not in (None, ""):
+        raise _invalid(
+            ErrorCode.APP_SCHEMA_INVALID,
+            f"column {name!r} only accepts entity_type for entity_ref columns",
+        )
     pii: str | None = None
     raw_pii = raw.get("pii")
     if raw_pii not in (None, ""):
@@ -331,6 +355,7 @@ def _parse_column(raw: object, *, index: int) -> Column:
         pii=pii,
         ref_table=ref_table,
         ref_label=ref_label,
+        entity_type=entity_type,
     )
 
 
@@ -478,7 +503,7 @@ def _normalize_value(col: Column, raw: object) -> str:
                 f"column {col.name!r} expects one of: {', '.join(col.values)}",
             )
         return text
-    if col.type == "reference":
+    if col.type in {"reference", "entity_ref"}:
         return text
     raise _invalid(
         ErrorCode.APP_SCHEMA_INVALID,

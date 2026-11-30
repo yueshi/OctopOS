@@ -6,7 +6,10 @@ import json
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from octop.api.routers.chat.serialize import _serialize_history_message
+from octop.api.routers.chat.serialize import (
+    _sanitize_shared_history,
+    _serialize_history_message,
+)
 from octop.api.routers.chat.sse import json_chunk_default
 
 
@@ -169,3 +172,29 @@ def test_serialize_history_message_omits_artifact_key_when_absent() -> None:
     entry = _serialize_history_message(msg)
     assert entry is not None
     assert "artifact" not in entry["content"][0]
+
+
+def test_sanitize_shared_history_keeps_text_and_tool_names_only() -> None:
+    assistant = _serialize_history_message(
+        AIMessage(
+            content="visible answer",
+            additional_kwargs={"reasoning_content": "secret thinking"},
+            tool_calls=[{"name": "bash", "args": {"cmd": "secret args"}, "id": "call_1"}],
+        )
+    )
+    tool = _serialize_history_message(
+        ToolMessage(content="secret output", tool_call_id="call_1", name="bash")
+    )
+    assert assistant is not None and tool is not None
+    sanitized = _sanitize_shared_history([assistant, tool])
+    rendered = json.dumps(sanitized, ensure_ascii=False)
+    assert "visible answer" in rendered
+    assert "bash" in rendered
+    assert "secret thinking" not in rendered
+    assert "secret args" not in rendered
+    assert "secret output" not in rendered
+    assert all(
+        block.get("type") in {"text", "tool_use", "tool_result"}
+        for entry in sanitized
+        for block in entry["content"]
+    )

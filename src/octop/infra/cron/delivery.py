@@ -405,6 +405,7 @@ class CronDeliveryService:
             owner_verified=True,
             sender_user_id=session.user_id,
             chat_type=session.chat_type,
+            background=True,
         )
         if servers:
             request["mcp_servers"] = servers

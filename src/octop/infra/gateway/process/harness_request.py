@@ -312,6 +312,7 @@ def build_harness_request(
     account_key: str = "",
     chat_type: str = "",
     locale: str = "",
+    background: bool = False,
 ) -> dict[str, Any]:
     if messages is not None:
         req: dict[str, Any] = {
@@ -323,6 +324,8 @@ def build_harness_request(
         if agent_id is not None:
             req["agent_id"] = agent_id
         configurable: dict[str, Any] = {"octop_source": source}
+        if background:
+            configurable["octop_background"] = True
         if auto_route:
             configurable["octop_auto_route"] = True
         if session_key is not None:
@@ -373,6 +376,8 @@ def build_harness_request(
     if agent_id is not None:
         req["agent_id"] = agent_id
     configurable_turn: dict[str, Any] = {"octop_source": source}
+    if background:
+        configurable_turn["octop_background"] = True
     if auto_route:
         configurable_turn["octop_auto_route"] = True
     if session_key is not None:

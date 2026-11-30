@@ -13,6 +13,10 @@ from octop.infra.utils.weixin_context import with_weixin_send_token
 # Persisted on HumanMessage.additional_kwargs for dashboard history UI.
 COMPOSER_CTX_KEY = "octop_composer_context"
 INBOUND_ATTACHMENTS_KEY = "octop_inbound_attachments"
+# P3b: who actually typed a user message in a shared thread.
+AUTHOR_USER_ID_KEY = "octop_author_user_id"
+AUTHOR_USERNAME_KEY = "octop_author_username"
+AUTHOR_DISPLAY_NAME_KEY = "octop_author_display_name"
 # Must match octop_harness.messages.CHECKPOINT_TS_KEY (epoch-ms).
 CHECKPOINT_TS_KEY = "checkpoint_ts"
 # Persisted on AIMessage.additional_kwargs when a stream fails mid-turn.
@@ -25,6 +29,29 @@ def parse_checkpoint_ts_ms(raw: Any) -> int | None:
     if isinstance(raw, bool) or not isinstance(raw, int | float) or raw <= 0:
         return None
     return int(raw) if raw > 1_000_000_000_000 else int(raw * 1000)
+
+
+def stamp_message_author(
+    kwargs: dict[str, Any],
+    *,
+    user_id: int,
+    user_repo: Any,
+    channel_type: str,
+) -> None:
+    """Attach the dashboard/CLI speaker for shared-thread history labels."""
+    if user_id <= 0 or channel_type not in (
+        ThreadRegistry.CHANNEL_DASHBOARD,
+        ThreadRegistry.CHANNEL_CLI,
+    ):
+        return
+    row = user_repo.get(user_id) if user_repo is not None else None
+    if row is None:
+        return
+    kwargs[AUTHOR_USER_ID_KEY] = user_id
+    kwargs[AUTHOR_USERNAME_KEY] = str(row.username)
+    display = getattr(row, "display_name", None)
+    if isinstance(display, str) and display.strip():
+        kwargs[AUTHOR_DISPLAY_NAME_KEY] = display.strip()
 
 
 def build_composer_context(

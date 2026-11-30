@@ -152,7 +152,8 @@ def test_candidate_approval_supplies_current_workspace_documents(
     )
     bridge = SimpleNamespace(handle=MagicMock(return_value={"result": {"promoted": 0}}))
     monkeypatch.setattr(
-        "octop.api.common.memory_client._open_memory_for_agent", lambda *_: (memory, bridge)
+        "octop.infra.agents.memory.client.open_agent_memory",
+        lambda *_: (memory, bridge),
     )
     call_memory_rpc(
         agent_id="a1",

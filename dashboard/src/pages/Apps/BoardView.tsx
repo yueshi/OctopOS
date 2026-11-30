@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Empty, Spin, Typography } from "antd";
 import { ArrowLeft, Maximize2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { appsApi, type AppSummary } from "../../api/modules/apps";
 import { boardsApi, type BoardDetail } from "../../api/modules/boards";
@@ -16,7 +16,10 @@ const { Text } = Typography;
 export default function BoardViewPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
   const { boardId = "" } = useParams();
+  const backTo =
+    (location.state as { backTo?: string } | null)?.backTo ?? "/apps";
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [board, setBoard] = useState<BoardDetail | null>(null);
   const [apps, setApps] = useState<AppSummary[]>([]);
@@ -93,7 +96,7 @@ export default function BoardViewPage() {
           <Button
             type="text"
             icon={<ArrowLeft size={16} />}
-            onClick={() => navigate("/apps")}
+            onClick={() => navigate(backTo)}
           >
             {t("apps.board.back", "Back to workbench")}
           </Button>
@@ -122,7 +125,7 @@ export default function BoardViewPage() {
         ) : error || !board ? (
           <div className={styles.boardState}>
             <Empty description={error || t("apps.board.none", "No board yet.")}>
-              <Button type="primary" onClick={() => navigate("/apps")}>
+              <Button type="primary" onClick={() => navigate(backTo)}>
                 {t("apps.board.back", "Back to workbench")}
               </Button>
             </Empty>

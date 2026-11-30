@@ -33,6 +33,12 @@ class TestValidateCustomAgentId:
                 validate_custom_agent_id(bad)
             assert exc.value.code == ErrorCode.AGENT_ID_INVALID
 
+    def test_rejects_workspace_id_prefix(self) -> None:
+        for bad in ("ws_abc", "WS_ABC", "ws_123", "ws_team-1"):
+            with pytest.raises(OctopError) as exc:
+                validate_custom_agent_id(bad)
+            assert exc.value.code == ErrorCode.AGENT_ID_INVALID
+
     def test_rejects_reserved_words(self) -> None:
         for reserved in ("api", "API", "Admin", "agents", "EXPERTS"):
             with pytest.raises(OctopError) as exc:

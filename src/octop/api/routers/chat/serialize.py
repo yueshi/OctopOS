@@ -18,6 +18,9 @@ from octop.api.common.agent_workspace import resolve_agent_workspace_dir
 from octop.i18n.domains.attachment import attachment_empty_image
 from octop.infra.agents.threads.context_breakdown import usage_dict_from_message
 from octop.infra.gateway.process.message_keys import (
+    AUTHOR_DISPLAY_NAME_KEY,
+    AUTHOR_USER_ID_KEY,
+    AUTHOR_USERNAME_KEY,
     CHECKPOINT_TS_KEY,
     COMPOSER_CTX_KEY,
     INBOUND_ATTACHMENTS_KEY,
@@ -944,6 +947,71 @@ def _split_string_thinking(text: str) -> list[dict[str, Any]]:
     return blocks
 
 
+_SHARED_MESSAGE_KEYS = (
+    "role",
+    "id",
+    "agent_id",
+    "timestamp",
+    "author_user_id",
+    "author_username",
+    "author_display_name",
+)
+
+
+def _sanitize_shared_history(
+    messages: list[dict[str, Any]],
+    *,
+    keep_hitl_pending_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Strip private payloads from a workspace-shared transcript.
+
+    Shared readers may see message text and tool *names* only: no thinking,
+    tool arguments/results, attachments, usage, HITL records or decision
+    metadata. Timestamps and roles stay so the read-only view can render.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in messages:
+        blocks = entry.get("content")
+        clean_blocks: list[dict[str, Any]] = []
+        if isinstance(blocks, list):
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                btype = str(block.get("type") or "")
+                if btype == "text":
+                    text = str(block.get("text") or "")
+                    if text.strip():
+                        clean_blocks.append({"type": "text", "text": text})
+                elif btype == "tool_use":
+                    clean_blocks.append(
+                        {
+                            "type": "tool_use",
+                            "name": str(block.get("name") or ""),
+                            "id": str(block.get("id") or ""),
+                        }
+                    )
+                elif btype == "tool_result":
+                    clean_blocks.append(
+                        {
+                            "type": "tool_result",
+                            "name": str(block.get("name") or ""),
+                            "id": str(block.get("id") or ""),
+                        }
+                    )
+        if not clean_blocks:
+            continue
+        item = {key: entry[key] for key in _SHARED_MESSAGE_KEYS if key in entry}
+        item["content"] = clean_blocks
+        hitl = entry.get("hitl")
+        pending_id = str(hitl.get("pending_id") or "") if isinstance(hitl, dict) else ""
+        if keep_hitl_pending_ids and pending_id and pending_id in keep_hitl_pending_ids:
+            # The initiator may approve their own pause even though the thread
+            # is shared; other readers still see it without the approval card.
+            item["hitl"] = hitl
+        out.append(item)
+    return out
+
+
 def _serialize_history_message(
     msg: Any,
     *,
@@ -1048,6 +1116,15 @@ def _serialize_history_message(
             entry["composer_context"] = raw_ctx
         if has_user_attachments:
             entry["inbound_attachments"] = raw_att
+        author_id = additional_kwargs.get(AUTHOR_USER_ID_KEY)
+        if isinstance(author_id, int) and not isinstance(author_id, bool) and author_id > 0:
+            entry["author_user_id"] = author_id
+            author_name = additional_kwargs.get(AUTHOR_USERNAME_KEY)
+            if isinstance(author_name, str) and author_name.strip():
+                entry["author_username"] = author_name.strip()
+            author_display = additional_kwargs.get(AUTHOR_DISPLAY_NAME_KEY)
+            if isinstance(author_display, str) and author_display.strip():
+                entry["author_display_name"] = author_display.strip()
     if additional_kwargs.get(STREAM_ERROR_FLAG):
         entry["status"] = "error"
         code = additional_kwargs.get(STREAM_ERROR_CODE_KEY)

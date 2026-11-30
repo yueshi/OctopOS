@@ -304,6 +304,9 @@ async def test_history_migration_status_is_scoped_to_effective_user() -> None:
     queue = server.app_runtime.gateway.history_backfill
     queue.contains.return_value = True
     queue.available_slots = 10
+    server.app_runtime.agent_registry.get_row.return_value = MagicMock(
+        user_id=7, is_shared=0, workspace_shared=0, workspace_id=None
+    )
     user = MagicMock(id=7, is_admin=False)
 
     out = await history_mod.get_history_migration_status(
@@ -343,6 +346,9 @@ async def test_start_history_migration_queues_bounded_candidates() -> None:
     repo.migration_summary.return_value = ThreadProjectionSummary(queued=2)
     repo.migration_active_thread_ids.return_value = ["thr_a", "thr_b"]
     queue.contains.side_effect = [False, False, True, True]
+    server.app_runtime.agent_registry.get_row.return_value = MagicMock(
+        user_id=7, is_shared=0, workspace_shared=0, workspace_id=None
+    )
     user = MagicMock(id=7, is_admin=False)
 
     out = await history_mod.start_history_migration(
@@ -374,6 +380,9 @@ async def test_history_migration_waits_while_agent_is_active() -> None:
     row = MagicMock(agent_id="agt_1", user_id=7, artifacts=())
     server.app_runtime.gateway.thread_registry.get_thread.return_value = row
     server.services.thread_message_repo.projection_status.return_value = "pending"
+    server.app_runtime.agent_registry.get_row.return_value = MagicMock(
+        user_id=7, is_shared=0, workspace_shared=0, workspace_id=None
+    )
     user = MagicMock(id=7, is_admin=False)
 
     status = await history_mod.get_history_migration_status(

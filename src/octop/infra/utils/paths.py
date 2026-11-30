@@ -60,6 +60,16 @@ class PathLayout:
         return self.root / "agents"
 
     @property
+    def shared_workspaces_dir(self) -> Path:
+        """Collaboration shared content roots: ``~/.octop/shared_workspaces/``.
+
+        Distinct from ``agents/`` (private/runtime) and the legacy
+        ``workspaces/`` (scoped agent workspaces). P2 file services use this
+        root; P1 only reserves it and keeps it out of host path pickers.
+        """
+        return self.root / "shared_workspaces"
+
+    @property
     def expert_market_dir(self) -> Path:
         """Cached SkillHub expert templates: ``~/.octop/expert_market/``."""
         return self.root / "expert_market"

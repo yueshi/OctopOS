@@ -27,12 +27,23 @@ async def _create_app(srv: OctopServer, agent_id: str, *, owner: str = "alice") 
     assert srv.services is not None
     account = srv.services.user_repo.get_by_username(owner)
     assert account is not None
+    agent = srv.services.agent_repo.get(agent_id)
+    assert agent is not None
+    # Apps can only be created inside the hosting agent's workspace. To model a
+    # split-owner app (the app belongs to bob, the agent to alice), create as
+    # the agent owner and transfer app ownership afterwards.
+    creator_id = agent.user_id if agent.user_id is not None else account.id
     row = await _service(srv).create(
         agent_id=agent_id,
-        owner_user_id=account.id,
+        owner_user_id=creator_id,
         name="Members",
         columns=COLUMNS,
     )
+    if creator_id != account.id:
+        srv.services.light_app_repo.set_owner(row.app_id, account.id)
+        refreshed = srv.services.light_app_repo.get(row.app_id)
+        assert refreshed is not None
+        return refreshed.app_id
     return row.app_id
 
 

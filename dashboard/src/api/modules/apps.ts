@@ -38,6 +38,10 @@ export interface AppSummary {
   previous_html_at?: number | null;
   created_at: number;
   updated_at: number;
+  /** Collaboration workspace this app belongs to (null for legacy/system apps). */
+  workspace_id?: string | null;
+  /** Default role for workspace members (team workspaces only). */
+  workspace_default_role?: "view" | "edit_data";
 }
 
 export type AppAccessPermission =
@@ -202,6 +206,11 @@ export interface AppTable {
   row_scope?: "app" | "user";
   rules?: Record<string, unknown>;
   columns: AppColumn[];
+  entity_type?: string | null;
+  entity_mode?: "none" | "source" | "projection";
+  entity_key_json?: string;
+  entity_map_json?: string;
+  entity_ontology_version?: number | null;
 }
 
 export interface AppTableVersion {
@@ -501,6 +510,28 @@ export interface AppFile {
   name: string;
   path: string;
   size: number | null;
+}
+
+export interface AppWorkspaceFile {
+  path: string;
+  name: string;
+  kind: "file" | "dir";
+  size: number;
+  version: number;
+  sha256: string;
+}
+
+export interface AppWorkspaceRead {
+  path: string;
+  version: number;
+  content: string;
+}
+
+export interface AppEntityLabel {
+  entity_id: string;
+  type_key: string;
+  label: string;
+  pii_masked: boolean;
 }
 
 export interface AppRowMeta {
@@ -951,6 +982,13 @@ function encodeId(appId: string): string {
   return encodeURIComponent(appId);
 }
 
+function encodeWorkspacePath(path: string): string {
+  return path
+    .split("/")
+    .map((part) => encodeURIComponent(part))
+    .join("/");
+}
+
 /** Path of the app's preview image (the SVG cover drawn by the agent). */
 export function appPreviewPath(appId: string): string {
   return `/apps/${encodeId(appId)}/preview`;
@@ -1183,8 +1221,69 @@ export const appsApi = {
   files: (appId: string) =>
     request<{ files: AppFile[] }>(`/apps/${encodeId(appId)}/files`),
 
+  workspaceFiles: (appId: string, path = ".") =>
+    request<{ files: AppWorkspaceFile[] }>(
+      `/apps/${encodeId(appId)}/workspace/files?path=${encodeURIComponent(
+        path,
+      )}`,
+    ),
+
+  workspaceFile: (appId: string, path: string) =>
+    request<AppWorkspaceRead>(
+      `/apps/${encodeId(appId)}/workspace/files/${encodeWorkspacePath(path)}`,
+    ),
+
+  entityLabels: (appId: string, entityIds: string[]) =>
+    request<{ labels: AppEntityLabel[] }>(
+      `/apps/${encodeId(appId)}/entity-labels`,
+      { method: "POST", body: JSON.stringify({ entity_ids: entityIds }) },
+    ),
+
+  entityCreate: (
+    appId: string,
+    body: { type_key: string; properties: Record<string, unknown> },
+  ) =>
+    request<Record<string, unknown>>(`/apps/${encodeId(appId)}/entities`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  entityUpdate: (
+    appId: string,
+    entityId: string,
+    properties: Record<string, unknown>,
+    expectedVersion: number,
+  ) =>
+    request<Record<string, unknown>>(
+      `/apps/${encodeId(appId)}/entities/${encodeURIComponent(entityId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({
+          properties,
+          expected_version: expectedVersion,
+        }),
+      },
+    ),
+
   tables: (appId: string) =>
     request<{ tables: AppTable[] }>(`/apps/${encodeId(appId)}/tables`),
+
+  configureEntityBinding: (
+    appId: string,
+    tableKey: string,
+    body: {
+      entity_type?: string | null;
+      entity_mode: "none" | "source" | "projection";
+      key_columns: string[];
+      column_map: Record<string, string>;
+    },
+  ) =>
+    request<Record<string, unknown>>(
+      `/apps/${encodeId(appId)}/tables/${encodeURIComponent(
+        tableKey,
+      )}/entity-binding`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
 
   dataVersion: (appId: string) =>
     request<{ tables: AppTableVersion[] }>(
@@ -1567,7 +1666,14 @@ export const appsApi = {
     );
   },
 
-  update: (appId: string, body: { name?: string; description?: string }) =>
+  update: (
+    appId: string,
+    body: {
+      name?: string;
+      description?: string;
+      workspace_default_role?: "view" | "edit_data";
+    },
+  ) =>
     request<AppDetail>(`/apps/${encodeId(appId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),

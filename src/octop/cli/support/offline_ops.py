@@ -118,6 +118,7 @@ def create_user_offline(
             permissions=permissions,
             role_name=role_name,
         )
+        svc.workspace_repo.ensure_personal_workspace(uid)
         if policies:
             svc.user_policy_repo.merge(uid, dict(policies))
         row = svc.user_repo.get(uid)

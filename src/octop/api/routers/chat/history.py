@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
 
-from octop.api.common.agent import require_agent_row
+from octop.api.common.agent import (
+    agent_is_shared,
+    agent_is_workspace_shared,
+    require_agent_capability,
+)
 from octop.api.common.agent_workspace import agent_facing_workspace_dir
+from octop.api.common.thread_access import (
+    can_post_thread,
+    can_read_thread,
+    require_thread_post,
+    shared_thread_role,
+)
 from octop.api.deps import current_user, get_server
 from octop.api.routers.chat.models import ForkThreadBody, RebindSessionBody, RenameThreadBody
 from octop.api.routers.chat.serialize import (
@@ -31,6 +43,7 @@ from octop.infra.history.service import HistoryArchive
 from octop.infra.history.trajectory.service import TrajectoryService
 from octop.infra.notifications import create_notification
 from octop.infra.utils.locale import resolve_request_locale, resolve_user_locale
+from octop.infra.workspaces.access import AgentCapability
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -74,17 +87,112 @@ def _history_migration_payload(server: Any, *, agent_id: str, user_id: int) -> d
     }
 
 
-def _require_thread(
-    server: Any, agent_id: str, thread_id: str, user: Any, as_user: int | None
-) -> Any:
-    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+def _effective_user_id(user: Any, as_user: int | None) -> int:
+    return as_user if as_user is not None else user.id
+
+
+def _is_platform_admin(user: Any, as_user: int | None) -> bool:
+    return bool(getattr(user, "is_admin", False)) and as_user is None
+
+
+def _load_thread(server: Any, agent_id: str, thread_id: str) -> Any:
     row = server.app_runtime.gateway.thread_registry.get_thread(thread_id)
     if row is None or row.agent_id != agent_id:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"thread {thread_id!r} not found")
-    effective_uid = as_user if as_user is not None else user.id
-    if row.user_id != effective_uid:
-        raise OctopError(ErrorCode.FORBIDDEN, "thread not owned by user")
     return row
+
+
+def _thread_message_head(server: Any, thread_id: str) -> int:
+    repo = getattr(getattr(server, "services", None), "thread_message_repo", None)
+    return repo.head(thread_id) if repo is not None else 0
+
+
+def _thread_role_for(server: Any, row: Any, user_id: int) -> str:
+    if row.user_id == user_id:
+        return "owner"
+    return shared_thread_role(server, row, user_id) or "member"
+
+
+def _join_thread_member(
+    server: Any,
+    row: Any,
+    user_id: int,
+    *,
+    mark_read: bool = True,
+) -> None:
+    head = _thread_message_head(server, row.thread_id) if mark_read else None
+    server.app_runtime.gateway.thread_registry.upsert_member(
+        row.thread_id,
+        user_id,
+        role=_thread_role_for(server, row, user_id),
+        last_read_seq=head,
+    )
+
+
+def _member_unread(server: Any, thread_id: str, user_id: int) -> int | None:
+    registry = server.app_runtime.gateway.thread_registry
+    member = registry.member(thread_id, user_id)
+    if member is None:
+        return None
+    repo = getattr(getattr(server, "services", None), "thread_message_repo", None)
+    if repo is None:
+        return 0
+    return int(repo.count_after(thread_id, member.last_read_seq))
+
+
+def _require_thread(
+    server: Any,
+    agent_id: str,
+    thread_id: str,
+    user: Any,
+    as_user: int | None,
+    *,
+    capability: AgentCapability = AgentCapability.USE,
+    allow_shared_post: bool = False,
+) -> Any:
+    """Owner-only guard for thread mutations and private reads.
+
+    ``allow_shared_post`` lets an active workspace member rebind into a shared
+    thread; rename/delete/share/export stay creator-only.
+    """
+    require_agent_capability(agent_id, capability, user=user, as_user=as_user, server=server)
+    row = _load_thread(server, agent_id, thread_id)
+    effective_uid = _effective_user_id(user, as_user)
+    if row.user_id != effective_uid:
+        if not allow_shared_post:
+            raise OctopError(ErrorCode.FORBIDDEN, "thread not owned by user")
+        require_thread_post(
+            server,
+            row,
+            effective_uid,
+            platform_admin=_is_platform_admin(user, as_user),
+        )
+    return row
+
+
+def _require_thread_read(
+    server: Any,
+    agent_id: str,
+    thread_id: str,
+    user: Any,
+    as_user: int | None,
+    *,
+    capability: AgentCapability = AgentCapability.READ_CONTENT,
+) -> tuple[Any, bool]:
+    """Return ``(row, shared)``; shared transcripts need a live workspace seat."""
+    require_agent_capability(agent_id, capability, user=user, as_user=as_user, server=server)
+    row = _load_thread(server, agent_id, thread_id)
+    effective_uid = _effective_user_id(user, as_user)
+    if row.user_id == effective_uid:
+        return row, False
+    if not can_read_thread(
+        server,
+        row,
+        effective_uid,
+        platform_admin=_is_platform_admin(user, as_user),
+    ):
+        raise OctopError(ErrorCode.FORBIDDEN, "thread not shared with this user")
+    return row, True
 
 
 def _thread_channel_chat_type(session_key: str) -> str:
@@ -105,10 +213,36 @@ async def list_threads(
     ``turn_active`` is true while a turn is still streaming; ``awaiting_user``
     is true when the thread is paused on a HITL approval or question.
     """
-    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    require_agent_capability(
+        agent_id, AgentCapability.READ_CONTENT, user=user, as_user=as_user, server=server
+    )
     thread_registry = server.app_runtime.gateway.thread_registry
     effective_uid = as_user if as_user is not None else user.id
+    platform_admin = _is_platform_admin(user, as_user)
     rows = thread_registry.list_threads(agent_id=agent_id, user_id=effective_uid, limit=limit)
+    # P3b: members see workspace-shared threads for this agent in the same
+    # sidebar, so opening one from the shared page does not bounce back.
+    agent_row = server.services.agent_repo.get(agent_id) if server.services is not None else None
+    workspace_id = str(getattr(agent_row, "workspace_id", "") or "")
+    if workspace_id and server.services is not None:
+        from octop.infra.workspaces.service import WorkspaceService  # noqa: PLC0415
+
+        if WorkspaceService(server.services).membership(workspace_id, effective_uid) is not None:
+            by_id = {r.thread_id: r for r in rows}
+            for shared_row in thread_registry.list_shared_threads(
+                workspace_id=workspace_id, limit=limit
+            ):
+                if shared_row.agent_id == agent_id:
+                    by_id.setdefault(shared_row.thread_id, shared_row)
+            rows = sorted(
+                by_id.values(),
+                key=lambda r: (
+                    r.pinned,
+                    r.last_active if r.last_active > 0 else r.created_at,
+                    r.thread_id,
+                ),
+                reverse=True,
+            )[:limit]
     bound = thread_registry.get_bound_thread_id(
         ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=effective_uid)
     )
@@ -117,34 +251,69 @@ async def list_threads(
     awaiting_ids = server.app_runtime.gateway.processor.hitl_coordinator.store.pending_thread_ids(
         agent_id=agent_id, user_id=effective_uid
     )
-    return [
-        {
-            "thread_id": r.thread_id,
-            "title": r.title,
-            "channel_type": r.channel_type,
-            "channel_chat_type": _thread_channel_chat_type(r.session_key),
-            "session_key": r.session_key,
-            "last_active": r.last_active,
-            "created_at": r.created_at,
-            "is_active": r.thread_id == bound,
-            "has_messages": thread_row_has_messages(r),
-            "pinned": r.pinned,
-            "model_ref": r.model_ref,
-            "reasoning_mode": r.reasoning_mode,
-            "reasoning_effort": r.reasoning_effort,
-            "conversation_mode": r.conversation_mode or "craft",
-            "pending_plan_path": r.pending_plan_path,
-            "hitl_policy": _hitl_policy_payload(r),
-            "turn_active": hub.is_turn_active(r.thread_id),
-            "awaiting_user": r.thread_id in awaiting_ids,
-            **thread_artifacts_payload(
-                r.artifacts,
-                workspace_dir,
-                default_agent_id=agent_id,
-            ),
-        }
-        for r in rows
-    ]
+    owner_ids = {r.user_id for r in rows if r.user_id != effective_uid}
+    owner_names: dict[int, str] = {}
+    if server.services is not None:
+        for owner_id in owner_ids:
+            owner = server.services.user_repo.get(owner_id)
+            if owner is not None:
+                owner_names[owner_id] = owner.username
+    rows_out: list[dict[str, Any]] = []
+    for r in rows:
+        members = thread_registry.members_for_thread(r.thread_id)
+        if members:
+            participant_count = len(members)
+        else:
+            participants = {r.user_id}
+            participants.update(
+                session.user_id for session in thread_registry.sessions_for_thread(r.thread_id)
+            )
+            participant_count = len(participants)
+        member_unread = _member_unread(server, r.thread_id, effective_uid)
+        session_unread = int(thread_registry.unread_count_for_thread(r.thread_id, effective_uid))
+        unread_count = (
+            max(member_unread, session_unread) if member_unread is not None else session_unread
+        )
+        rows_out.append(
+            {
+                "thread_id": r.thread_id,
+                "title": r.title,
+                "channel_type": r.channel_type,
+                "channel_chat_type": _thread_channel_chat_type(r.session_key),
+                "session_key": r.session_key,
+                "last_active": r.last_active,
+                "created_at": r.created_at,
+                "is_active": r.thread_id == bound,
+                "has_messages": thread_row_has_messages(r),
+                "pinned": r.pinned,
+                "model_ref": r.model_ref,
+                "reasoning_mode": r.reasoning_mode,
+                "reasoning_effort": r.reasoning_effort,
+                "conversation_mode": r.conversation_mode or "craft",
+                "pending_plan_path": r.pending_plan_path,
+                "hitl_policy": _hitl_policy_payload(r),
+                "shared": r.visibility == "workspace",
+                "workspace_id": r.workspace_id,
+                "owner_user_id": r.user_id,
+                "owner_username": owner_names.get(r.user_id),
+                "can_post": can_post_thread(
+                    server,
+                    r,
+                    effective_uid,
+                    platform_admin=platform_admin,
+                ),
+                "unread_count": unread_count,
+                "participant_count": participant_count,
+                "turn_active": hub.is_turn_active(r.thread_id),
+                "awaiting_user": r.thread_id in awaiting_ids,
+                **thread_artifacts_payload(
+                    r.artifacts,
+                    workspace_dir,
+                    default_agent_id=agent_id,
+                ),
+            }
+        )
+    return rows_out
 
 
 @router.get(
@@ -158,7 +327,9 @@ async def get_history_migration_status(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Report old conversations awaiting the v10 dashboard history projection."""
-    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    require_agent_capability(
+        agent_id, AgentCapability.READ_SYSTEM, user=user, as_user=as_user, server=server
+    )
     effective_uid = as_user if as_user is not None else user.id
     return _history_migration_payload(server, agent_id=agent_id, user_id=effective_uid)
 
@@ -174,7 +345,9 @@ async def start_history_migration(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Queue a bounded batch; the gateway decodes exactly one checkpoint at a time."""
-    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    require_agent_capability(
+        agent_id, AgentCapability.WRITE_SYSTEM, user=user, as_user=as_user, server=server
+    )
     # Fail before changing persisted states when this agent is not actually available.
     server.app_runtime.agent_registry.get_agent(agent_id)
     effective_uid = as_user if as_user is not None else user.id
@@ -225,7 +398,9 @@ async def create_thread(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Start a new conversation (/new equivalent for dashboard)."""
-    require_agent_row(agent_id, user=user, as_user=as_user, server=server)
+    require_agent_capability(
+        agent_id, AgentCapability.USE, user=user, as_user=as_user, server=server
+    )
     effective_uid = as_user if as_user is not None else user.id
     sk = ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=effective_uid)
     tid = await server.app_runtime.gateway.thread_registry.reset(
@@ -261,7 +436,9 @@ async def get_thread_context_usage(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Return persisted context-window usage for a thread (octop-harness snapshot)."""
-    _require_thread(server, agent_id, thread_id, user, as_user)
+    _require_thread(
+        server, agent_id, thread_id, user, as_user, capability=AgentCapability.READ_CONTENT
+    )
     registry = server.app_runtime.agent_registry
     effective_max = registry.resolve_context_max_tokens(agent_id, fallback=max_tokens)
     breakdown = await compute_context_breakdown(
@@ -303,13 +480,14 @@ async def get_thread_history(
     client that reloaded (or navigated away) can re-subscribe over the chat
     WebSocket instead of inferring liveness from the message list.
     """
-    row = _require_thread(server, agent_id, thread_id, user, as_user)
+    row, shared = _require_thread_read(server, agent_id, thread_id, user, as_user)
     page_limit = _clamp_history_limit(limit)
     page_offset = max(0, offset)
     from langchain_core.messages import messages_from_dict  # noqa: PLC0415
 
     from octop.api.routers.chat.serialize import (  # noqa: PLC0415
         _enrich_history_tool_media,
+        _sanitize_shared_history,
         _serialize_history_message,
     )
     from octop.infra.history.reader import read_page  # noqa: PLC0415
@@ -376,12 +554,34 @@ async def get_thread_history(
                 user=user,
             )
     effective_uid = as_user if as_user is not None else user.id
+    hitl_store = server.app_runtime.gateway.processor.hitl_coordinator.store
     hitl_pending = pending_hitl_payload(
-        server.app_runtime.gateway.processor.hitl_coordinator.store,
+        hitl_store,
         thread_id=thread_id,
         agent_id=agent_id,
         user_id=effective_uid,
     )
+    if shared and hitl_pending is None:
+        # Workspace owner/admin (and platform admins) may approve a pause the
+        # member started; keep the card visible to them.
+        approver = _is_platform_admin(user, as_user) or shared_thread_role(
+            server, row, effective_uid
+        ) in {"owner", "admin"}
+        if approver:
+            hitl_pending = pending_hitl_payload(
+                hitl_store,
+                thread_id=thread_id,
+                agent_id=agent_id,
+                user_id=None,
+            )
+    if shared:
+        pending_ids = (
+            {str(hitl_pending.get("pending_id") or "")} if isinstance(hitl_pending, dict) else set()
+        )
+        messages = _sanitize_shared_history(
+            messages,
+            keep_hitl_pending_ids={pid for pid in pending_ids if pid},
+        )
     if hitl_pending and as_user is None and server.services is not None:
         # The pause itself lives in the harness store; mirror it into the
         # durable notification inbox so a reload does not lose the prompt.
@@ -421,14 +621,19 @@ async def get_thread_history(
         "history_retry_after_ms": 1500 if history_loading else 0,
         "turn_active": server.app_runtime.gateway.ws_hub.is_turn_active(thread_id),
         "hitl_pending": hitl_pending,
+        "shared": shared,
+        "owner_user_id": row.user_id,
+        "workspace_id": row.workspace_id if shared else None,
         **thread_artifacts_payload(
-            row.artifacts,
+            () if shared else row.artifacts,
             workspace_dir,
             default_agent_id=agent_id,
         ),
-        "conversation_mode": row.conversation_mode or "craft",
-        "pending_plan_path": row.pending_plan_path,
-        "hitl_policy": _hitl_policy_payload(row),
+        "conversation_mode": "craft" if shared else (row.conversation_mode or "craft"),
+        "pending_plan_path": None if shared else row.pending_plan_path,
+        "hitl_policy": (
+            parse_hitl_session_policy(None).to_dict() if shared else _hitl_policy_payload(row)
+        ),
     }
 
 
@@ -444,9 +649,11 @@ async def mark_thread_read(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> None:
-    """Clear unread message count for a thread (e.g. when the user opens it in the dashboard)."""
-    _require_thread(server, agent_id, thread_id, user, as_user)
-    server.app_runtime.gateway.thread_registry.mark_thread_read(thread_id)
+    """Clear this member's unread marker for a thread."""
+    row, _shared = _require_thread_read(server, agent_id, thread_id, user, as_user)
+    effective_uid = as_user if as_user is not None else user.id
+    _join_thread_member(server, row, effective_uid, mark_read=True)
+    server.app_runtime.gateway.thread_registry.mark_thread_read(thread_id, user_id=effective_uid)
 
 
 @router.post(
@@ -473,8 +680,19 @@ async def fork_thread(
             ErrorCode.SLASH_BAD_ARGS,
             "message_id or assistant_turns_from_end is required",
         )
-    row = _require_thread(server, agent_id, thread_id, user, as_user)
-    effective_uid = as_user if as_user is not None else user.id
+    row, shared = _require_thread_read(
+        server, agent_id, thread_id, user, as_user, capability=AgentCapability.USE
+    )
+    effective_uid = _effective_user_id(user, as_user)
+    if shared:
+        from octop.infra.workspaces.service import WorkspaceService  # noqa: PLC0415
+
+        member = WorkspaceService(server.services).membership(str(row.workspace_id), effective_uid)
+        if member is None or member.role == "viewer":
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "viewers cannot fork a shared thread",
+            )
     harness = server.app_runtime.agent_registry.get_agent(agent_id)
     return await fork_dashboard_thread(
         thread_registry=server.app_runtime.gateway.thread_registry,
@@ -487,6 +705,7 @@ async def fork_thread(
         locale=resolve_request_locale(request),
         thread_message_repo=server.services.thread_message_repo,
         history_archive=getattr(server.app_runtime, "history_archive", None),
+        shared_read=shared,
     )
 
 
@@ -498,11 +717,19 @@ async def rebind_session(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Point the user's dashboard session at an existing thread."""
-    _require_thread(server, agent_id, body.thread_id, user, as_user=None)
+    row = _require_thread(
+        server,
+        agent_id,
+        body.thread_id,
+        user,
+        as_user=None,
+        allow_shared_post=True,
+    )
     sk = ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=user.id)
     await server.app_runtime.gateway.thread_registry.rebind(
         session_key=sk, thread_id=body.thread_id, agent_id=agent_id
     )
+    _join_thread_member(server, row, user.id, mark_read=True)
     return {"session_key": sk, "thread_id": body.thread_id}
 
 
@@ -522,7 +749,9 @@ async def export_history(
 
     from octop.infra.history.reader import export_messages  # noqa: PLC0415
 
-    _require_thread(server, agent_id, thread_id, user, as_user)
+    _require_thread(
+        server, agent_id, thread_id, user, as_user, capability=AgentCapability.READ_CONTENT
+    )
     archive = getattr(server.app_runtime, "history_archive", None)
     if not isinstance(archive, HistoryArchive):
         raise OctopError(ErrorCode.NOT_FOUND, "Versioned history is not enabled")
@@ -539,6 +768,117 @@ async def export_history(
         },
         headers={"Content-Disposition": 'attachment; filename="history.json"'},
     )
+
+
+class ShareThreadBody(BaseModel):
+    workspace_id: str | None = Field(
+        default=None,
+        description=(
+            "Target team workspace. Defaults to the agent's workspace; the caller "
+            "must be an active member either way."
+        ),
+    )
+
+
+@router.post(
+    "/agents/{agent_id}/threads/{thread_id}/share",
+    summary="Share a thread read-only with a workspace",
+)
+async def share_thread(
+    agent_id: str,
+    thread_id: str,
+    body: ShareThreadBody,
+    as_user: int | None = None,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Publish the caller's dashboard/CLI thread to a team workspace.
+
+    Private threads stay private until their creator shares them. Every shared
+    reader still needs access to the hosting agent and an active workspace seat.
+    """
+    row = _require_thread(server, agent_id, thread_id, user, as_user)
+    if row.channel_type not in (ThreadRegistry.CHANNEL_DASHBOARD, ThreadRegistry.CHANNEL_CLI):
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "only dashboard/CLI threads can be shared with a workspace",
+        )
+    agent_row = server.services.agent_repo.get(agent_id)
+    if agent_row is None:
+        raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+    target = (body.workspace_id or "").strip() or str(agent_row.workspace_id or "")
+    if not target:
+        raise OctopError(ErrorCode.WORKSPACE_NOT_FOUND, "workspace_id is required")
+    from octop.infra.workspaces.service import WorkspaceService  # noqa: PLC0415
+
+    service = WorkspaceService(server.services)
+    workspace = service.get(target)
+    service.assert_team(workspace)
+    service.assert_writable(workspace)
+    effective_uid = _effective_user_id(user, as_user)
+    service.require_member(target, effective_uid)
+    platform_shared = agent_is_shared(agent_row)
+    home_shared = agent_is_workspace_shared(agent_row) and agent_row.workspace_id == target
+    if not (platform_shared or home_shared):
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "the hosting agent is not shared with this workspace",
+        )
+    registry = server.app_runtime.gateway.thread_registry
+    if not registry.share_thread(thread_id, workspace_id=target, shared_by=effective_uid):
+        raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"thread {thread_id!r} not found")
+    updated = registry.get_thread(thread_id)
+    if updated is not None:
+        _join_thread_member(server, updated, effective_uid, mark_read=True)
+    audit_user = server.services.user_repo.get(effective_uid)
+    actor = audit_user.username if audit_user is not None else f"user:{effective_uid}"
+    server.services.audit_repo.write(
+        actor=actor,
+        action="thread.share",
+        target=thread_id,
+        payload=json.dumps({"workspace_id": target}, ensure_ascii=False),
+        workspace_id=target,
+    )
+    return {
+        "thread_id": thread_id,
+        "workspace_id": target,
+        "visibility": "workspace",
+        "shared_by": effective_uid,
+        "shared_at": updated.shared_at if updated is not None else None,
+    }
+
+
+@router.delete(
+    "/agents/{agent_id}/threads/{thread_id}/share",
+    status_code=204,
+    summary="Stop sharing a thread",
+)
+async def unshare_thread(
+    agent_id: str,
+    thread_id: str,
+    as_user: int | None = None,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> Response:
+    """Return the thread to private; audience fields stay for auditing."""
+    row = _require_thread(server, agent_id, thread_id, user, as_user)
+    registry = server.app_runtime.gateway.thread_registry
+    registry.unshare_thread(thread_id)
+    if row.workspace_id and server.services is not None:
+        audit_user = server.services.user_repo.get(_effective_user_id(user, as_user))
+        actor = (
+            audit_user.username
+            if audit_user is not None
+            else f"user:{_effective_user_id(user, as_user)}"
+        )
+        server.services.audit_repo.write(
+            actor=actor,
+            action="thread.unshare",
+            target=thread_id,
+            payload=None,
+            workspace_id=row.workspace_id,
+        )
+    return Response(status_code=204)
 
 
 @router.patch("/agents/{agent_id}/threads/{thread_id}", summary="Update thread")

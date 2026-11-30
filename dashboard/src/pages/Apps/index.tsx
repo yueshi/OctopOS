@@ -37,6 +37,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  Share2,
   Table2,
   Trash2,
   Undo2,
@@ -84,6 +85,7 @@ import { useServerTimezone } from "../../hooks/useServerTimezone";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { usePreviewImage } from "../../hooks/usePreviewImage";
 import { useAgent } from "../../context/AgentContext";
+import { useWorkspace } from "../../context/WorkspaceContext";
 import styles from "./index.module.less";
 
 const { Text } = Typography;
@@ -185,6 +187,7 @@ export default function AppsPage() {
   const timeZone = useServerTimezone();
   const isMobile = useIsMobile();
   const { agents } = useAgent();
+  const { workspaces } = useWorkspace();
 
   const [apps, setApps] = useState<AppSummary[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
@@ -239,7 +242,16 @@ export default function AppsPage() {
   const [restoreForm] = Form.useForm<{ agent_id: string }>();
   const [dialog, setDialog] = useState<BoardDialog | null>(null);
   const [dialogSaving, setDialogSaving] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareWorkspaceId, setShareWorkspaceId] = useState<string | null>(null);
+  const [shareSaving, setShareSaving] = useState(false);
   const [boardForm] = Form.useForm<{ name: string; description?: string }>();
+  const teamWorkspaces = workspaces.filter(
+    (workspace) => workspace.kind === "team" && workspace.status === "active",
+  );
+  const sharedWorkspace = workspaces.find(
+    (workspace) => workspace.workspace_id === board?.workspace_id,
+  );
 
   const applyBoard = useCallback((detail: BoardDetail) => {
     const items = detail.layout.items.filter((item) =>
@@ -675,6 +687,59 @@ export default function AppsPage() {
     }
   };
 
+  const openShareBoard = () => {
+    const current = boardRef.current;
+    if (!current) return;
+    setShareWorkspaceId(
+      current.workspace_id ?? teamWorkspaces[0]?.workspace_id ?? null,
+    );
+    setShareOpen(true);
+  };
+
+  const submitShareBoard = async () => {
+    const current = boardRef.current;
+    if (!current || !shareWorkspaceId) return;
+    setShareSaving(true);
+    try {
+      applyBoard(await boardsApi.share(current.board_id, shareWorkspaceId));
+      setShareOpen(false);
+      message.success(
+        t("apps.board.shareDone", "Board shared with the workspace"),
+      );
+    } catch (err) {
+      message.error(
+        apiErrorMessage(
+          err,
+          t("apps.board.shareFailed", "Could not share the board"),
+          t,
+        ),
+      );
+    } finally {
+      setShareSaving(false);
+    }
+  };
+
+  const submitUnshareBoard = async () => {
+    const current = boardRef.current;
+    if (!current) return;
+    setShareSaving(true);
+    try {
+      applyBoard(await boardsApi.unshare(current.board_id));
+      setShareOpen(false);
+      message.success(t("apps.board.unshareDone", "Board is private again"));
+    } catch (err) {
+      message.error(
+        apiErrorMessage(
+          err,
+          t("apps.board.shareFailed", "Could not share the board"),
+          t,
+        ),
+      );
+    } finally {
+      setShareSaving(false);
+    }
+  };
+
   const confirmDeleteBoard = () => {
     const current = boardRef.current;
     if (!current) return;
@@ -823,6 +888,12 @@ export default function AppsPage() {
         disabled: !board,
       },
       {
+        key: "share",
+        icon: <Share2 size={14} />,
+        label: t("apps.board.share", "Share with workspace"),
+        disabled: !board || teamWorkspaces.length === 0,
+      },
+      {
         key: "delete",
         icon: <Trash2 size={14} />,
         label: t("apps.board.delete", "Delete board"),
@@ -846,6 +917,7 @@ export default function AppsPage() {
     onClick: ({ key }: { key: string }) => {
       if (key === "new") openCreateBoard();
       else if (key === "rename") openRenameBoard();
+      else if (key === "share") openShareBoard();
       else if (key === "delete") confirmDeleteBoard();
       else if (key === "arrange") arrangeBoard();
       else if (key === "undo") undoLayout();
@@ -1211,6 +1283,79 @@ export default function AppsPage() {
             </Form.Item>
           )}
         </Form>
+      </Modal>
+
+      <Modal
+        title={t("apps.board.shareTitle", "Share board")}
+        open={shareOpen}
+        onCancel={() => setShareOpen(false)}
+        destroyOnHidden
+        footer={
+          board?.visibility === "workspace"
+            ? [
+                <Button key="close" onClick={() => setShareOpen(false)}>
+                  {t("common.close", "Close")}
+                </Button>,
+                <Button
+                  key="unshare"
+                  danger
+                  loading={shareSaving}
+                  onClick={() => void submitUnshareBoard()}
+                >
+                  {t("apps.board.unshare", "Stop sharing")}
+                </Button>,
+              ]
+            : [
+                <Button key="cancel" onClick={() => setShareOpen(false)}>
+                  {t("common.cancel", "Cancel")}
+                </Button>,
+                <Button
+                  key="share"
+                  type="primary"
+                  loading={shareSaving}
+                  disabled={!shareWorkspaceId}
+                  onClick={() => void submitShareBoard()}
+                >
+                  {t("apps.board.share", "Share with workspace")}
+                </Button>,
+              ]
+        }
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {board?.visibility === "workspace" ? (
+            <span>
+              {t("apps.board.sharedTo", "Shared with {{name}}", {
+                name: sharedWorkspace?.name || board.workspace_id,
+              })}
+            </span>
+          ) : teamWorkspaces.length === 0 ? (
+            <span>
+              {t(
+                "apps.board.noTeamWorkspace",
+                "Create or join a team workspace before sharing a board.",
+              )}
+            </span>
+          ) : (
+            <Select
+              value={shareWorkspaceId ?? undefined}
+              placeholder={t(
+                "apps.board.sharePickWorkspace",
+                "Choose a team workspace",
+              )}
+              options={teamWorkspaces.map((workspace) => ({
+                value: workspace.workspace_id,
+                label: workspace.name || workspace.workspace_id,
+              }))}
+              onChange={setShareWorkspaceId}
+            />
+          )}
+          <span style={{ opacity: 0.65 }}>
+            {t(
+              "apps.board.shareHint",
+              "Members see the board read-only, and only the MiniApps they can already open.",
+            )}
+          </span>
+        </div>
       </Modal>
 
       <CreateMiniAppModal
