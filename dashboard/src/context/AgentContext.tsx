@@ -4,10 +4,12 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { ReactNode } from "react";
 import { setActiveAgentId } from "../api/request";
+import { useWorkspace } from "./WorkspaceContext";
 import { agentApi as legacyAgentApi } from "../api/modules/agent";
 import {
   retainDisconnectedBridgeAgents,
@@ -92,6 +94,11 @@ export interface OctopAgent {
 interface AgentContextValue {
   /** Latest agents fetched from ``GET /api/agents``. */
   agents: OctopAgent[];
+  /**
+   * Agents in the selected collaboration workspace, plus legacy unscoped
+   * rows and platform-shared experts.
+   */
+  scopedAgents: OctopAgent[];
   /** Active agent id, or ``null`` when no agent is selected. */
   activeAgentId: string | null;
   /** Convenience: the full record for ``activeAgentId``. */
@@ -174,6 +181,9 @@ export function agentsSnapshotEqual(
         a.icon_url === b.icon_url &&
         a.color === b.color &&
         a.kind === b.kind &&
+        a.workspace_id === b.workspace_id &&
+        a.workspace_shared === b.workspace_shared &&
+        a.is_shared === b.is_shared &&
         a.bridge === b.bridge &&
         a.is_owner === b.is_owner &&
         a.bridge_connection_id === b.bridge_connection_id &&
@@ -231,6 +241,7 @@ export function projectChatAgentOption(agent: OctopAgent): {
 
 const defaultValue: AgentContextValue = {
   agents: [],
+  scopedAgents: [],
   activeAgentId: null,
   activeAgent: null,
   loading: false,
@@ -408,11 +419,40 @@ export function mapBridgeAgent(
   };
 }
 
+/**
+ * Keep agents assigned to the selected workspace. Legacy rows without a
+ * workspace stay visible everywhere; platform-shared experts remain usable
+ * regardless of the owner's personal workspace (backend already applied the
+ * audience/group grants).
+ */
+export function filterAgentsForWorkspace(
+  agents: OctopAgent[],
+  workspaceId: string | null | undefined,
+): OctopAgent[] {
+  if (!workspaceId) return agents;
+  return agents.filter(
+    (agent) =>
+      !agent.workspace_id ||
+      agent.workspace_id === workspaceId ||
+      agent.is_shared === true,
+  );
+}
+
 export function AgentProvider({ children }: { children: ReactNode }) {
+  const { currentWorkspaceId, loading: workspaceLoading } = useWorkspace();
   const [agents, setAgents] = useState<OctopAgent[]>([]);
   const [activeAgentId, setActiveAgentIdState] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const scopedAgents = useMemo(
+    () => filterAgentsForWorkspace(agents, currentWorkspaceId),
+    [agents, currentWorkspaceId],
+  );
+  /** Last active agent per workspace, so switching back restores the pick. */
+  const rememberedByWorkspace = useRef<Record<string, string>>({});
+  /** Ignore an agent fetch that started before the latest workspace switch. */
+  const workspaceIdRef = useRef(currentWorkspaceId);
+  workspaceIdRef.current = currentWorkspaceId;
 
   const persistAndApply = useCallback((id: string | null) => {
     setActiveAgentIdState((prev) => {
@@ -453,14 +493,24 @@ export function AgentProvider({ children }: { children: ReactNode }) {
           return merged;
         });
 
-        // Reconcile selection with what the server reports. Keep a
-        // disconnected remote pin instead of jumping to the first local expert.
+        // Reconcile selection with the selected workspace. Keep a disconnected
+        // remote pin instead of jumping to the first local expert. A fetch
+        // that started before the latest workspace switch must not overwrite
+        // the selection the newer fetch/pass is about to make.
+        if (workspaceIdRef.current !== currentWorkspaceId) return;
+        const scoped = filterAgentsForWorkspace(merged, currentWorkspaceId);
         const stored = localStorage.getItem(STORAGE_KEY);
-        const haveStored = stored && merged.some((a) => a.agent_id === stored);
-        if (haveStored) {
-          persistAndApply(stored);
-        } else if (merged.length > 0) {
-          persistAndApply(merged[0].agent_id);
+        const remembered = currentWorkspaceId
+          ? rememberedByWorkspace.current[currentWorkspaceId]
+          : undefined;
+        const candidate = [remembered, stored].find(
+          (id): id is string =>
+            Boolean(id) && scoped.some((a) => a.agent_id === id),
+        );
+        if (candidate) {
+          persistAndApply(candidate);
+        } else if (scoped.length > 0) {
+          persistAndApply(scoped[0].agent_id);
         } else {
           persistAndApply(null);
         }
@@ -474,7 +524,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [persistAndApply],
+    [persistAndApply, currentWorkspaceId],
   );
 
   // Initial fetch — fire once on mount. Login flow lives elsewhere; this
@@ -483,6 +533,39 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Workspace switch: remember the previous pick, then move to an agent that
+  // actually belongs to the newly selected workspace (null when it is empty).
+  // React only to an actual workspace change; a page may legitimately clear
+  // the selection afterwards (e.g. Automation on a share-only expert).
+  const lastWorkspaceRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (workspaceLoading || loading || !currentWorkspaceId) return;
+    if (
+      activeAgentId &&
+      scopedAgents.some((agent) => agent.agent_id === activeAgentId)
+    ) {
+      rememberedByWorkspace.current[currentWorkspaceId] = activeAgentId;
+    }
+    if (lastWorkspaceRef.current === currentWorkspaceId) return;
+    lastWorkspaceRef.current = currentWorkspaceId;
+    const remembered = rememberedByWorkspace.current[currentWorkspaceId];
+    const candidate =
+      (remembered &&
+        scopedAgents.find((agent) => agent.agent_id === remembered)) ||
+      scopedAgents[0] ||
+      null;
+    if (candidate?.agent_id !== activeAgentId) {
+      persistAndApply(candidate?.agent_id ?? null);
+    }
+  }, [
+    activeAgentId,
+    currentWorkspaceId,
+    loading,
+    persistAndApply,
+    scopedAgents,
+    workspaceLoading,
+  ]);
 
   // Re-sync agent runtime state when the user returns to the tab (e.g. after
   // stopping an expert on another page).
@@ -500,6 +583,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AgentContextValue>(
     () => ({
       agents,
+      scopedAgents,
       activeAgentId,
       activeAgent,
       loading,
@@ -509,6 +593,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     }),
     [
       agents,
+      scopedAgents,
       activeAgentId,
       activeAgent,
       loading,

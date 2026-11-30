@@ -43,11 +43,14 @@ import {
   publishedExpertsApi,
   type PublishedExpert,
 } from "../../api/modules/publishedExperts";
-import { useAgent } from "../../context/AgentContext";
+import {
+  filterAgentsForWorkspace,
+  useAgent,
+  type OctopAgent,
+} from "../../context/AgentContext";
 import { useWorkspace } from "../../context/WorkspaceContext";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useCardTableView } from "../../hooks/useCardTableView";
-import type { OctopAgent } from "../../context/AgentContext";
 import { AgentCard } from "./components/AgentCard";
 import { ExpertCard } from "./components/ExpertCard";
 import type { ExpertSummary } from "./components/ExpertCard";
@@ -114,7 +117,7 @@ export default function ExpertsPage() {
   const { t, i18n } = useTranslation();
   const lang: "zh" | "en" = i18n.language?.startsWith("zh") ? "zh" : "en";
   const isMobile = useIsMobile();
-  const { agents, refresh: refreshAgents } = useAgent();
+  const { scopedAgents, refresh: refreshAgents } = useAgent();
   const { currentWorkspaceId } = useWorkspace();
   const currentUser = useCurrentUser();
 
@@ -154,7 +157,9 @@ export default function ExpertsPage() {
         fetchExpertLibrary(),
         fetchPublishedExperts(),
       ]);
-      setLocalAgents(ownedExperts(agentList));
+      setLocalAgents(
+        ownedExperts(filterAgentsForWorkspace(agentList, currentWorkspaceId)),
+      );
       setExperts(expertList);
       setPublishedExperts(publishedList);
       await refreshAgents({ silent: true, force: true });
@@ -165,7 +170,7 @@ export default function ExpertsPage() {
     } finally {
       setRefreshing(false);
     }
-  }, [refreshAgents, t]);
+  }, [currentWorkspaceId, refreshAgents, t]);
 
   const onViewChange = (value: string | number) => {
     const mode = value === "table" ? "table" : "card";
@@ -230,18 +235,8 @@ export default function ExpertsPage() {
   }, [t]);
 
   // ── Local agent state (extends AgentContext for optimistic updates) ──
-  // Switching the collaboration workspace filters the management list; agents
-  // without a workspace_id (legacy/system rows) stay visible everywhere.
-  const scopedAgents = useMemo(
-    () =>
-      agents.filter(
-        (agent) =>
-          !currentWorkspaceId ||
-          !agent.workspace_id ||
-          agent.workspace_id === currentWorkspaceId,
-      ),
-    [agents, currentWorkspaceId],
-  );
+  // AgentContext already scopes the list to the selected workspace (legacy
+  // rows without workspace_id stay visible everywhere).
   const ownedAgents = useMemo(() => ownedExperts(scopedAgents), [scopedAgents]);
   const [localAgents, setLocalAgents] = useState<OctopAgent[]>(ownedAgents);
   const expertAgents = useMemo(

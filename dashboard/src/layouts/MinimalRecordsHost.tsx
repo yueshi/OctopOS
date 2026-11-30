@@ -28,7 +28,7 @@ export default function MinimalRecordsHost() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { agents, activeAgentId, setActiveAgent } = useAgent();
+  const { scopedAgents, activeAgentId, setActiveAgent } = useAgent();
 
   const { agentId: pathAgentId, threadId: pathThreadId } = useMemo(
     () => parseChatPath(location.pathname),
@@ -42,8 +42,11 @@ export default function MinimalRecordsHost() {
   // they can actually chat with right now. ``/experts`` itself still lists
   // every expert so users can re-enable the stopped one there.
   const enabledAgents = useMemo(
-    () => selectEnabledExperts(agents, resolvedAgentId, { pinActive: false }),
-    [agents, resolvedAgentId],
+    () =>
+      selectEnabledExperts(scopedAgents, resolvedAgentId, {
+        pinActive: false,
+      }),
+    [scopedAgents, resolvedAgentId],
   );
 
   const handleSelect = useCallback(

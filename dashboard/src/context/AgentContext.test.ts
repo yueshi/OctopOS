@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { OctopAgent } from "./AgentContext";
 import {
   agentsSnapshotEqual,
+  filterAgentsForWorkspace,
   mapBridgeAgent,
   projectChatAgentOption,
   selectEnabledExperts,
@@ -212,6 +213,35 @@ describe("mapBridgeAgent", () => {
   });
 });
 
+describe("filterAgentsForWorkspace", () => {
+  it("keeps workspace agents, legacy rows, and platform-shared experts", () => {
+    const personal = agent("P", "running", { workspace_id: "ws_u1" });
+    const team = agent("T", "running", { workspace_id: "ws_team" });
+    const legacy = agent("L", "running");
+    const shared = agent("S", "running", {
+      workspace_id: "ws_u2",
+      is_shared: true,
+    });
+    const bridge = agent("bridge:c1:x", "running", { bridge: true });
+
+    expect(
+      filterAgentsForWorkspace(
+        [personal, team, legacy, shared, bridge],
+        "ws_team",
+      ).map((a) => a.agent_id),
+    ).toEqual(["T", "L", "S", "bridge:c1:x"]);
+  });
+
+  it("does not filter before the workspace list resolves", () => {
+    const personal = agent("P", "running", { workspace_id: "ws_u1" });
+    const team = agent("T", "running", { workspace_id: "ws_team" });
+    expect(filterAgentsForWorkspace([personal, team], null)).toEqual([
+      personal,
+      team,
+    ]);
+  });
+});
+
 describe("agentsSnapshotEqual", () => {
   it("notices expert default model, knowledge bases, and connectors", () => {
     const base = [
@@ -247,6 +277,28 @@ describe("agentsSnapshotEqual", () => {
           knowledge_base_ids: [],
           mcp_servers: ["mail"],
         }),
+      ]),
+    ).toBe(false);
+  });
+
+  it("notices workspace assignment and sharing changes", () => {
+    const base = [agent("A", "running", { workspace_id: "ws_u1" })];
+    expect(
+      agentsSnapshotEqual(base, [
+        agent("A", "running", { workspace_id: "ws_team" }),
+      ]),
+    ).toBe(false);
+    expect(
+      agentsSnapshotEqual(base, [
+        agent("A", "running", {
+          workspace_id: "ws_u1",
+          workspace_shared: true,
+        }),
+      ]),
+    ).toBe(false);
+    expect(
+      agentsSnapshotEqual(base, [
+        agent("A", "running", { workspace_id: "ws_u1", is_shared: true }),
       ]),
     ).toBe(false);
   });

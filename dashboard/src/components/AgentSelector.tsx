@@ -162,9 +162,15 @@ export default function AgentSelector({
   showTeams = false,
 }: AgentSelectorProps) {
   const { t } = useTranslation();
-  const { agents, activeAgentId, setActiveAgent, loading } = useAgent();
-  const soloSelectable = useMemo(() => ownedSoloExperts(agents), [agents]);
-  const allTeams = useMemo(() => ownedTeamAgents(agents), [agents]);
+  const { agents, scopedAgents, activeAgentId, setActiveAgent, loading } =
+    useAgent();
+  // Only agents in the selected collaboration workspace are selectable here;
+  // `agents` stays for the active record lookup (hidden-team hint).
+  const soloSelectable = useMemo(
+    () => ownedSoloExperts(scopedAgents),
+    [scopedAgents],
+  );
+  const allTeams = useMemo(() => ownedTeamAgents(scopedAgents), [scopedAgents]);
   const teamSelectable = useMemo(
     () => (showTeams ? allTeams : []),
     [allTeams, showTeams],
@@ -214,10 +220,10 @@ export default function AgentSelector({
 
   useEffect(() => {
     if (loading) return;
-    const next = nextPickerSelection(activeAgentId, agents, selectable);
+    const next = nextPickerSelection(activeAgentId, scopedAgents, selectable);
     if (next === undefined) return;
     setActiveAgent(next);
-  }, [activeAgentId, agents, loading, selectable, setActiveAgent]);
+  }, [activeAgentId, scopedAgents, loading, selectable, setActiveAgent]);
 
   useLayoutEffect(() => {
     if (!useBar) return;

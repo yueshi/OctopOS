@@ -216,10 +216,16 @@ function ChatPageInner() {
   const {
     activeAgentId,
     agents,
+    scopedAgents,
     setActiveAgent,
     refresh: refreshAgents,
     loading: agentsLoading,
   } = useAgent();
+  const {
+    workspaces: allWorkspaces,
+    currentWorkspaceId,
+    loading: workspaceLoading,
+  } = useWorkspace();
   const resolvedAgentId = routeAgentId || activeAgentId;
   const hitlEnabled = useHitlEnabled(resolvedAgentId);
   const activeAgent = useMemo(
@@ -231,6 +237,28 @@ function ChatPageInner() {
     activeAgent !== null && activeAgent.config?.enable_trajectory !== false;
   const sharedExpertViewer = isSharedExpertViewer(activeAgent ?? {});
   const isTeamChat = isTeamAgent(activeAgent);
+
+  // The URL can still point at an agent from the previous workspace after a
+  // switcher change. Move to the reconciled active agent (or the welcome view).
+  useEffect(() => {
+    if (workspaceLoading || agentsLoading || !currentWorkspaceId) return;
+    if (!routeAgentId) return;
+    if (scopedAgents.some((agent) => agent.agent_id === routeAgentId)) return;
+    const fallback =
+      activeAgentId &&
+      scopedAgents.some((agent) => agent.agent_id === activeAgentId)
+        ? activeAgentId
+        : scopedAgents[0]?.agent_id;
+    navigate(fallback ? `/chat/${fallback}` : "/chat", { replace: true });
+  }, [
+    activeAgentId,
+    agentsLoading,
+    currentWorkspaceId,
+    navigate,
+    routeAgentId,
+    scopedAgents,
+    workspaceLoading,
+  ]);
   const [agentProfileOpen, setAgentProfileOpen] = useState(false);
   const [profileAgentId, setProfileAgentId] = useState<string | null>(null);
   const profileAgent = useMemo(() => {
@@ -253,7 +281,7 @@ function ChatPageInner() {
     ? t("chat.agentProfile.openTeam")
     : t("chat.agentProfile.open");
   const ProfileIcon = isTeamChat ? Users : GraduationCap;
-  const noAgents = !agentsLoading && agents.length === 0;
+  const noAgents = !agentsLoading && scopedAgents.length === 0;
 
   // Sidebar only lists "enabled" experts (harness running). Stopped / failed
   // experts are hidden so the nav stays focused on agents that can actually
@@ -261,8 +289,9 @@ function ChatPageInner() {
   // main panel still renders ``AgentNotReadyScreen`` on the same URL so users
   // see a clear path back to ``/experts`` to re-enable it.
   const sidebarAgents = useMemo(
-    () => selectEnabledExperts(agents, resolvedAgentId, { pinActive: false }),
-    [agents, resolvedAgentId],
+    () =>
+      selectEnabledExperts(scopedAgents, resolvedAgentId, { pinActive: false }),
+    [scopedAgents, resolvedAgentId],
   );
 
   const {
@@ -345,10 +374,22 @@ function ChatPageInner() {
   }, [fetchAllSessions, activeThreadId]);
 
   useEffect(() => {
-    if (routeAgentId && routeAgentId !== activeAgentId) {
+    if (workspaceLoading || agentsLoading) return;
+    if (
+      routeAgentId &&
+      routeAgentId !== activeAgentId &&
+      scopedAgents.some((agent) => agent.agent_id === routeAgentId)
+    ) {
       setActiveAgent(routeAgentId);
     }
-  }, [routeAgentId, activeAgentId, setActiveAgent]);
+  }, [
+    agentsLoading,
+    routeAgentId,
+    activeAgentId,
+    scopedAgents,
+    setActiveAgent,
+    workspaceLoading,
+  ]);
 
   // Agent profile is agent-scoped — close when switching between two agents.
   const prevProfileAgentRef = useRef(resolvedAgentId);
@@ -827,7 +868,8 @@ function ChatPageInner() {
   // Bridge sessions: only peers on the same connection (local ask_agent
   // cannot reach them; peer ask_agent cannot reach local experts).
   const chatAgentOptionsPickable = useMemo(() => {
-    let list = selectEnabledExperts(agents, null, { pinActive: false }).filter(
+    const pool = isTeamChat ? agents : scopedAgents;
+    let list = selectEnabledExperts(pool, null, { pinActive: false }).filter(
       (item) => !isTeamAgent(item),
     );
     if (activeAgent?.bridge && activeAgent.bridge_connection_id) {
@@ -839,7 +881,13 @@ function ChatPageInner() {
       list = list.filter((item) => !item.bridge);
     }
     return list.map(projectChatAgentOption);
-  }, [agents, activeAgent?.bridge, activeAgent?.bridge_connection_id]);
+  }, [
+    agents,
+    scopedAgents,
+    isTeamChat,
+    activeAgent?.bridge,
+    activeAgent?.bridge_connection_id,
+  ]);
   const teamExpertOptions = useMemo(() => {
     if (!isTeamChat) return chatAgentOptionsPickable;
     const ids = new Set(activeAgent?.member_ids ?? []);
@@ -1327,7 +1375,6 @@ function ChatPageInner() {
     [activeThreadId, editAndResend, resolvedAgentId, hasPendingHitlPause, t],
   );
 
-  const { workspaces: allWorkspaces } = useWorkspace();
   const shareTargets = useMemo(
     () =>
       allWorkspaces.filter(

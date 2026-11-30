@@ -4,6 +4,7 @@ import type { OctopAgent } from "../context/AgentContext";
 
 const state = {
   agents: [] as OctopAgent[],
+  scopedAgents: null as OctopAgent[] | null,
   activeAgentId: "writer" as string | null,
   loading: false,
 };
@@ -16,6 +17,9 @@ vi.mock("../context/AgentContext", () => ({
   useAgent: () => ({
     get agents() {
       return state.agents;
+    },
+    get scopedAgents() {
+      return state.scopedAgents ?? state.agents;
     },
     get activeAgentId() {
       return state.activeAgentId;
@@ -78,6 +82,7 @@ describe("AgentSelector groups", () => {
   beforeEach(() => {
     setActiveAgent.mockClear();
     state.agents = [writer, crew];
+    state.scopedAgents = null;
     state.activeAgentId = "writer";
     state.loading = false;
   });
@@ -131,5 +136,26 @@ describe("AgentSelector groups", () => {
     expect(
       screen.getByText("当前是团队「调研团」，此页请选择专家"),
     ).toBeInTheDocument();
+  });
+
+  it("only offers experts from the selected workspace", () => {
+    state.scopedAgents = [writer];
+    render(<AgentSelector />);
+    const chips = within(screen.getByTestId("agent-selector-chips"));
+    expect(chips.getByText("写手")).toBeInTheDocument();
+    expect(chips.queryByText("调研团")).not.toBeInTheDocument();
+  });
+
+  it("moves off an active agent outside the selected workspace", () => {
+    state.scopedAgents = [writer];
+    state.activeAgentId = "crew";
+    render(<AgentSelector />);
+    expect(setActiveAgent).toHaveBeenCalledWith("writer");
+  });
+
+  it("clears the selection when the workspace has no selectable expert", () => {
+    state.scopedAgents = [];
+    render(<AgentSelector />);
+    expect(setActiveAgent).toHaveBeenCalledWith(null);
   });
 });
