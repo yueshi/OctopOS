@@ -236,7 +236,14 @@ async def prepare_dashboard_turn(
     row = require_agent_row(agent_id, user=user, as_user=None, server=server)
     default_model = (row.default_model or "").strip() or None
 
-    mcp_servers = await validate_chat_mcp_servers(server, user_id=user.id, names=turn.mcp_servers)
+    # ``None`` means the dashboard did not send an explicit per-turn filter;
+    # fall back to the expert's configured MCP servers. Without this, an expert
+    # connector is visible on the agent but every dashboard turn filters the
+    # custom MCP tools out (mcp_servers=None → mcp=0 in MCPToolMiddleware).
+    requested_mcp = turn.mcp_servers
+    if requested_mcp is None:
+        requested_mcp = server.app_runtime.agent_registry.default_mcp_servers(agent_id) or None
+    mcp_servers = await validate_chat_mcp_servers(server, user_id=user.id, names=requested_mcp)
     skills = await validate_chat_skills(
         server,
         agent_id=agent_id,
