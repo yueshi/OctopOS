@@ -1461,15 +1461,9 @@ async def _thread_app_messages(server: OctopServer, agent_id: str, thread_id: st
     """Every stored message that can carry an ``app_card`` in this thread."""
     if server.services is None or server.app_runtime is None:
         raise OctopError(ErrorCode.INTERNAL_ERROR, "server is not started")
-    from octop.infra.history.service import HistoryArchive  # noqa: PLC0415
-
-    archive = getattr(server.app_runtime, "history_archive", None)
-    if isinstance(archive, HistoryArchive):
-        from octop.infra.history.reader import export_messages  # noqa: PLC0415
-
-        return await export_messages(
-            archive, server.app_runtime.agent_registry, agent_id, thread_id
-        )
+    # Versioned history was retired; this fork reads the thread-message
+    # projection. Do not import ``octop.infra.history.service`` here: the module
+    # does not ship in this tree and the unguarded import broke every scan.
     repo = server.services.thread_message_repo
     if await asyncio.to_thread(repo.projection_status, thread_id) != "ready":
         # History is still being projected; the dashboard keeps its transcript
