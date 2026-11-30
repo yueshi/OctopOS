@@ -1,0 +1,76 @@
+{
+  "services": [
+    {
+      "name": "geometry",
+      "provider": "extension",
+      "mode": "write",
+      "base_url": "http://127.0.0.1:8848",
+      "extension_id": "interior-geometry",
+      "cache_ttl_seconds": 0,
+      "idempotency_required": true,
+      "public_live": false,
+      "allow_private_network": true,
+      "timeout_seconds": 30,
+      "max_request_bytes": 65536,
+      "max_response_bytes": 5242880,
+      "max_calls_per_minute": 30,
+      "write_tools": [
+        {
+          "name": "check_drawing",
+          "method": "POST",
+          "path": "/check_drawing",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "ir": {
+                "type": "object"
+              },
+              "changed_ids": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "ir"
+            ]
+          }
+        },
+        {
+          "name": "takeoff",
+          "method": "POST",
+          "path": "/takeoff",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "ir": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "ir"
+            ]
+          }
+        },
+        {
+          "name": "apply_ops",
+          "method": "POST",
+          "path": "/ops",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "ir": {
+                "type": "object"
+              },
+              "ops": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "ir",
+              "ops"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

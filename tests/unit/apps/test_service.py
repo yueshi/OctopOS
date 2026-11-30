@@ -2504,6 +2504,31 @@ async def test_system_templates_are_global_and_create_apps(world: World) -> None
     assert not {"ai.agent_task", "asset.write"} & world.service.capabilities(agent_created)
 
 
+async def test_interior_template_auto_provisions_geometry_service(world: World) -> None:
+    """Agent-created system template gets its geometry service and capability."""
+    row = await world.service.create_from_template(
+        agent_id=world.agent_id,
+        owner_user_id=world.alice_id,
+        template="interior-plan",
+        source="system",
+        name="自动配置装修方案",
+    )
+
+    assert "external.write" in world.service.capabilities(row)
+    services = {item.name: item for item in world.service.list_services(row)}
+    assert "geometry" in services
+    geometry = services["geometry"]
+    assert geometry.provider == "extension"
+    assert geometry.mode == "write"
+    assert geometry.base_url == "http://127.0.0.1:8848"
+    assert geometry.allow_private_network is True
+    assert {item["name"] for item in geometry.write_tools} == {
+        "check_drawing",
+        "takeoff",
+        "apply_ops",
+    }
+
+
 async def test_agent_templates_keep_their_manifest_name(world: World) -> None:
     await world.workspace.awrite_text(
         "app_templates/reading/schema.json",

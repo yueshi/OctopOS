@@ -169,6 +169,20 @@ def read_system_template_services(template_id: str) -> str | None:
     return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
+def read_system_template_auto_grant(template_id: str) -> bool:
+    """Whether a trusted system template may grant its manifest capabilities.
+
+    Only explicitly opted-in system templates get automatic grants; agent
+    workspace templates and unmarked system templates keep the owner-approval
+    path.
+    """
+    clean = clean_template_id(template_id)
+    directory = SYSTEM_TEMPLATE_ROOT / clean
+    if not (directory / MANIFEST_NAME).is_file():
+        raise OctopError(ErrorCode.APP_NOT_FOUND, f"unknown app template: {template_id!r}")
+    return _read_manifest(directory).get("auto_grant_capabilities") is True
+
+
 def agent_template_info(
     *,
     agent_id: str,

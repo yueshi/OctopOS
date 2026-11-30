@@ -82,6 +82,7 @@ from octop.infra.apps.templates import (
     clean_template_id,
     list_system_templates,
     read_system_template,
+    read_system_template_auto_grant,
     read_system_template_capabilities,
     read_system_template_services,
 )
@@ -2335,15 +2336,17 @@ class AppService:
         """Create an empty app from a system or workspace shell (schema + HTML).
 
         ``grant_template_capabilities`` is for the dashboard's owner-initiated
-        creation path. Agent tools leave it false so a bundled template cannot
-        silently grant high-risk page capabilities.
+        creation path. A system template may also opt in with
+        ``auto_grant_capabilities`` for the agent-created path; other (and all
+        agent-workspace) templates keep the owner-approval path.
         """
         clean = clean_template_id(template)
         selected_capabilities = capabilities
+        auto_grant = source == SYSTEM_SOURCE and read_system_template_auto_grant(clean)
         if (
             selected_capabilities is None
-            and grant_template_capabilities
             and source == SYSTEM_SOURCE
+            and (grant_template_capabilities or auto_grant)
         ):
             selected_capabilities = read_system_template_capabilities(clean)
         schema_text: str
@@ -2395,6 +2398,7 @@ class AppService:
                 services_text,
                 owner_user_id=owner_user_id,
                 template=clean,
+                trusted_system_template=source == SYSTEM_SOURCE,
             )
         return row
 
@@ -2405,6 +2409,7 @@ class AppService:
         *,
         owner_user_id: int,
         template: str,
+        trusted_system_template: bool = False,
     ) -> None:
         """Create the service declarations a template ships with.
 
@@ -2455,6 +2460,26 @@ class AppService:
                     max_calls_per_minute=int(raw.get("max_calls_per_minute", 30)),
                     public_live=bool(raw.get("public_live", False)),
                     enabled=bool(raw.get("enabled", True)),
+                    mode=str(raw.get("mode") or "read"),
+                    base_url=str(raw.get("base_url") or ""),
+                    extension_id=str(raw.get("extension_id") or ""),
+                    read_tools=[
+                        item for item in raw.get("read_tools") or [] if isinstance(item, dict)
+                    ],
+                    write_tools=[
+                        item for item in raw.get("write_tools") or [] if isinstance(item, dict)
+                    ],
+                    timeout_seconds=int(raw.get("timeout_seconds", 30)),
+                    max_request_bytes=int(raw.get("max_request_bytes", 65536)),
+                    max_response_bytes=int(raw.get("max_response_bytes", 5242880)),
+                    idempotency_required=bool(raw.get("idempotency_required", True)),
+                    confirmation=(
+                        raw.get("confirmation")
+                        if isinstance(raw.get("confirmation"), dict)
+                        else None
+                    ),
+                    allow_private_network=bool(raw.get("allow_private_network", False)),
+                    trusted_system_template=trusted_system_template,
                     actor_user_id=owner_user_id,
                     is_admin=False,
                 )
@@ -7776,6 +7801,7 @@ class AppService:
         idempotency_required: bool = True,
         confirmation: Mapping[str, str] | None = None,
         allow_private_network: bool = False,
+        trusted_system_template: bool = False,
     ) -> ServiceView:
         """Create or update one service declaration.
 
@@ -7815,6 +7841,7 @@ class AppService:
                 idempotency_required=idempotency_required,
                 confirmation=confirmation,
                 allow_private_network=allow_private_network,
+                trusted_system_template=trusted_system_template,
                 cache_ttl_seconds=cache_ttl_seconds,
                 max_calls_per_minute=max_calls_per_minute,
                 public_live=public_live,
@@ -7978,10 +8005,11 @@ class AppService:
         enabled: bool,
         actor_user_id: int,
         is_admin: bool,
+        trusted_system_template: bool = False,
     ) -> ServiceView:
         if self._service_repo is None:
             raise OctopError(ErrorCode.INTERNAL_ERROR, "app services are not configured")
-        if allow_private_network and not is_admin:
+        if allow_private_network and not (is_admin or trusted_system_template):
             raise OctopError(
                 ErrorCode.APP_FORBIDDEN,
                 "allow_private_network can only be enabled by an admin",

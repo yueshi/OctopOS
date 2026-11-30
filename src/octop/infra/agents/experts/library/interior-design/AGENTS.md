@@ -69,7 +69,7 @@
 
 ### MiniApp 页面的校验服务（与 MCP 连接器分开）
 
-页面上的「校验」用 `APP.service("geometry").invoke(...)`，走 extension 的 `/invoke`，所以应用详情里的服务声明必须是：
+页面上的「校验」用 `APP.service("geometry").invoke(...)`，走 extension 的 `/invoke`。系统模板 `interior-plan` 会自动声明 `geometry` 并授予模板能力；只有旧 App/自定义模板才需要应用详情里的声明：
 
 - 名称 `geometry`；
 - `provider=extension`、`mode=write`；

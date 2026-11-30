@@ -58,7 +58,7 @@ app_add_table(app_id, key="operations",  label="操作日志", columns=[...])
  { "name": "created_at", "label": "时间", "type": "datetime" }]
 ```
 
-> 能力位里 `external.write` 默认不开。提醒用户在**应用详情 → 能力清单**勾上，否则页面「校验」会失败。
+> 系统模板 `interior-plan` 自带 `services.json` 和 `auto_grant_capabilities`：用 `app_create_from_template(..., source="system")` 新建 App 时，平台会自动创建 `geometry` 服务并授予模板能力（含 `external.write`），不需要用户手配。只有旧 App 或自定义模板才需要 owner/admin 在应用详情补。
 
 ## 2. 批量导入优先
 
@@ -74,7 +74,7 @@ CSV 的 `payload` 是 JSON 字符串，按 CSV 规则转义。一次 20–100 �
 
 ## 3. 页面校验服务（与对话工具分开）
 
-页面上的「校验」用 `APP.service("geometry").invoke(...)`，走 **extension `/invoke`**。应用详情里的声明必须是：
+页面上的「校验」用 `APP.service("geometry").invoke(...)`，走 **extension `/invoke`**。系统模板会自动声明；旧 App 的声明必须是：
 
 - 名称 `geometry`；
 - `provider=extension`、`mode=write`；
