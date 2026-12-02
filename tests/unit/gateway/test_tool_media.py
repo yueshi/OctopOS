@@ -414,6 +414,117 @@ def test_dashboard_media_url_uses_path_agent_id() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resolve_preview_generated_relative_path() -> None:
+    """``generate_image`` stores ``generated/images/<file>`` workspace-relative."""
+    from octop.infra.gateway.media.backend_files import resolve_preview_payload
+
+    with tempfile.TemporaryDirectory() as ws:
+        workspace = _workspace(ws)
+        rel = Path(ws) / "generated" / "images" / "generated-only.png"
+        rel.parent.mkdir(parents=True)
+        rel.write_bytes(b"\x89PNG\r\n" + b"x" * 16)
+        payload = await resolve_preview_payload(
+            source="generated/images/generated-only.png",
+            workspace=workspace,
+            mime_hint="image/png",
+        )
+        assert payload is not None
+        assert payload[0].startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_resolve_preview_falls_back_to_workspace_relative_virtual_path() -> None:
+    """Scoped shells report ``/tmp/x.png`` while bytes live at ``tmp/x.png``."""
+    from octop.infra.gateway.media.backend_files import resolve_preview_payload
+
+    with tempfile.TemporaryDirectory() as ws:
+        workspace = _workspace(ws)
+        rel = Path(ws) / "tmp" / "virtual-shot-only.png"
+        rel.parent.mkdir(parents=True)
+        rel.write_bytes(b"\x89PNG\r\n" + b"x" * 32)
+        # The host /tmp path does not exist; only the workspace twin does.
+        payload = await resolve_preview_payload(
+            source="file:///tmp/virtual-shot-only.png",
+            workspace=workspace,
+            mime_hint="image/png",
+        )
+        assert payload is not None
+        data, mime = payload
+        assert data.startswith(b"\x89PNG")
+        assert mime == "image/png"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source",
+    [
+        "file:///generated/images/virtual-generated-only.png",
+        "file://`/tmp/virtual-backtick-only.png`",
+    ],
+)
+async def test_resolve_preview_virtual_paths(source: str) -> None:
+    """Generated/ and backtick-wrapped virtual paths also resolve in-workspace."""
+    from octop.infra.gateway.media.backend_files import resolve_preview_payload
+
+    with tempfile.TemporaryDirectory() as ws:
+        workspace = _workspace(ws)
+        name = Path(source.replace("`", "")).name
+        rel = Path(ws) / ("generated/images" if "/generated/" in source else "tmp") / name
+        rel.parent.mkdir(parents=True, exist_ok=True)
+        rel.write_bytes(b"\x89PNG\r\n" + b"x" * 16)
+        payload = await resolve_preview_payload(
+            source=source,
+            workspace=workspace,
+            mime_hint="image/png",
+        )
+        assert payload is not None
+        assert payload[0].startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_resolve_dashboard_media_url_uses_workspace_copy() -> None:
+    """Imported external media must preview from the workspace copy, not the source."""
+    from urllib.parse import unquote
+
+    from octop.infra.gateway.media.backend_files import resolve_dashboard_media_url
+
+    with (
+        tempfile.TemporaryDirectory() as ws,
+        tempfile.TemporaryDirectory() as ext_dir,
+    ):
+        workspace = _workspace(ws)
+        png = Path(ext_dir) / "harness-copy-only.png"
+        png.write_bytes(b"\x89PNG\r\n")
+        url = await resolve_dashboard_media_url(
+            workspace,
+            "agent-1",
+            png.as_uri(),
+            filename=png.name,
+            mime="image/png",
+        )
+        assert url.startswith("/api/agents/agent-1/media/preview?")
+        assert "outbound%2F" in url or "outbound/" in unquote(url)
+
+
+@pytest.mark.asyncio
+async def test_ensure_workspace_media_path_accepts_virtual_absolute() -> None:
+    from octop.infra.gateway.media.backend_files import ensure_workspace_media_path
+
+    with tempfile.TemporaryDirectory() as ws:
+        workspace = _workspace(ws)
+        rel = Path(ws) / "tmp" / "virtual-import-only.png"
+        rel.parent.mkdir(parents=True)
+        rel.write_bytes(b"\x89PNG\r\n")
+        imported = await ensure_workspace_media_path(
+            workspace,
+            "file:///tmp/virtual-import-only.png",
+            filename="virtual-import-only.png",
+            mime="image/png",
+        )
+        assert imported == "tmp/virtual-import-only.png"
+
+
+@pytest.mark.asyncio
 async def test_resolve_preview_keeps_host_absolute_screenshot() -> None:
     """Browser screenshots under agent outbound/ must load via absolute path."""
     from deepagents.backends.local_shell import LocalShellBackend
@@ -467,6 +578,15 @@ def test_plain_text_outbound_image_at_token_boundary(prefix: str) -> None:
 
     path = "/workspace/outbound/screenshots/chart.PNG"
     assert _plain_text_image_path(f"{prefix}{path})") == path
+
+
+def test_plain_text_image_path_strips_markdown_backticks() -> None:
+    from octop.infra.gateway.media.tool_media import _plain_text_image_path
+
+    assert (
+        _plain_text_image_path("Screenshot saved to `/tmp/screenshot-only.png`")
+        == "/tmp/screenshot-only.png"
+    )
 
 
 def test_plain_text_image_scan_handles_long_web_output() -> None:

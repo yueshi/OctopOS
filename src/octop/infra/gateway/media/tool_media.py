@@ -587,10 +587,10 @@ async def enrich_tool_output_string(
 def _plain_text_image_path(text: str) -> str | None:
     match = _PLAIN_IMAGE_PATH_RE.search(text)
     if match:
-        return match.group(1)
+        return match.group(1).strip("`'\"")
     match = _OUTBOUND_IMAGE_PATH_RE.search(text)
     if match:
-        return match.group(1)
+        return match.group(1).strip("`'\"")
     return None
 
 

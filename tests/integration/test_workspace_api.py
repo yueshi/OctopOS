@@ -186,6 +186,27 @@ async def test_download_non_ascii_filename(env: Any) -> None:
     assert "%E5%9C%B0%E7%90%83" in cd
 
 
+async def test_download_virtual_absolute_falls_back_to_workspace(env: Any) -> None:
+    """A scoped shell's ``/tmp/x.png`` resolves to workspace ``tmp/x.png``."""
+    c, _srv, auth, aid = env
+    blob = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    r = await c.post(
+        f"/api/agents/{aid}/workspace/upload",
+        params={**FROM_WORKSPACE, "path": "/tmp/virtual-download-only.png"},
+        headers=auth,
+        files={"file": ("virtual-download-only.png", blob, "image/png")},
+    )
+    assert r.status_code == 200, r.text
+
+    r = await c.get(
+        f"/api/agents/{aid}/workspace/download",
+        params={"path": "/tmp/virtual-download-only.png"},
+        headers=auth,
+    )
+    assert r.status_code == 200, r.text
+    assert r.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+
 async def test_upload_with_explicit_path_query(env: Any) -> None:
     c, _srv, auth, aid = env
     r = await c.post(

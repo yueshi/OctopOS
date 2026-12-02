@@ -126,6 +126,34 @@ _FROM_WORKSPACE_DESC = (
 )
 
 
+async def _download_with_virtual_fallback(
+    ws: Any,
+    path: str,
+) -> tuple[bytes | None, str]:
+    """Read *path*, falling back to its workspace-relative twin.
+
+    Scoped shells report workspace files as ``/tmp/x.png`` while the backend
+    stores them at ``tmp/x.png``.  Try the literal path first so real host
+    files still win, then the virtual fallback.
+    """
+    try:
+        data = await ws.adownload_bytes(path)
+    except PermissionError:
+        data = None
+    if data is not None:
+        return data, path
+    if is_host_absolute_path(path):
+        rel = path.lstrip("/")
+        if rel and rel != path:
+            try:
+                data = await ws.adownload_bytes(rel)
+            except PermissionError:
+                data = None
+            if data is not None:
+                return data, rel
+    return None, path
+
+
 router = APIRouter()
 
 
@@ -523,16 +551,25 @@ async def download_file(
     """
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
-    if is_host_absolute_path(io_path) and not is_allowed_host_download_abs_path(
+    host_denied = is_host_absolute_path(io_path) and not is_allowed_host_download_abs_path(
         io_path,
         workspace=ws.workspace_dir,
-    ):
+    )
+    file_blob: bytes | None
+    if host_denied:
+        # Never read a denied host path; only its workspace-relative twin
+        # (``/tmp/x.png`` → ``tmp/x.png``) may be served.
+        rel = io_path.lstrip("/")
+        try:
+            file_blob = await ws.adownload_bytes(rel) if rel and rel != io_path else None
+        except PermissionError:
+            file_blob = None
+        if file_blob is not None:
+            io_path = rel
+    else:
+        file_blob, io_path = await _download_with_virtual_fallback(ws, io_path)
+    if file_blob is None and host_denied:
         raise OctopError(ErrorCode.FORBIDDEN, f"cannot download {path!r}: path not allowed")
-
-    try:
-        file_blob = await ws.adownload_bytes(io_path)
-    except PermissionError as exc:
-        raise OctopError(ErrorCode.NOT_FOUND, f"cannot download {path!r}") from exc
     if file_blob is None:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot download {path!r}") from None
 

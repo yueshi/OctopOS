@@ -42,6 +42,19 @@ describe("saveBlobAsFile", () => {
     expect(message.success).toHaveBeenCalled();
   });
 
+  it("falls back to a download link when the desktop cannot write Downloads", async () => {
+    (window as DesktopWindow)._wails = { invoke: () => undefined };
+    vi.mocked(requestUpload).mockRejectedValueOnce(
+      new Error(
+        'Upload failed: 403 - {"error":{"code":"LOCAL_DOWNLOAD_UNAVAILABLE"}}',
+      ),
+    );
+    const blob = new Blob(["x"], { type: "image/png" });
+    await saveBlobAsFile(blob, "image.png");
+    expect(shareDownloadLink).toHaveBeenCalledWith(blob, "image.png");
+    expect(message.success).not.toHaveBeenCalled();
+  });
+
   it("uses a download anchor in the browser", async () => {
     const click = vi.fn();
     const createElement = vi.spyOn(document, "createElement");

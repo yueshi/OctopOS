@@ -93,7 +93,7 @@ export function toMediaPreviewSource(
   path: string,
   options?: { agentId?: string | null; fromWorkspace?: boolean },
 ): string {
-  const trimmed = path.trim();
+  const trimmed = stripPathWrappers(path);
   if (!trimmed) return trimmed;
 
   let posix = trimmed.replace(/\\/g, "/");
@@ -205,7 +205,7 @@ export function workspaceDownloadUrl(
   agentId: string,
   workspacePath: string,
 ): string {
-  const raw = workspacePath.trim();
+  const raw = stripPathWrappers(workspacePath);
   let pathParam: string;
   if (raw.toLowerCase().startsWith("file://")) {
     pathParam = raw;
@@ -689,6 +689,13 @@ export function parseStructuredToolOutput(
 
 const IMAGE_EXT = "(?:png|jpe?g|gif|webp|bmp|svg)";
 
+function stripPathWrappers(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^[`'"]+|[`'"]+$/g, "")
+    .replace(/^(file:\/\/)[`'"]+/, "$1");
+}
+
 /** Pull a filesystem image path from plain tool output (browser screenshot, send_file). */
 export function extractImagePathFromText(text: string): string | null {
   const trimmed = text.trim();
@@ -707,7 +714,7 @@ export function extractImagePathFromText(text: string): string | null {
 
   for (const re of patterns) {
     const match = trimmed.match(re);
-    if (match?.[1]) return match[1];
+    if (match?.[1]) return stripPathWrappers(match[1]);
   }
   return null;
 }
@@ -722,8 +729,9 @@ export function extractImagePathFromToolArgs(
     const candidates = [args.file_path, args.path, args.filepath, args.source];
     for (const raw of candidates) {
       if (typeof raw !== "string" || !raw.trim()) continue;
-      if (new RegExp(`\\.${IMAGE_EXT}$`, "i").test(raw.trim())) {
-        return raw.trim();
+      const candidate = stripPathWrappers(raw);
+      if (new RegExp(`\\.${IMAGE_EXT}$`, "i").test(candidate)) {
+        return candidate;
       }
     }
   } catch {
@@ -739,6 +747,7 @@ function imageItemFromPath(
   chatAgentId: string,
   rawPath: string,
 ): ToolMediaItem {
+  rawPath = stripPathWrappers(rawPath);
   const agentId = resolveMediaAgentId(chatAgentId, rawPath);
   // Absolute → file:// absolute; relative → relative. No path rewriting.
   const source = rawPath.startsWith("file://")

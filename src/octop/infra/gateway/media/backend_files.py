@@ -143,16 +143,27 @@ def is_allowed_host_temp_path(resolved: Path) -> bool:
     return norm.startswith(("/tmp/", "/private/tmp/"))
 
 
+def _strip_path_wrappers(raw: str) -> str:
+    """Drop Markdown/quote wrappers that models put around tool paths."""
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "`'\"":
+        return text[1:-1].strip()
+    return text
+
+
 def file_url_to_abs_path(file_url: str) -> str:
+    file_url = _strip_path_wrappers(file_url)
     parsed = urllib.parse.urlparse(file_url)
-    path = parsed.path
+    # Models sometimes wrap the path in backticks after the scheme, e.g.
+    # ``file://`/data/x.png```; the wrapper is not part of the path.
+    path = urllib.parse.unquote(parsed.path).strip("`'\"")
     # file:///C:/… — Windows drive in URL path
     if len(path) >= 3 and path[0] == "/" and path[2] == ":":
         return str(Path(urllib.parse.unquote(path[1:])))
     # Unix absolute (file:///Users/…) — keep forward slashes; url2pathname
     # would produce \Users\… on Windows and break cross-platform semantics.
     if path.startswith("/"):
-        return urllib.parse.unquote(path)
+        return path
     return str(Path(urllib.parse.unquote(urllib.request.url2pathname(path))))
 
 
@@ -237,12 +248,28 @@ def backend_workspace_path(source: str) -> str | None:
     Absolute (``/…`` or ``file://…``) → absolute host/workspace path, unchanged.
     Relative → relative, unchanged (no leading-slash stripping beyond file://).
     """
-    raw = (source or "").strip()
+    raw = _strip_path_wrappers(source or "")
     if not raw:
         return None
     if raw.startswith("file://"):
         return file_url_to_abs_path(raw)
     return raw
+
+
+async def _workspace_relative_bytes(
+    workspace: BackendWorkspace,
+    path: str,
+) -> bytes | None:
+    """Read *path* as a workspace-relative key (virtual shell fallback).
+
+    Scoped shells expose paths like ``/tmp/shot.png`` while the bytes live at
+    ``{workspace}/tmp/shot.png``.  Only used after the host-absolute read has
+    failed, so a real host path always wins.
+    """
+    rel = path.lstrip("/")
+    if not rel or rel == path or rel == "." or rel.startswith("../") or "/../" in rel:
+        return None
+    return await _download_via_workspace(workspace, rel)
 
 
 def dashboard_media_url(agent_id: str, raw_url: str, mime: str = "") -> str | None:
@@ -266,16 +293,24 @@ async def resolve_dashboard_media_url(
     filename: str = "",
     mime: str = "",
 ) -> str:
-    """Import external files when needed; preview URL keeps the original path shape."""
+    """Import external files when needed; preview against the readable copy.
+
+    When the source is imported into ``outbound/`` (or already lives inside the
+    workspace), the preview URL must point at that workspace-relative copy.
+    Keeping the original ``file://`` source used to 404 after a screenshot was
+    moved/deleted or when the shell's virtual path was host-looking.
+    """
     media_agent = resolve_media_agent_id(agent_id, raw_url)
-    raw = raw_url.strip()
+    raw = _strip_path_wrappers(raw_url)
     if raw.startswith("file://"):
-        await ensure_workspace_media_path(workspace, raw, filename=filename, mime=mime)
-        return media_preview_url(media_agent, raw, mime)
+        imported = await ensure_workspace_media_path(workspace, raw, filename=filename, mime=mime)
+        return media_preview_url(media_agent, imported or raw, mime)
     if raw.startswith("/"):
         file_url = f"file://{raw}"
-        await ensure_workspace_media_path(workspace, file_url, filename=filename, mime=mime)
-        return media_preview_url(media_agent, file_url, mime)
+        imported = await ensure_workspace_media_path(
+            workspace, file_url, filename=filename, mime=mime
+        )
+        return media_preview_url(media_agent, imported or file_url, mime)
     return media_preview_url(media_agent, raw, mime)
 
 
@@ -444,15 +479,23 @@ async def resolve_preview_payload(
                 return data, mime
 
     if _is_host_absolute(path):
-        if not _abs_path_allowed(path, workspace=workspace.workspace_dir):
-            return None
-        data = await _download_via_workspace(workspace, path)
-        if data is None:
-            data = await _read_host_file_bytes(path)
+        if _abs_path_allowed(path, workspace=workspace.workspace_dir):
+            data = await _download_via_workspace(workspace, path)
+            if data is None:
+                data = await _read_host_file_bytes(path)
+        else:
+            data = None
         used = path
     else:
         data = await _download_via_workspace(workspace, path)
         used = path
+
+    if data is None:
+        # Scoped shells / virtual workspaces report ``/tmp/x.png`` or
+        # ``/generated/x.png`` while the bytes are workspace-relative.
+        data = await _workspace_relative_bytes(workspace, path)
+        if data is not None:
+            used = path.lstrip("/")
 
     if data is None:
         return None
@@ -521,6 +564,15 @@ async def ensure_workspace_media_path(
             data = await _download_via_workspace(workspace, abs_path)
         if data is not None:
             return existing
+
+    # Scoped shells expose host-looking virtual paths (``/tmp/x.png``); when
+    # the host file is absent, the workspace-relative key is the real one.
+    if _is_host_absolute(abs_path):
+        virtual_rel = abs_path.lstrip("/")
+        if virtual_rel and virtual_rel != abs_path:
+            data = await _download_via_workspace(workspace, virtual_rel)
+            if data is not None:
+                return virtual_rel
 
     # Already under this agent workspace (e.g. root-level screenshot.png) —
     # reuse the relative key; do not duplicate into outbound/.

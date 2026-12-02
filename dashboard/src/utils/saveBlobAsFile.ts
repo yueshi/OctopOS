@@ -17,6 +17,12 @@ function clickDownloadAnchor(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(objUrl), 100);
 }
 
+function isLocalDownloadUnavailable(err: unknown): boolean {
+  const message =
+    err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return message.includes("LOCAL_DOWNLOAD_UNAVAILABLE");
+}
+
 /**
  * Persist a blob as a user download.
  *
@@ -33,8 +39,17 @@ export async function saveBlobAsFile(
   if (isDesktopShell()) {
     const body = new FormData();
     body.append("file", blob, name);
-    await requestUpload("/downloads/local", body);
-    message.success(i18n.t("common.savedToDownloads", "已保存到下载文件夹"));
+    try {
+      await requestUpload("/downloads/local", body);
+      message.success(i18n.t("common.savedToDownloads", "已保存到下载文件夹"));
+      return;
+    } catch (err) {
+      // The desktop shell can point at a remote Octop: the server cannot
+      // write to this computer's Downloads folder, so hand out a short-lived
+      // download link instead of failing the download.
+      if (!isLocalDownloadUnavailable(err)) throw err;
+    }
+    await shareDownloadLink(blob, name);
     return;
   }
   if (isInAppBrowser()) {

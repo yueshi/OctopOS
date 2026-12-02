@@ -3,6 +3,7 @@ import {
   agentAttachmentAccessUrl,
   agentMediaPreviewUrl,
   canonicalizeMediaApiUrl,
+  extractImagePathFromText,
   isHostAbsoluteMediaPath,
   needsAuthBlobFetch,
   parseStructuredToolOutput,
@@ -78,6 +79,14 @@ describe("toMediaPreviewSource", () => {
     );
   });
 
+  it("strips a backtick the model put after the file:// scheme", () => {
+    expect(
+      toMediaPreviewSource("file://`/data/agents/A1/tmp/shot.png`", {
+        agentId: "A1",
+      }),
+    ).toBe("file:///data/agents/A1/tmp/shot.png");
+  });
+
   it("feeds agentMediaPreviewUrl file:// for agent-home pngs from chat", () => {
     const url = agentMediaPreviewUrl(
       "ED7N8B",
@@ -107,6 +116,14 @@ describe("needsAuthBlobFetch", () => {
     expect(needsAuthBlobFetch("/api/plugins/weather/ui/dist/index.js")).toBe(
       false,
     );
+  });
+});
+
+describe("extractImagePathFromText", () => {
+  it("strips Markdown backticks around screenshot paths", () => {
+    expect(
+      extractImagePathFromText("Screenshot saved to `/tmp/backtick-shot.png`"),
+    ).toBe("/tmp/backtick-shot.png");
   });
 });
 

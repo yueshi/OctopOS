@@ -85,6 +85,24 @@ def normalize_artifact_path(path: str, workspace_dir: Path) -> str:
     if not raw or not _artifact_path_allowed(raw):
         return ""
     if is_host_absolute_path(raw):
+        ws = workspace_dir.expanduser()
+        # A scoped shell reports workspace files with a host-looking path
+        # (``/tmp/shot.png``) while the bytes live at ``{ws}/tmp/shot.png``.
+        # Prefer the real host path when it exists; otherwise map the
+        # workspace-relative twin.
+        try:
+            if Path(raw).is_file():
+                return raw
+        except OSError:
+            pass
+        rel = raw.lstrip("/")
+        if rel and rel != raw:
+            candidate = ws / rel
+            try:
+                if candidate.is_file():
+                    return candidate.as_posix()
+            except OSError:
+                pass
         return raw
     rel = extract_workspace_rel(raw) or raw.lstrip("/")
     if rel.startswith("workspace/"):
@@ -242,6 +260,14 @@ def _artifact_workspace_path(path: str, workspace_dir: Path) -> tuple[str, bool]
         try:
             rel = Path(raw).relative_to(workspace_dir)
         except ValueError:
+            # Older rows may store the scoped shell's virtual path
+            # (``/tmp/x.png``) even though the file is under the workspace.
+            rel_candidate = raw.lstrip("/")
+            try:
+                if rel_candidate and (workspace_dir / rel_candidate).is_file():
+                    return rel_candidate, True
+            except OSError:
+                pass
             return raw, False
         rel_text = rel.as_posix()
         return (rel_text, True) if rel_text not in {"", "."} else ("", False)

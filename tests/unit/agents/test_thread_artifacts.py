@@ -86,6 +86,17 @@ def test_normalize_artifact_path_absolute_passthrough_relative_joins_workspace(
     assert normalize_artifact_path("_builtin_skills/foo/SKILL.md", ws) == ""
 
 
+def test_normalize_artifact_path_maps_virtual_absolute_to_workspace(
+    tmp_path: Path,
+) -> None:
+    """A scoped shell's ``/tmp/x.png`` is stored as ``{ws}/tmp/x.png``."""
+    ws = _ws(tmp_path)
+    target = ws / "tmp" / "artifact-virtual-only.png"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"\x89PNG\r\n")
+    assert normalize_artifact_path("/tmp/artifact-virtual-only.png", ws) == str(target.as_posix())
+
+
 def test_artifact_path_allowed_rejects_builtin_and_extensionless() -> None:
     assert artifact_path_allowed("docs/note.md")
     assert artifact_path_allowed("outbound/screenshots/a.png")
