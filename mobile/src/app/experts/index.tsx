@@ -13,6 +13,7 @@ import { Redirect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AgentAvatar } from "../../components/AgentAvatar";
+import { ScreenHeader } from "../../components/ScreenHeader";
 import { AgentsApi } from "../../core/api/agents";
 import type { AgentSummary } from "../../core/api/types";
 import { loginErrorMessage, useAuth } from "../../features/auth";
@@ -67,12 +68,7 @@ export default function ExpertsScreen() {
 
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
-      <View style={styles.header}>
-        <Text style={styles.title}>专家</Text>
-        <View style={styles.headerAction}>
-          <Text style={styles.count}>{agents.length} 位</Text>
-        </View>
-      </View>
+      <ScreenHeader title="专家" />
 
       {loading ? (
         <View style={styles.center}>
@@ -106,8 +102,15 @@ export default function ExpertsScreen() {
               <Ionicons name="people-outline" size={34} color={color.faint} />
               <Text style={styles.emptyTitle}>还没有可用专家</Text>
               <Text style={styles.emptyCopy}>
-                管理员为你分配专家后，会出现在这里。
+                请联系管理员为你分配专家，或先在 Web 端创建专家，然后回来刷新。
               </Text>
+              <Pressable
+                style={styles.retry}
+                onPress={() => void load(true)}
+                accessibilityLabel="刷新专家列表"
+              >
+                <Text style={styles.retryText}>刷新</Text>
+              </Pressable>
             </View>
           }
           renderItem={({ item }) => (

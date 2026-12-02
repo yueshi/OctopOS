@@ -87,7 +87,7 @@ export default function ExpertProfileScreen() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace("/(tabs)/experts");
+      router.replace("/experts");
     }
   };
 

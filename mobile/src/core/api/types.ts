@@ -160,6 +160,17 @@ export interface HistoryMessage {
   duration_ms?: number;
   /** Present on user turns that carried inbound uploads (dashboard history). */
   inbound_attachments?: InboundAttachmentMeta[];
+  /** Persisted resolved HITL decision (`octop_hitl`). */
+  hitl?: unknown;
+  /** Workspace files written/edited by this assistant turn. */
+  edited_files?: unknown;
+}
+
+/** Open approval/question pause for the thread, when one is waiting. */
+export interface HitlPendingPayload {
+  pending_id?: string;
+  action_requests: unknown[];
+  review_configs?: unknown[];
 }
 
 export interface HistoryPage {
@@ -168,7 +179,11 @@ export interface HistoryPage {
   has_more: boolean;
   next_cursor: string | null;
   turn_active: boolean;
-  hitl_pending: boolean;
+  hitl_pending: HitlPendingPayload | null;
+  /** Legacy threads build their projection in the background. */
+  history_loading?: boolean;
+  history_status?: string;
+  history_retry_after_ms?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -176,7 +191,7 @@ export interface HistoryPage {
 // ---------------------------------------------------------------------------
 
 export interface TurnAttachment {
-  type: 'image' | 'file';
+  type: 'image' | 'file' | 'video' | 'audio';
   workspace_path: string;
   filename?: string;
   media_type?: string;
@@ -191,6 +206,12 @@ export interface TurnAttachment {
    * before the WebSocket frame is sent.
    */
   local_uri?: string;
+  /**
+   * Extra preview URLs to try when the primary one 404s (history media whose
+   * tool output path is relative to the sandbox's `temp/` directory).
+   * Client-only.
+   */
+  fallback_urls?: string[];
 }
 
 export interface UserTurnFrame {
@@ -203,6 +224,8 @@ export interface UserTurnFrame {
   reasoning_effort?: string;
   conversation_mode?: ConversationMode;
   knowledge_base_ids?: string[];
+  /** Device tool catalog names this phone offers on the turn. */
+  device_tools?: string[];
   delivery?: 'auto' | 'steer' | 'follow_up';
   client_pending_id?: string;
   expected_turn_id?: string;
@@ -253,6 +276,8 @@ export type ServerFrame =
   | { type: 'reasoning'; content: string; thread_id?: string }
   | {
       type: 'tool_call_chunk';
+      /** Tool call id; matches `tool_call_id` on the later tool_result. */
+      id?: string;
       name: string;
       args: unknown;
       index: number;
@@ -261,10 +286,13 @@ export type ServerFrame =
     }
   | {
       type: 'tool_result';
-      name: string;
-      id: string;
-      output: unknown;
+      // Live harness frames carry `messages: [ToolMessage]`; some senders
+      // flatten the result into id/name/output.
+      name?: string;
+      id?: string;
+      output?: unknown;
       artifact?: unknown;
+      messages?: unknown[];
       display_name?: string;
       thread_id?: string;
     }
@@ -283,7 +311,17 @@ export type ServerFrame =
     }
   | { type: 'error'; message: string; error_code?: string; thread_id?: string }
   | { type: 'thread_title'; thread_id: string; title: string }
-  | { type: 'attachment'; kind: string; mime_type: string; data: string; filename?: string }
+  | {
+      type: 'attachment';
+      kind?: string;
+      url?: string;
+      preview_url?: string;
+      data?: string;
+      filename?: string;
+      path?: string;
+      mime_type?: string;
+      thread_id?: string;
+    }
   | { type: 'pong' }
   | { type: 'turn_status'; thread_id: string; active: boolean }
   | {
@@ -316,6 +354,32 @@ export interface KnowledgeBase {
   icon_url: string | null;
 }
 
+/** One installed skill from `GET /api/agents/{id}/skills`. */
+export interface SkillSummary {
+  slug: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  /** builtin | package | workspace */
+  kind: string;
+  corrupt?: boolean;
+  error?: string;
+}
+
+/** One connector instance from `GET /api/connector-instances`. */
+export interface ConnectorInstanceSummary {
+  instance_id: string;
+  kind: string;
+  display_name: string | null;
+  description?: string | null;
+  status: string;
+  mcp_server_name?: string | null;
+  shared?: boolean;
+  owner_username?: string | null;
+  owner_display_name?: string | null;
+  can_manage?: boolean;
+}
+
 export interface KnowledgeDocument {
   /** Primary id; some payloads only send `document_id`. */
   id?: string;
@@ -342,12 +406,17 @@ export type CronTaskType = 'text' | 'agent';
 
 export interface CronJob {
   id: string;
+  agent_id?: string;
   name: string | null;
   trigger: CronTrigger;
   prompt: string;
   enabled: boolean;
   next_run?: string | null;
   task_type?: CronTaskType;
+  /** Unix seconds of the last run; absent on older servers. */
+  last_run_at?: number | null;
+  last_status?: string | null;
+  last_error?: string | null;
 }
 
 export interface ProactiveCareConfig {

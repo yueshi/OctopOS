@@ -15,7 +15,7 @@ export default function IndexScreen() {
     );
   }
 
-  return <Redirect href={user ? "/(tabs)/experts" : "/login"} />;
+  return <Redirect href={user ? "/(tabs)/chat" : "/login"} />;
 }
 
 const styles = StyleSheet.create({

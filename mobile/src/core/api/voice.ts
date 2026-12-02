@@ -22,16 +22,21 @@ export class VoiceApi {
   }
 
   /**
-   * Cloud STT upload. Pass a Blob from `localFilePart` — Expo fetch rejects
-   * React Native `{ uri, name, type }` FormData descriptors.
+   * Cloud STT upload. Pass a Blob (e.g. `new Blob([bytes], { type })`);
+   * Expo fetch rejects React Native `{ uri, name, type }` descriptors.
    */
-  transcribe(audio: Blob, language: string, provider?: string): Promise<VoiceTranscribeResult> {
+  transcribe(
+    audio: Blob,
+    language: string,
+    provider?: string,
+    filename?: string,
+  ): Promise<VoiceTranscribeResult> {
     const form = new FormData();
-    form.append('audio', audio);
+    form.append('audio', audio, filename);
     form.append('language', language);
     if (provider) {
       form.append('provider', provider);
     }
-    return this.http.postForm('/api/voice/stt', form);
+    return this.http.postForm('/api/voice/stt', form, { timeoutMs: 120_000 });
   }
 }

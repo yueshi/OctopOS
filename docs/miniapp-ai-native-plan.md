@@ -77,7 +77,7 @@
 
 ### 2.3 这次计划不重复造的东西
 
-- **Agent 运行时**：复用 `AgentManager.stream`、harness、模型工厂、`UsageTracker`、HITL。
+- **Agent 运行时**：复用 harness、模型工厂、`UsageTracker`、HITL；Tier 0–2 由 `AppModelExecutor` 承载，Tier 3 才走 TurnExecutor（D2）。
 - **任务队列**：`light_app_tasks` 是任务状态表，不是新的全局事件总线；事件触发的任务复用 `infra/events`。
 - **权限内核**：复用 `infra/apps/access.py` 的 `authorize()`；任务只增加 action 和 task scope。
 - **工作区 I/O**：仍走 `HarnessAgent.workspace`。
@@ -99,7 +99,7 @@ AppTaskService（app 运行时：权限、任务类型、预算、审计、结�
 TaskRouter（按 task profile 选层级）
    ├── Tier 0：确定性执行（无 LLM）
    ├── Tier 1：单次模型调用 + 结构化输出
-   ├── Tier 2：受限 Agent（共享 AppTaskRuntime）
+   ├── Tier 2：受限 Agent（AppModelExecutor）
    └── Tier 3：owner expert / 专属 agent 接力（HITL）
    │
    ▼
@@ -156,6 +156,8 @@ AppService（CAS、行历史、PII、审计）
 | **Tier 2** | 跨行分析、线索富化、简单多步处理 | 受限 agent 回合，只绑 app 工具/声明服务 | 中 | `ai.agent_task` |
 | **Tier 3** | 行业研究、复杂内容生产、多系统操作 | owner expert / 专属 agent 接力，HITL | 高 | `ai.expert_task`（owner 开启） |
 
+> **2026-12-02 决策（D2）**：Tier 0–2 的执行器保持 `AppModelExecutor`（`AppTaskService` 内的受限模型/工具循环），**不迁移**到统一 TurnExecutor；Tier 3 才使用 TurnExecutor + `RunContext(task_thread, workspace=app)`。共享的是 JobRunner/Ledger，不是执行语义。详见 [async-execution-runtime-design.md](../design/async-execution-runtime-design.md) §2.3。
+
 ---
 
 ## 4. 工作流
@@ -195,7 +197,7 @@ AppService（CAS、行历史、PII、审计）
 | 任务模型 | `light_app_tasks`（049+）：task_id/status/input/result/error/actor/executor/model/attempts/lease/idempotency |
 | Profile | `infra/apps/task_types.py` 代码注册表；profile 版本化 + app pin |
 | Tier 1 | 单次模型调用 + JSON schema 校验 + 重试 + 写声明列 |
-| Tier 2 | 共享 `AppTaskRuntime`，复用 `AgentManager.stream`；三个窄工具；max rounds/tokens/timeout |
+| Tier 2 | `AppModelExecutor` 内的受限模型/工具循环（不迁 TurnExecutor）；三个窄工具；max rounds/tokens/timeout |
 | API/SDK | `POST/GET/cancel /apps/{id}/tasks`；`octopApp.runTask/getTask/cancelTask/onTaskChange` |
 | 治理 | 能力位 `ai.agent_task`（owner 开启）；公开链接默认关闭；审计 `miniapp.agent_task.*` |
 | 资源治理 | `usage_log` 加 `app_id/task_id/billing_subject/funding_source`；每任务预算 + 预扣/结算；`source='app_task'` |
@@ -441,7 +443,7 @@ cron、主动专家、团队 autopilot、事件触发的 `app.agent_turn`、后�
 
 - **Day 1–2**：两份 ADR（任务运行时、资金源/付款人）；选定审核场景与设计伙伴；定义 `pre_review` input/output schema。
 - **Day 3–5**：050 迁移 + `light_app_tasks` repo/service 骨架；任务 API 契约；前端任务卡 mock。
-- **Day 6–8**：`AppTaskRunner` + `AgentManager.stream` 接入 + 幂等/超时/租约；单测。
+- **Day 6–8**：`AppTaskRunner` + `AppModelExecutor` 接入（Tier 3 才用 TurnExecutor）+ 幂等/超时/租约；单测。
 - **Day 9–10**：SDK `runTask` + 宿主桥 + 集成测试；内部 demo（假模型即可）。
 - **并行**：P0 的调度/备份修复由另一名后端推进。
 

@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import {
+  StyleSheet,
+  Text,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { SvgXml } from "react-native-svg";
 
 import type { HttpClient } from "../core/api/http";
@@ -43,20 +49,12 @@ function paletteIndex(id: string): number {
   return hash % BACKGROUNDS.length;
 }
 
-export function AppIcon({
-  app,
-  httpClient,
-  scopeKey,
-  cacheNonce = 0,
-  size = 52,
-}: {
-  app: AppIconApp;
-  httpClient: HttpClient;
-  scopeKey: string;
-  /** Bump to refetch previews (pull-to-refresh). */
-  cacheNonce?: number;
-  size?: number;
-}) {
+function usePreviewSvg(
+  app: AppIconApp,
+  httpClient: HttpClient,
+  scopeKey: string,
+  cacheNonce: number,
+): string | null | undefined {
   const cacheKey = `${scopeKey}:${cacheNonce}:${app.app_id}`;
   const [svg, setSvg] = useState<string | null | undefined>(() =>
     PREVIEW_CACHE.has(cacheKey) ? PREVIEW_CACHE.get(cacheKey) : undefined,
@@ -85,6 +83,24 @@ export function AppIcon({
     };
   }, [app.app_id, app.has_preview, cacheKey, httpClient, svg]);
 
+  return svg;
+}
+
+export function AppIcon({
+  app,
+  httpClient,
+  scopeKey,
+  cacheNonce = 0,
+  size = 52,
+}: {
+  app: AppIconApp;
+  httpClient: HttpClient;
+  scopeKey: string;
+  /** Bump to refetch previews (pull-to-refresh). */
+  cacheNonce?: number;
+  size?: number;
+}) {
+  const svg = usePreviewSvg(app, httpClient, scopeKey, cacheNonce);
   const index = paletteIndex(app.app_id);
 
   return (
@@ -115,6 +131,38 @@ export function AppIcon({
   );
 }
 
+/**
+ * Wide preview used by the in-chat app card (same 1200:630 cover as the
+ * desktop card). Falls back to the app initial on the palette tint.
+ */
+export function AppCover({
+  app,
+  httpClient,
+  scopeKey,
+  cacheNonce = 0,
+  style,
+}: {
+  app: AppIconApp;
+  httpClient: HttpClient;
+  scopeKey: string;
+  cacheNonce?: number;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const svg = usePreviewSvg(app, httpClient, scopeKey, cacheNonce);
+  const index = paletteIndex(app.app_id);
+  return (
+    <View style={[styles.cover, { backgroundColor: BACKGROUNDS[index] }, style]}>
+      {svg ? (
+        <SvgXml xml={svg} width="100%" height="100%" preserveAspectRatio="xMidYMid slice" />
+      ) : (
+        <Text style={[styles.coverLetter, { color: FOREGROUNDS[index] }]}>
+          {(app.name || "?").slice(0, 1)}
+        </Text>
+      )}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   box: {
     alignItems: "center",
@@ -122,4 +170,12 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   letter: { fontWeight: "600" },
+  cover: {
+    width: "100%",
+    aspectRatio: 1200 / 630,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+  coverLetter: { fontSize: 42, fontWeight: "600" },
 });

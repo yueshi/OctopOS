@@ -1,3 +1,5 @@
+import { fetch as expoFetch } from 'expo/fetch';
+
 import { OctopApiError, parseApiError } from './errors';
 import { logConnection } from '../connection-log';
 import { decodeUtf8 } from './utf8';
@@ -106,6 +108,65 @@ export class HttpClient {
 
   delete<T>(path: string): Promise<T> {
     return this.request<T>(path, { method: 'DELETE' });
+  }
+
+  /**
+   * Authenticated request whose response body can be streamed (SSE).
+   *
+   * Uses `expo/fetch` because React Native's global fetch does not expose
+   * `response.body`. Callers own body consumption and there is no timeout —
+   * long-lived streams (HITL resume) must not be cut by the JSON default.
+   */
+  async streamRequest(
+    path: string,
+    options: {
+      method?: 'GET' | 'POST';
+      body?: unknown;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream, application/json',
+    };
+    if (this.options.clientVersion) {
+      headers['X-Client-Version'] = this.options.clientVersion;
+    }
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const token = await this.options.getToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    let response: Response;
+    try {
+      response = (await expoFetch(`${this.options.baseUrl}${path}`, {
+        method: options.method ?? 'POST',
+        headers,
+        body:
+          options.body === undefined ? undefined : JSON.stringify(options.body),
+        signal: options.signal,
+      })) as unknown as Response;
+    } catch (cause) {
+      if (options.signal?.aborted) {
+        throw new OctopApiError(0, 'ABORTED', 'request aborted');
+      }
+      throw new OctopApiError(0, 'NETWORK_ERROR', describeNetworkError(cause));
+    }
+    const renewed = response.headers.get('X-Octop-Access-Token');
+    if (renewed) {
+      await this.options.onTokenRenewed(renewed);
+    }
+    if (!response.ok) {
+      const text = decodeUtf8(new Uint8Array(await response.arrayBuffer()));
+      const parsed: unknown = text ? safeJsonParse(text) : null;
+      const error = parseApiError(response.status, parsed);
+      if (error.isAuthFailure) {
+        this.options.onUnauthorized();
+      }
+      throw error;
+    }
+    return response;
   }
 
   /**

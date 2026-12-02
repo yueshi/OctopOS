@@ -1,20 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  Animated,
-  Easing,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { useEffect, useRef } from "react";
+import { Animated, Easing, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 
 import { color } from "../theme";
 
-const MASCOTS = [
-  require("../../assets/mascot-peek.webp"),
-  require("../../assets/mascot-type.webp"),
-];
+const MASCOT = require("../../assets/mascot-peek.webp");
 const LOGO = require("../../assets/logo-horizontal-dark.png");
 
 function dotSequence(value: Animated.Value) {
@@ -33,47 +23,30 @@ function dotSequence(value: Animated.Value) {
   ]);
 }
 
+/**
+ * Quiet launch screen: a soft intro (fade + rise + scale) over the looping
+ * mascot, the horizontal logo, the tagline and a three-dot loader. The
+ * native splash crossfades into this via SplashScreen.setOptions; the auth
+ * gate owns the exit and its duration.
+ */
 export function BrandSplash() {
-  const [mascotIndex, setMascotIndex] = useState(0);
-  const float = useRef(new Animated.Value(0)).current;
-  const pulse = useRef(new Animated.Value(0)).current;
+  const intro = useRef(new Animated.Value(0)).current;
   const dot1 = useRef(new Animated.Value(0.25)).current;
   const dot2 = useRef(new Animated.Value(0.25)).current;
   const dot3 = useRef(new Animated.Value(0.25)).current;
 
   useEffect(() => {
-    const mascotLoop = Animated.loop(
-      Animated.parallel([
-        Animated.sequence([
-          Animated.timing(float, {
-            toValue: 1,
-            duration: 1700,
-            easing: Easing.inOut(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.timing(float, {
-            toValue: 0,
-            duration: 1700,
-            easing: Easing.inOut(Easing.quad),
-            useNativeDriver: true,
-          }),
-        ]),
-        Animated.sequence([
-          Animated.timing(pulse, {
-            toValue: 1,
-            duration: 900,
-            easing: Easing.inOut(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulse, {
-            toValue: 0,
-            duration: 900,
-            easing: Easing.inOut(Easing.quad),
-            useNativeDriver: true,
-          }),
-        ]),
-      ]),
-    );
+    const entrance = Animated.timing(intro, {
+      toValue: 1,
+      duration: 420,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    entrance.start();
+    return () => entrance.stop();
+  }, [intro]);
+
+  useEffect(() => {
     const dotsLoop = Animated.loop(
       Animated.stagger(150, [
         dotSequence(dot1),
@@ -81,64 +54,41 @@ export function BrandSplash() {
         dotSequence(dot3),
       ]),
     );
-    mascotLoop.start();
     dotsLoop.start();
-    return () => {
-      mascotLoop.stop();
-      dotsLoop.stop();
-    };
-  }, [dot1, dot2, dot3, float, pulse]);
-
-  const mascotY = float.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, -7],
-  });
-  const mascotScale = pulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 1.035],
-  });
-  const haloOpacity = pulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.18, 0.42],
-  });
-  const haloScale = pulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.95, 1.05],
-  });
+    return () => dotsLoop.stop();
+  }, [dot1, dot2, dot3]);
 
   return (
     <View style={styles.root}>
-      <View style={styles.glowTop} />
-      <View style={styles.glowBottom} />
-
-      <View style={styles.center}>
+      <Animated.View
+        style={[
+          styles.center,
+          {
+            opacity: intro,
+            transform: [
+              {
+                translateY: intro.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [10, 0],
+                }),
+              },
+              {
+                scale: intro.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.96, 1],
+                }),
+              },
+            ],
+          },
+        ]}
+      >
         <View style={styles.mascotWrap}>
-          <Animated.View
-            style={[
-              styles.halo,
-              { opacity: haloOpacity, transform: [{ scale: haloScale }] },
-            ]}
+          <Image
+            source={MASCOT}
+            style={styles.mascot}
+            contentFit="contain"
+            autoplay
           />
-          <Animated.View
-            style={{
-              transform: [{ translateY: mascotY }, { scale: mascotScale }],
-            }}
-          >
-            <Pressable
-              onPress={() =>
-                setMascotIndex((value) => (value + 1) % MASCOTS.length)
-              }
-              accessibilityLabel="换一个宠物动作"
-            >
-              <Image
-                source={MASCOTS[mascotIndex]}
-                style={styles.mascot}
-                contentFit="contain"
-                autoplay
-                transition={180}
-              />
-            </Pressable>
-          </Animated.View>
         </View>
 
         <Image source={LOGO} style={styles.logo} contentFit="contain" />
@@ -149,9 +99,7 @@ export function BrandSplash() {
           <Animated.View style={[styles.dot, { opacity: dot2 }]} />
           <Animated.View style={[styles.dot, { opacity: dot3 }]} />
         </View>
-      </View>
-
-      <Text style={styles.footer}>OctopOS</Text>
+      </Animated.View>
     </View>
   );
 }
@@ -163,40 +111,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  glowTop: {
-    position: "absolute",
-    top: -120,
-    right: -100,
-    width: 340,
-    height: 340,
-    borderRadius: 170,
-    backgroundColor: color.tealBright,
-    opacity: 0.1,
-  },
-  glowBottom: {
-    position: "absolute",
-    bottom: -130,
-    left: -110,
-    width: 320,
-    height: 320,
-    borderRadius: 160,
-    backgroundColor: "#F2B872",
-    opacity: 0.08,
-  },
   center: { alignItems: "center" },
   mascotWrap: {
     width: 152,
     height: 152,
     alignItems: "center",
     justifyContent: "center",
-  },
-  halo: {
-    position: "absolute",
-    width: 138,
-    height: 138,
-    borderRadius: 69,
-    borderWidth: 1,
-    borderColor: "rgba(13,148,136,0.28)",
   },
   mascot: { width: 132, height: 132 },
   logo: { width: 144, height: 48, marginTop: 2 },
@@ -212,12 +132,5 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 3,
     backgroundColor: color.teal,
-  },
-  footer: {
-    position: "absolute",
-    bottom: 42,
-    color: color.faint,
-    fontSize: 11,
-    letterSpacing: 5,
   },
 });

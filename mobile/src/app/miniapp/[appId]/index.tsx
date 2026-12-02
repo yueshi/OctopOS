@@ -34,7 +34,7 @@ export default function MiniAppRunScreen() {
         onInfo={() =>
           router.push({
             pathname: "/miniapp/[appId]/info",
-            params: { appId, name },
+            params: { appId },
           })
         }
       />

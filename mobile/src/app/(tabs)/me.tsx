@@ -25,21 +25,26 @@ function Row({
   icon,
   label,
   value,
-  caption,
   onPress,
+  onLongPress,
   right,
   valueColor,
+  last,
+  accessibilityLabel,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
   value: string;
-  caption?: string;
   onPress?: () => void;
+  onLongPress?: () => void;
   right?: React.ReactNode;
   valueColor?: string;
+  /** Last row in a card: drop the bottom hairline. */
+  last?: boolean;
+  accessibilityLabel?: string;
 }) {
   const body = (
-    <View style={styles.row}>
+    <View style={[styles.row, last ? styles.rowLast : null]}>
       <View style={styles.rowIcon}>
         <Ionicons name={icon} size={18} color={color.teal} />
       </View>
@@ -52,7 +57,6 @@ function Row({
         >
           {value}
         </Text>
-        {caption ? <Text style={styles.rowCaption}>{caption}</Text> : null}
       </View>
       {right ??
         (onPress ? (
@@ -63,7 +67,17 @@ function Row({
   if (!onPress) {
     return body;
   }
-  return <Pressable onPress={onPress}>{body}</Pressable>;
+  return (
+    <Pressable
+      onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={400}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+    >
+      {body}
+    </Pressable>
+  );
 }
 
 /** Portrait presets copied from dashboard/src/assets/avatars — keep in sync. */
@@ -190,7 +204,7 @@ export default function MeScreen() {
   const signOut = () => {
     Alert.alert(
       "退出登录",
-      "退出后需要重新登录；服务器地址会保留。",
+      "退出后需要重新登录；其他已保存账号会保留。",
       [
         { text: "取消", style: "cancel" },
         {
@@ -256,13 +270,18 @@ export default function MeScreen() {
         <View style={styles.card}>
           <Row
             icon="server-outline"
-            label="服务器"
-            value={baseUrl ?? "-"}
-            caption="点击复制地址"
-            onPress={() => void copyServer()}
+            label="账号与服务器"
+            value={
+              baseUrl
+                ? `@${user?.username ?? "-"} · ${baseUrl.replace(/^https?:\/\//, "")}`
+                : "-"
+            }
+            onPress={() => router.push("/accounts")}
+            onLongPress={() => void copyServer()}
+            accessibilityLabel="账号与服务器，长按复制服务器地址"
             right={
               <Ionicons
-                name={copied ? "checkmark-circle" : "copy-outline"}
+                name={copied ? "checkmark-circle" : "chevron-forward"}
                 size={18}
                 color={copied ? color.success : color.faint}
               />
@@ -286,6 +305,8 @@ export default function MeScreen() {
                   : color.muted
             }
             onPress={() => void checkHealth()}
+            accessibilityLabel="重新检测连接状态"
+            last
             right={
               health === "checking" ? (
                 <ActivityIndicator size="small" color={color.teal} />
@@ -305,6 +326,8 @@ export default function MeScreen() {
                 label="终端"
                 value="远程访问专家工作区 shell"
                 onPress={() => router.push("/terminal")}
+                accessibilityLabel="打开终端"
+                last
               />
             </View>
           </>
@@ -313,12 +336,11 @@ export default function MeScreen() {
         <Text style={styles.sectionTitle}>关于</Text>
         <View style={styles.card}>
           <Row icon="sparkles-outline" label="产品" value="智总管 · OctopOS" />
-          <Row icon="information-circle-outline" label="版本" value={version} />
           <Row
-            icon="shield-checkmark-outline"
-            label="WebView 沙箱演示"
-            value="Miniapp 沙箱与桥接回归"
-            onPress={() => router.push("/spike")}
+            icon="information-circle-outline"
+            label="版本"
+            value={version}
+            last
           />
         </View>
 
@@ -333,10 +355,6 @@ export default function MeScreen() {
             <Text style={styles.logoutText}>退出登录</Text>
           )}
         </Pressable>
-
-        <View style={styles.footer}>
-          <Text style={styles.footerText}>智总管 · OctopOS 移动端</Text>
-        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -420,10 +438,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  rowLast: { borderBottomWidth: 0 },
   rowBody: { flex: 1, minWidth: 0 },
   rowLabel: { fontSize: 14, color: color.ink, fontWeight: "500" },
   rowValue: { marginTop: 3, fontSize: 12, color: color.muted },
-  rowCaption: { marginTop: 3, fontSize: 10, color: color.faint },
   logout: {
     height: 48,
     borderRadius: radius.control,
@@ -436,10 +454,4 @@ const styles = StyleSheet.create({
   },
   logoutDisabled: { opacity: 0.6 },
   logoutText: { color: color.danger, fontSize: 16, fontWeight: "600" },
-  footer: { alignItems: "center", marginTop: 28 },
-  footerText: {
-    fontSize: 10,
-    color: color.faint,
-    letterSpacing: 0.8,
-  },
 });

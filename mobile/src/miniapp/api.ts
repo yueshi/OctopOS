@@ -1,5 +1,14 @@
 import type { HttpClient } from "../core/api/http";
-import type { AppDetail, AppSummary } from "./types";
+import type {
+  AppBindingSummary,
+  AppDetail,
+  AppEventSummary,
+  AppIngressSummary,
+  AppScheduleSummary,
+  AppServiceSummary,
+  AppSummary,
+  AppWebhookSummary,
+} from "./types";
 
 export async function listApps(httpClient: HttpClient): Promise<AppSummary[]> {
   const response = await httpClient.get<{ apps: AppSummary[] }>("/api/apps");
@@ -8,6 +17,67 @@ export async function listApps(httpClient: HttpClient): Promise<AppSummary[]> {
 
 export function getApp(httpClient: HttpClient, appId: string): Promise<AppDetail> {
   return httpClient.get(`/api/apps/${encodeURIComponent(appId)}`);
+}
+
+// ---------------------------------------------------------------------------
+// Owner-visible integration sub-resources (read-only on mobile)
+// ---------------------------------------------------------------------------
+
+const appPath = (appId: string) => `/api/apps/${encodeURIComponent(appId)}`;
+
+export async function listAppServices(
+  httpClient: HttpClient,
+  appId: string,
+): Promise<AppServiceSummary[]> {
+  const response = await httpClient.get<{ services: AppServiceSummary[] }>(
+    `${appPath(appId)}/services`,
+  );
+  return response.services ?? [];
+}
+
+export async function listAppBindings(
+  httpClient: HttpClient,
+  appId: string,
+): Promise<AppBindingSummary[]> {
+  const response = await httpClient.get<{ bindings: AppBindingSummary[] }>(
+    `${appPath(appId)}/bindings`,
+  );
+  return response.bindings ?? [];
+}
+
+export async function listAppEvents(
+  httpClient: HttpClient,
+  appId: string,
+  limit = 20,
+): Promise<AppEventSummary[]> {
+  const response = await httpClient.get<{ events: AppEventSummary[] }>(
+    `${appPath(appId)}/events?limit=${limit}`,
+  );
+  return response.events ?? [];
+}
+
+export function listAppWebhooks(
+  httpClient: HttpClient,
+  appId: string,
+): Promise<AppWebhookSummary[]> {
+  return httpClient.get(`${appPath(appId)}/webhooks`);
+}
+
+export function listAppIngress(
+  httpClient: HttpClient,
+  appId: string,
+): Promise<AppIngressSummary[]> {
+  return httpClient.get(`${appPath(appId)}/ingress`);
+}
+
+export async function listAppSchedules(
+  httpClient: HttpClient,
+  appId: string,
+): Promise<AppScheduleSummary[]> {
+  const response = await httpClient.get<{ schedules: AppScheduleSummary[] }>(
+    `${appPath(appId)}/schedules`,
+  );
+  return response.schedules ?? [];
 }
 
 /**

@@ -112,12 +112,12 @@ export function WebViewHost({
   /** Provided by the in-chat overlay; falls back to router navigation. */
   onClose?: () => void;
 }) {
-  const { baseUrl, user, httpClient } = useAuth();
+  const { baseUrl, user, httpClient, sessionScope } = useAuth();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  // Scope the cache to the signed-in user so an account switch cannot show a
+  // Scope the cache to the server + user so an account switch cannot show a
   // previous user's app page from memory.
-  const cacheKey = `${user?.id ?? "anon"}:${appId}`;
+  const cacheKey = `${sessionScope}:${appId}`;
 
   // Read once: reopening a cached app renders the page immediately instead of
   // flashing the loading skeleton.
@@ -352,7 +352,7 @@ export function WebViewHost({
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace("/(tabs)/miniapp");
+      router.replace("/miniapp");
     }
   }, [onClose, router]);
 
@@ -395,7 +395,7 @@ export function WebViewHost({
           <AppIcon
             app={loadingApp}
             httpClient={httpClient}
-            scopeKey={String(user?.id ?? "anon")}
+            scopeKey={sessionScope}
             size={64}
           />
           <Text style={styles.loadingName} numberOfLines={1}>

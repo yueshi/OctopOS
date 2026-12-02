@@ -28,7 +28,7 @@ export function LaunchGate({ children }: { children: ReactNode }) {
     }
     const animation = Animated.timing(opacity, {
       toValue: 0,
-      duration: 260,
+      duration: 280,
       useNativeDriver: true,
     });
     animation.start(({ finished }) => {
@@ -45,7 +45,20 @@ export function LaunchGate({ children }: { children: ReactNode }) {
       <StatusBar style="dark" />
       {visible ? (
         <Animated.View
-          style={[StyleSheet.absoluteFill, { opacity }]}
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              opacity,
+              transform: [
+                {
+                  scale: opacity.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [1.04, 1],
+                  }),
+                },
+              ],
+            },
+          ]}
           pointerEvents="auto"
         >
           <BrandSplash />

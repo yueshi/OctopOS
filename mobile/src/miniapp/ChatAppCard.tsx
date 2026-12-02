@@ -1,15 +1,15 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import Ionicons from "@expo/vector-icons/Ionicons";
 
 import type { HttpClient } from "../core/api/http";
 import { color, radius } from "../theme";
-import { AppIcon } from "./AppIcon";
+import { AppCover } from "./AppIcon";
 import type { AppCardData } from "./appCard";
 import type { MiniAppLaunch } from "./types";
 
 /**
- * Card for an `app_card` tool result inside a chat message. Tapping it opens
- * the MiniApp in the in-conversation overlay.
+ * The in-chat MiniApp card, matching the desktop `AppCard`: cover preview,
+ * name + row count, description and a full-width open action. Tapping the
+ * card opens the app in the in-conversation overlay.
  */
 export function ChatAppCard({
   card,
@@ -34,7 +34,7 @@ export function ChatAppCard({
       accessibilityRole="button"
       accessibilityLabel={`打开小程序 ${card.name}`}
     >
-      <AppIcon
+      <AppCover
         app={{
           app_id: card.app_id,
           name: card.name,
@@ -42,44 +42,70 @@ export function ChatAppCard({
         }}
         httpClient={httpClient}
         scopeKey={scopeKey}
-        size={46}
+        style={styles.cover}
       />
       <View style={styles.body}>
-        <Text style={styles.name} numberOfLines={1}>
-          {card.name}
-        </Text>
+        <View style={styles.titleRow}>
+          <Text style={styles.name} numberOfLines={1}>
+            {card.name}
+          </Text>
+          {typeof card.row_count === "number" ? (
+            <Text style={styles.rows}>{card.row_count} 行</Text>
+          ) : null}
+        </View>
         {card.description ? (
           <Text style={styles.description} numberOfLines={2}>
             {card.description}
           </Text>
         ) : null}
-        <Text style={styles.meta}>
-          {ready ? "小程序 · 点击打开" : "界面生成中，稍后可打开"}
-          {typeof card.row_count === "number" ? ` · ${card.row_count} 行数据` : ""}
-        </Text>
+        <View style={[styles.openBar, !ready && styles.openBarDisabled]}>
+          <Text style={[styles.openText, !ready && styles.openTextDisabled]}>
+            {ready ? "打开小程序" : "界面生成中"}
+          </Text>
+        </View>
       </View>
-      {ready ? (
-        <Ionicons name="chevron-forward" size={18} color={color.faint} />
-      ) : null}
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
+    width: "100%",
     marginVertical: 4,
-    padding: 10,
-    borderRadius: radius.row,
+    borderRadius: radius.card,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: color.line,
+    backgroundColor: color.surface,
+    overflow: "hidden",
+  },
+  pressed: { opacity: 0.86 },
+  cover: {
+    borderTopLeftRadius: radius.card,
+    borderTopRightRadius: radius.card,
+  },
+  body: { padding: 12, gap: 6 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  name: { flexShrink: 1, fontSize: 15, fontWeight: "600", color: color.ink },
+  rows: {
+    marginLeft: "auto",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radius.chip,
+    overflow: "hidden",
+    fontSize: 11,
+    color: color.muted,
     backgroundColor: color.surfaceMuted,
   },
-  pressed: { opacity: 0.82 },
-  body: { flex: 1, minWidth: 0, gap: 2 },
-  name: { fontSize: 14, fontWeight: "600", color: color.ink },
-  description: { fontSize: 12, lineHeight: 17, color: color.textSecondary },
-  meta: { fontSize: 11, color: color.muted },
+  description: { fontSize: 12, lineHeight: 18, color: color.textSecondary },
+  openBar: {
+    marginTop: 2,
+    height: 36,
+    borderRadius: radius.control,
+    backgroundColor: color.teal,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  openBarDisabled: { backgroundColor: color.surfaceMuted },
+  openText: { fontSize: 13, fontWeight: "600", color: color.white },
+  openTextDisabled: { color: color.muted },
 });

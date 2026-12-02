@@ -12,6 +12,8 @@ export interface PendingAttachment {
   /** Local file URI — thumbnail for images, unused for file chips. */
   uri: string;
   filename: string;
+  mime_type?: string;
+  size?: number;
   /** Drives chip chrome before the upload response arrives. */
   kind: 'image' | 'file';
   status: 'uploading' | 'ready' | 'failed';
@@ -36,6 +38,13 @@ export type UserContentBlock =
       workspace_path: string;
     };
 
+function mediaKind(mediaType: string): TurnAttachment['type'] {
+  if (mediaType.startsWith('image/')) return 'image';
+  if (mediaType.startsWith('video/')) return 'video';
+  if (mediaType.startsWith('audio/')) return 'audio';
+  return 'file';
+}
+
 /** Maps the upload response to the content block a `user_turn` references. */
 export function toTurnAttachment(
   result: UploadResult,
@@ -43,7 +52,7 @@ export function toTurnAttachment(
 ): TurnAttachment {
   const preview = result.url || result.access_url;
   return {
-    type: result.media_type.startsWith('image/') ? 'image' : 'file',
+    type: mediaKind(result.media_type),
     workspace_path: result.workspace_path,
     filename: result.filename,
     media_type: result.media_type,
@@ -93,7 +102,11 @@ export function turnAttachmentsFromInbound(
     return undefined;
   }
   return inbound.map(item => {
-    const kind = item.kind === 'image' || item.media_type.startsWith('image/') ? 'image' : 'file';
+    const kind = item.media_type
+      ? mediaKind(item.media_type)
+      : item.kind === 'image'
+        ? 'image'
+        : 'file';
     return {
       type: kind,
       workspace_path: item.workspace_path,

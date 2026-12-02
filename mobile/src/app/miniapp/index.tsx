@@ -21,6 +21,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { Redirect, useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { ScreenHeader } from "../../components/ScreenHeader";
 import { loginErrorMessage, useAuth } from "../../features/auth";
 import { AppIcon } from "../../miniapp/AppIcon";
 import { listApps } from "../../miniapp/api";
@@ -33,13 +34,13 @@ const FILTERS: { key: FilterKey; label: string }[] = [
   { key: "all", label: "全部" },
   { key: "mine", label: "我的" },
   { key: "shared", label: "共享" },
-  { key: "agent", label: "Agent" },
+  { key: "agent", label: "托管" },
 ];
 
 const RECENT_LIMIT = 5;
 
 export default function MiniAppScreen() {
-  const { ready, user, httpClient } = useAuth();
+  const { ready, user, httpClient, sessionScope } = useAuth();
   const router = useRouter();
 
   const [apps, setApps] = useState<AppSummary[]>([]);
@@ -52,7 +53,7 @@ export default function MiniAppScreen() {
   const [previewNonce, setPreviewNonce] = useState(0);
   const loadedRef = useRef(false);
 
-  const scopeKey = String(user?.id ?? "anon");
+  const scopeKey = sessionScope;
   const recentKey = `octop.recentApps.${scopeKey}`;
 
   const load = useCallback(
@@ -211,17 +212,13 @@ export default function MiniAppScreen() {
 
   const header = (
     <View>
-      <View style={styles.titleRow}>
-        <Text style={styles.title}>小程序</Text>
-      </View>
-
       <View style={styles.searchWrap}>
         <Ionicons name="search-outline" size={17} color={color.faint} />
         <TextInput
           style={styles.searchInput}
           value={query}
           onChangeText={setQuery}
-          placeholder="搜索名称 / 描述 / 归属 / Agent"
+          placeholder="搜索小程序"
           placeholderTextColor={color.faint}
           autoCapitalize="none"
           autoCorrect={false}
@@ -258,7 +255,7 @@ export default function MiniAppScreen() {
         })}
       </ScrollView>
 
-      {filter === "all" && !query && recentApps.length > 0 ? (
+      {filter === "all" && !query.trim() && recentApps.length > 0 ? (
         <View style={styles.recent}>
           <View style={styles.recentTitleRow}>
             <Ionicons name="time-outline" size={13} color={color.muted} />
@@ -292,15 +289,20 @@ export default function MiniAppScreen() {
         </View>
       ) : null}
 
-      <View style={styles.sectionRow}>
-        <Text style={styles.sectionTitle}>{sectionLabel}</Text>
-        <Text style={styles.sectionCount}>{visible.length}</Text>
-      </View>
+      {filter !== "all" || query.trim() ? (
+        <View style={styles.sectionRow}>
+          <Text style={styles.sectionTitle}>
+            {query.trim() ? "搜索结果" : sectionLabel}
+          </Text>
+          <Text style={styles.sectionCount}>{visible.length}</Text>
+        </View>
+      ) : null}
     </View>
   );
 
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
+      <ScreenHeader title="小程序" />
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator color={color.teal} />
@@ -348,7 +350,7 @@ export default function MiniAppScreen() {
                 {!apps.length ? (
                   <Pressable
                     style={styles.primary}
-                    onPress={() => router.navigate("/(tabs)/experts")}
+                    onPress={() => router.push("/experts")}
                   >
                     <Text style={styles.primaryText}>去专家页创建</Text>
                   </Pressable>
@@ -378,11 +380,14 @@ export default function MiniAppScreen() {
                       <Text style={styles.readonly}>只读</Text>
                     ) : null}
                   </View>
-                  <Text style={styles.description} numberOfLines={2}>
-                    {item.description || "—"}
-                  </Text>
+                  {item.description ? (
+                    <Text style={styles.description} numberOfLines={1}>
+                      {item.description}
+                    </Text>
+                  ) : null}
                   <Text style={styles.meta} numberOfLines={1}>
-                    {metaLabel(item, ownerOf(item))} · {item.row_count} 行
+                    {item.agent_name || metaLabel(item, ownerOf(item))} ·{" "}
+                    {item.row_count} 行
                   </Text>
                 </View>
                 <Ionicons name="chevron-forward" size={18} color={color.faint} />
@@ -400,7 +405,7 @@ function metaLabel(app: AppSummary, owner: FilterKey): string {
     return "我的";
   }
   if (owner === "agent") {
-    return "Agent";
+    return "托管";
   }
   return "共享";
 }
@@ -411,14 +416,12 @@ const styles = StyleSheet.create({
     height: 48,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 16,
   },
   title: { fontSize: 17, fontWeight: "600", color: color.ink },
   searchWrap: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    marginHorizontal: 16,
     paddingHorizontal: 12,
     height: 42,
     borderRadius: radius.row,
@@ -427,7 +430,7 @@ const styles = StyleSheet.create({
     borderColor: color.line,
   },
   searchInput: { flex: 1, fontSize: 14, color: color.ink },
-  filters: { paddingHorizontal: 16, paddingVertical: 12, gap: 8 },
+  filters: { paddingVertical: 12, gap: 8 },
   chip: {
     paddingHorizontal: 14,
     paddingVertical: 7,
@@ -439,17 +442,16 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: color.teal, borderColor: color.teal },
   chipText: { fontSize: 12, color: color.textSecondary },
   chipTextActive: { color: color.white, fontWeight: "600" },
-  recent: { marginBottom: 4 },
+  recent: { marginBottom: 6 },
   recentTitleRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 20,
     paddingTop: 2,
     paddingBottom: 8,
   },
   sectionTitle: { fontSize: 12, color: color.muted },
-  recentRow: { paddingHorizontal: 16, gap: 12 },
+  recentRow: { gap: 12 },
   recentItem: { width: 64, alignItems: "center" },
   recentName: {
     marginTop: 5,
@@ -462,8 +464,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 8,
     paddingBottom: 8,
   },
   sectionCount: { fontSize: 11, color: color.faint },
@@ -476,8 +477,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.row,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: color.line,
-    padding: 14,
-    marginBottom: 10,
+    padding: 12,
+    marginBottom: 8,
   },
   rowBody: { flex: 1, minWidth: 0 },
   rowTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
@@ -490,8 +491,8 @@ const styles = StyleSheet.create({
     paddingVertical: 1,
     borderRadius: 6,
   },
-  description: { marginTop: 4, fontSize: 12, color: color.muted, lineHeight: 17 },
-  meta: { marginTop: 6, fontSize: 11, color: color.faint },
+  description: { marginTop: 3, fontSize: 12, color: color.muted, lineHeight: 17 },
+  meta: { marginTop: 4, fontSize: 11, color: color.faint },
   fill: { flex: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   banner: {

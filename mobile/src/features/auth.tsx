@@ -16,6 +16,12 @@ import { OctopApiError } from "../core/api/errors";
 import { HttpClient } from "../core/api/http";
 import type { AgentSummary, OctopUser } from "../core/api/types";
 import { normalizeBaseUrl } from "../core/api/urls";
+import {
+  deleteAccountToken,
+  getAccountToken,
+  recordLogin,
+  setAccountToken,
+} from "./server-store";
 import { storage, StorageKeys } from "./secure-storage";
 
 /** Shown in server logs; keep in sync with app.json `expo.version`. */
@@ -35,6 +41,19 @@ export interface InviteInput {
   displayName?: string;
 }
 
+/** What a successful sign-in hands back, for post-login navigation probes. */
+export interface LoginOutcome {
+  user: OctopUser;
+  accessToken: string;
+  baseUrl: string;
+}
+
+/**
+ * Result of a saved-account switch.
+ * ``expired`` means the stored token was rejected and has been deleted.
+ */
+export type SwitchAccountResult = "ok" | "missing" | "expired";
+
 interface AuthContextValue {
   ready: boolean;
   baseUrl: string | null;
@@ -43,8 +62,14 @@ interface AuthContextValue {
   sessionExpired: boolean;
   httpClient: HttpClient;
   sessionGeneration: number;
-  login: (input: LoginInput) => Promise<void>;
-  redeemInvite: (input: InviteInput) => Promise<void>;
+  /** Cache scope for per-server/user data: ``baseUrl|userId``. */
+  sessionScope: string;
+  login: (input: LoginInput) => Promise<LoginOutcome>;
+  redeemInvite: (input: InviteInput) => Promise<LoginOutcome>;
+  switchAccount: (
+    baseUrl: string,
+    userId: string,
+  ) => Promise<SwitchAccountResult>;
   logout: () => Promise<void>;
   dropSession: () => void;
   clearSessionExpired: () => void;
@@ -66,9 +91,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // The token is read inside async request paths; keeping it in a ref keeps the
   // HttpClient identity stable across sliding renewals.
   const tokenRef = useRef<string | null>(null);
+  // Identity of the active saved account, so renewals hit the right token key.
+  const accountRef = useRef<{ userId: string } | null>(null);
 
   const dropSession = useCallback(() => {
     const hadSession = tokenRef.current !== null;
+    const account = accountRef.current;
+    accountRef.current = null;
     tokenRef.current = null;
     setToken(null);
     setUser(null);
@@ -77,6 +106,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     setSessionGeneration((value) => value + 1);
     void storage.delete(StorageKeys.accessToken);
+    if (account) {
+      void deleteAccountToken(account.userId);
+    }
   }, []);
 
   const clearSessionExpired = useCallback(() => setSessionExpired(false), []);
@@ -85,6 +117,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     tokenRef.current = value;
     setToken(value);
     await storage.set(StorageKeys.accessToken, value);
+    const account = accountRef.current;
+    if (account) {
+      await setAccountToken(account.userId, value).catch(() => undefined);
+    }
   }, []);
 
   const httpClient = useMemo(
@@ -101,6 +137,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const applySession = useCallback(
     async (nextBaseUrl: string, nextToken: string, nextUser: OctopUser) => {
+      const userId = String(nextUser.id);
+      accountRef.current = { userId };
       tokenRef.current = nextToken;
       setBaseUrl(nextBaseUrl);
       setToken(nextToken);
@@ -111,6 +149,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         storage.set(StorageKeys.baseUrl, nextBaseUrl),
         storage.set(StorageKeys.accessToken, nextToken),
       ]);
+      // Persistence failures must not block sign-in (risk: storage desync).
+      void recordLogin({
+        url: nextBaseUrl,
+        userId,
+        username: nextUser.username,
+        displayName: nextUser.display_name,
+        token: nextToken,
+      }).catch(() => undefined);
     },
     [],
   );
@@ -154,8 +200,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const me = await new AuthApi(client).me();
         if (!cancelled) {
-          setToken(storedToken);
+          // A sliding renewal during the validation wins over the stored token.
+          const latest = tokenRef.current ?? storedToken;
+          accountRef.current = { userId: String(me.id) };
+          setToken(latest);
           setUser(me);
+          // Migrate the restored single session into a saved account.
+          void recordLogin({
+            url: storedBaseUrl,
+            userId: String(me.id),
+            username: me.username,
+            displayName: me.display_name,
+            token: latest,
+          }).catch(() => undefined);
         }
       } catch {
         // Auth failures clear the token above; network failures keep it for a
@@ -191,6 +248,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       await applySession(nextBaseUrl, result.access_token, result.user);
       console.log("[auth] login ok", result.user.username);
+      return {
+        user: result.user,
+        accessToken: result.access_token,
+        baseUrl: nextBaseUrl,
+      };
     },
     [applySession, persistRenewedToken],
   );
@@ -220,6 +282,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       await applySession(nextBaseUrl, result.access_token, result.user);
       console.log("[auth] invite ok", result.user.username);
+      return {
+        user: result.user,
+        accessToken: result.access_token,
+        baseUrl: nextBaseUrl,
+      };
     },
     [applySession, persistRenewedToken],
   );
@@ -230,13 +297,68 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Stateless JWT: local sign-out still succeeds if the call fails.
     }
+    const account = accountRef.current;
+    accountRef.current = null;
     await storage.delete(StorageKeys.accessToken);
+    if (account) {
+      await deleteAccountToken(account.userId);
+    }
     tokenRef.current = null;
     setToken(null);
     setUser(null);
     setSessionExpired(false);
     setSessionGeneration((value) => value + 1);
   }, [httpClient]);
+
+  const switchAccount = useCallback(
+    async (
+      nextBaseUrl: string,
+      userId: string,
+    ): Promise<SwitchAccountResult> => {
+      const normalized = normalizeBaseUrl(nextBaseUrl);
+      const stored = await getAccountToken(userId);
+      if (!stored) {
+        return "missing";
+      }
+      // Temp client: a 401 must never drop the current session, and a renewed
+      // token belongs to the target account, not the active one.
+      let current = stored;
+      const client = new HttpClient({
+        baseUrl: normalized,
+        clientVersion: CLIENT_VERSION,
+        getToken: async () => current,
+        onTokenRenewed: async (renewed) => {
+          current = renewed;
+          await setAccountToken(userId, renewed).catch(() => undefined);
+        },
+        onUnauthorized: () => {
+          void deleteAccountToken(userId);
+        },
+      });
+      let me: OctopUser;
+      try {
+        me = await new AuthApi(client).me();
+      } catch (error) {
+        if (error instanceof OctopApiError && error.isAuthFailure) {
+          return "expired";
+        }
+        throw error;
+      }
+      if (String(me.id) !== userId) {
+        // Stale metadata (e.g. the server database was reset).
+        void deleteAccountToken(userId);
+        return "expired";
+      }
+      await applySession(normalized, current, me);
+      return "ok";
+    },
+    [applySession],
+  );
+
+  const sessionScope = useMemo(
+    () => `${baseUrl ?? ""}|${user ? String(user.id) : "anon"}`,
+    [baseUrl, user],
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -247,8 +369,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionExpired,
       httpClient,
       sessionGeneration,
+      sessionScope,
       login,
       redeemInvite,
+      switchAccount,
       logout,
       dropSession,
       clearSessionExpired,
@@ -261,8 +385,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionExpired,
       httpClient,
       sessionGeneration,
+      sessionScope,
       login,
       redeemInvite,
+      switchAccount,
       logout,
       dropSession,
       clearSessionExpired,

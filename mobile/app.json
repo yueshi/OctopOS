@@ -2,17 +2,19 @@
   "expo": {
     "name": "智总管",
     "slug": "octopmobile",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "orientation": "portrait",
     "scheme": "octopmobile",
     "userInterfaceStyle": "light",
     "icon": "./assets/icon.png",
     "android": {
       "package": "com.yueshi.octopmobile",
-      "versionCode": 1,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#F7F7F5"
+        "backgroundImage": "./assets/adaptive-background.png",
+        "backgroundColor": "#0F766E",
+        "monochromeImage": "./assets/adaptive-icon.png"
       }
     },
     "ios": {
@@ -26,12 +28,34 @@
         "expo-splash-screen",
         {
           "image": "./assets/logo-horizontal-dark.png",
-          "imageWidth": 220,
+          "imageWidth": 144,
           "resizeMode": "contain",
           "backgroundColor": "#F7F7F5"
         }
       ],
-      "expo-image"
+      "expo-image",
+      "expo-sharing",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许智总管选择照片作为对话附件",
+          "cameraPermission": "允许智总管拍照作为对话附件"
+        }
+      ],
+      "expo-video",
+      "expo-audio",
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "允许智总管读取和写入设备日历"
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "允许智总管读取设备联系人"
+        }
+      ]
     ],
     "extra": {
       "router": {

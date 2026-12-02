@@ -11,17 +11,17 @@
  */
 
 export type DeviceToolName =
-  | 'calendar.list_events'
-  | 'calendar.create_event'
-  | 'calendar.update_event'
-  | 'calendar.delete_event'
-  | 'contacts.search'
-  | 'phone.dial'
-  | 'phone.call'
-  | 'sms.compose'
-  | 'sms.read'
-  | 'sms.send'
-  | 'mail.compose';
+  | 'device_calendar_events'
+  | 'device_calendar_create_event'
+  | 'device_calendar_update_event'
+  | 'device_calendar_delete_event'
+  | 'device_contacts_search'
+  | 'device_phone_dial'
+  | 'device_phone_call'
+  | 'device_sms_compose'
+  | 'device_sms_read'
+  | 'device_sms_send'
+  | 'device_mail_compose';
 
 export interface ListEventsInput {
   /** Window length in days from now (1..30). Defaults to 7. */
@@ -39,7 +39,7 @@ export interface CreateEventInput {
 }
 
 export interface UpdateEventInput {
-  /** Event id from calendar.list_events. */
+  /** Event id from device_calendar_events. */
   id: string;
   title?: string;
   start?: string;
@@ -151,14 +151,14 @@ function schema(
 
 export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
   {
-    name: 'calendar.list_events',
+    name: 'device_calendar_events',
     description:
       "Read the user's device calendar events within a window of days from now. Returns title, start/end epoch ms, all-day flag and location. Read-only.",
     inputSchema: schema({ days: { ...NUMBER, minimum: 1, maximum: 30 } }),
     requiresConfirmation: false,
   },
   {
-    name: 'calendar.create_event',
+    name: 'device_calendar_create_event',
     description:
       "Create an event on the user's device calendar. The thread shows an inline approval card before it runs.",
     inputSchema: schema(
@@ -175,9 +175,9 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
     requiresConfirmation: true,
   },
   {
-    name: 'calendar.update_event',
+    name: 'device_calendar_update_event',
     description:
-      "Update an existing event on the user's device calendar by the id returned from calendar.list_events. Only the provided fields change. The thread shows an inline approval card before it runs.",
+      "Update an existing event on the user's device calendar by the id returned from device_calendar_events. Only the provided fields change. The thread shows an inline approval card before it runs.",
     inputSchema: schema(
       {
         id: STRING,
@@ -193,14 +193,14 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
     requiresConfirmation: true,
   },
   {
-    name: 'calendar.delete_event',
+    name: 'device_calendar_delete_event',
     description:
-      "Delete an event from the user's device calendar by the id returned from calendar.list_events. The thread shows an inline approval card before it runs.",
+      "Delete an event from the user's device calendar by the id returned from device_calendar_events. The thread shows an inline approval card before it runs.",
     inputSchema: schema({ id: STRING }, ['id']),
     requiresConfirmation: true,
   },
   {
-    name: 'contacts.search',
+    name: 'device_contacts_search',
     description:
       "Search the user's device address book by name substring; returns name, phone numbers and emails. Read-only.",
     inputSchema: schema({
@@ -210,28 +210,28 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
     requiresConfirmation: false,
   },
   {
-    name: 'phone.dial',
+    name: 'device_phone_dial',
     description:
       'Open the OS dialer pre-filled with a number; the user places the call. Never dials silently. Inline approval card first.',
     inputSchema: schema({ number: STRING }, ['number']),
     requiresConfirmation: true,
   },
   {
-    name: 'phone.call',
+    name: 'device_phone_call',
     description:
       "Place a phone call directly from the user's device (Android only). The thread shows an inline approval card with the number before the call is placed.",
     inputSchema: schema({ number: STRING }, ['number']),
     requiresConfirmation: true,
   },
   {
-    name: 'sms.compose',
+    name: 'device_sms_compose',
     description:
       'Open the OS messaging composer pre-filled with a number and optional body; the user sends it. Inline approval card first.',
     inputSchema: schema({ number: STRING, body: STRING }, ['number']),
     requiresConfirmation: true,
   },
   {
-    name: 'sms.read',
+    name: 'device_sms_read',
     description:
       "Read recent SMS messages on the user's device (Android only), newest first, across inbox and sent. Optional query filters by sender number or body substring. Returns address, body, epoch-ms date and inbox/sent type. Read-only.",
     inputSchema: schema({
@@ -241,14 +241,14 @@ export const DEVICE_TOOL_SPECS: DeviceToolSpec[] = [
     requiresConfirmation: false,
   },
   {
-    name: 'sms.send',
+    name: 'device_sms_send',
     description:
       "Send an SMS directly from the user's device (Android only). The thread shows an inline approval card with the number and full body before it is sent.",
     inputSchema: schema({ number: STRING, body: STRING }, ['number', 'body']),
     requiresConfirmation: true,
   },
   {
-    name: 'mail.compose',
+    name: 'device_mail_compose',
     description:
       'Open the OS mail composer pre-filled with recipient, subject and body; the user sends it. Inline approval card first.',
     inputSchema: schema({ to: STRING, subject: STRING, body: STRING }, ['to']),
@@ -283,12 +283,12 @@ export function validateDeviceToolInput(name: DeviceToolName, input: unknown): s
     return 'input must be an object';
   }
   switch (name) {
-    case 'calendar.list_events':
+    case 'device_calendar_events':
       if (rec.days !== undefined && num(rec.days, 1, 30) === null) {
         return 'days must be a number in 1..30';
       }
       return null;
-    case 'calendar.create_event': {
+    case 'device_calendar_create_event': {
       if (!str(rec.title)) {
         return 'title is required';
       }
@@ -304,7 +304,7 @@ export function validateDeviceToolInput(name: DeviceToolName, input: unknown): s
       }
       return null;
     }
-    case 'calendar.update_event': {
+    case 'device_calendar_update_event': {
       if (!str(rec.id)) {
         return 'id is required';
       }
@@ -322,22 +322,22 @@ export function validateDeviceToolInput(name: DeviceToolName, input: unknown): s
       }
       return null;
     }
-    case 'calendar.delete_event':
+    case 'device_calendar_delete_event':
       if (!str(rec.id)) {
         return 'id is required';
       }
       return null;
-    case 'contacts.search':
+    case 'device_contacts_search':
       if (rec.limit !== undefined && num(rec.limit, 1, 50) === null) {
         return 'limit must be a number in 1..50';
       }
       return null;
-    case 'sms.read':
+    case 'device_sms_read':
       if (rec.limit !== undefined && num(rec.limit, 1, 100) === null) {
         return 'limit must be a number in 1..100';
       }
       return null;
-    case 'sms.send':
+    case 'device_sms_send':
       if (!str(rec.number)) {
         return 'number is required';
       }
@@ -345,14 +345,14 @@ export function validateDeviceToolInput(name: DeviceToolName, input: unknown): s
         return 'body is required';
       }
       return null;
-    case 'phone.call':
-    case 'phone.dial':
-    case 'sms.compose':
+    case 'device_phone_call':
+    case 'device_phone_dial':
+    case 'device_sms_compose':
       if (!str(rec.number)) {
         return 'number is required';
       }
       return null;
-    case 'mail.compose':
+    case 'device_mail_compose':
       if (!str(rec.to)) {
         return 'to is required';
       }
@@ -365,9 +365,9 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
   const run = (name: DeviceToolName, input: unknown): Promise<unknown> => {
     const rec = asRecord(input) ?? {};
     switch (name) {
-      case 'calendar.list_events':
+      case 'device_calendar_events':
         return handlers.listEvents({ days: num(rec.days, 1, 30) ?? undefined });
-      case 'calendar.create_event':
+      case 'device_calendar_create_event':
         return handlers.createEvent({
           title: str(rec.title) ?? '',
           start: str(rec.start) ?? '',
@@ -376,10 +376,10 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
           location: str(rec.location) ?? undefined,
           notes: str(rec.notes) ?? undefined,
         });
-      case 'calendar.update_event': {
+      case 'device_calendar_update_event': {
         const handler = handlers.updateEvent;
         if (!handler) {
-          throw new Error('calendar.update_event unsupported on this platform');
+          throw new Error('device_calendar_update_event unsupported on this platform');
         }
         return handler({
           id: str(rec.id) ?? '',
@@ -391,50 +391,50 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
           notes: str(rec.notes) ?? undefined,
         });
       }
-      case 'calendar.delete_event': {
+      case 'device_calendar_delete_event': {
         const handler = handlers.deleteEvent;
         if (!handler) {
-          throw new Error('calendar.delete_event unsupported on this platform');
+          throw new Error('device_calendar_delete_event unsupported on this platform');
         }
         return handler({ id: str(rec.id) ?? '' });
       }
-      case 'contacts.search':
+      case 'device_contacts_search':
         return handlers.searchContacts({
           query: str(rec.query) ?? undefined,
           limit: num(rec.limit, 1, 50) ?? undefined,
         });
-      case 'phone.dial':
+      case 'device_phone_dial':
         return handlers.dial({ number: str(rec.number) ?? '' });
-      case 'phone.call': {
+      case 'device_phone_call': {
         const handler = handlers.call;
         if (!handler) {
-          throw new Error('phone.call unsupported on this platform');
+          throw new Error('device_phone_call unsupported on this platform');
         }
         return handler({ number: str(rec.number) ?? '' });
       }
-      case 'sms.compose':
+      case 'device_sms_compose':
         return handlers.composeSms({
           number: str(rec.number) ?? '',
           body: str(rec.body) ?? undefined,
         });
-      case 'sms.read': {
+      case 'device_sms_read': {
         const handler = handlers.readSms;
         if (!handler) {
-          throw new Error('sms.read unsupported on this platform');
+          throw new Error('device_sms_read unsupported on this platform');
         }
         return handler({
           query: str(rec.query) ?? undefined,
           limit: num(rec.limit, 1, 100) ?? undefined,
         });
       }
-      case 'sms.send': {
+      case 'device_sms_send': {
         const handler = handlers.sendSms;
         if (!handler) {
-          throw new Error('sms.send unsupported on this platform');
+          throw new Error('device_sms_send unsupported on this platform');
         }
         return handler({ number: str(rec.number) ?? '', body: str(rec.body) ?? '' });
       }
-      case 'mail.compose':
+      case 'device_mail_compose':
         return handlers.composeMail({
           to: str(rec.to) ?? '',
           subject: str(rec.subject) ?? undefined,
@@ -444,15 +444,15 @@ export function createDeviceToolRegistry(handlers: DeviceToolHandlers): DeviceTo
   };
   const hasHandler = (name: DeviceToolName): boolean => {
     switch (name) {
-      case 'calendar.update_event':
+      case 'device_calendar_update_event':
         return handlers.updateEvent !== undefined;
-      case 'calendar.delete_event':
+      case 'device_calendar_delete_event':
         return handlers.deleteEvent !== undefined;
-      case 'sms.read':
+      case 'device_sms_read':
         return handlers.readSms !== undefined;
-      case 'sms.send':
+      case 'device_sms_send':
         return handlers.sendSms !== undefined;
-      case 'phone.call':
+      case 'device_phone_call':
         return handlers.call !== undefined;
       default:
         return true;

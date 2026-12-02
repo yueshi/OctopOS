@@ -42,10 +42,10 @@ export class AgentsApi {
   upload(
     agentId: string,
     file: Blob,
-    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { signal?: AbortSignal; timeoutMs?: number; filename?: string } = {},
   ): Promise<UploadResult> {
     const form = new FormData();
-    form.append('file', file);
+    form.append('file', file, options.filename);
     return this.http.postForm(`/api/agents/${agentId}/upload`, form, {
       signal: options.signal,
       // Large images on slow uplinks need more than the 60s default.

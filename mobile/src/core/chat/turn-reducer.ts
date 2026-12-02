@@ -4,18 +4,32 @@
  */
 
 import type { ServerFrame, TurnAttachment } from '../api/types';
+import { attachmentFromFrame, sameAttachment } from './attachments';
+import {
+  parseHitlRequest,
+  type AskQuestion,
+  type HitlActionRequest,
+  type HitlResolution,
+  type HitlReviewConfig,
+} from './hitl';
 import {
   applyProcessFrame,
   emptyProcessCounts,
   type CountableFrame,
   type ProcessCountState,
 } from './process-counts';
+import {
+  mergeHistoryTurns,
+  mergeRefreshedHistory,
+  prependTurns,
+} from './history';
 import { appendReasoning, appendToolCall, type ProcessStep } from './process-steps';
 import {
   appendThinking as appendTimelineThinking,
   appendTimelineText,
   appendToolCall as appendTimelineToolCall,
   applyToolResult,
+  parseToolResultFrame,
   type ChatTimelineItem,
 } from './timeline';
 
@@ -26,6 +40,12 @@ export type ChatTurn =
       id: string;
       text: string;
       timeline?: ChatTimelineItem[];
+      /** Images/files the agent pushed during this turn. */
+      attachments?: TurnAttachment[];
+      /** Files this reply wrote or edited (history stamp). */
+      editedFiles?: string[];
+      /** Server-side message id (history); keys file checkpoints. */
+      serverId?: string;
     }
   | {
       kind: 'error';
@@ -34,12 +54,33 @@ export type ChatTurn =
       retryText?: string;
       retryAttachments?: TurnAttachment[];
     }
-  | { kind: 'hitl'; id: string; pendingId: string; summary: string; detail?: string };
+  | {
+      kind: 'hitl';
+      id: string;
+      pendingId: string;
+      summary: string;
+      detail?: string;
+      actions: HitlActionRequest[];
+      questions: AskQuestion[];
+      status: 'pending' | 'approved' | 'rejected';
+      resolution?: HitlResolution;
+      message?: string;
+      /** Set when the pause is a device-tool approval, not server HITL. */
+      deviceCall?: { callId: string; name: string; input: unknown };
+    };
 
 export interface HitlPending {
   pendingId: string;
+  threadId?: string;
   summary: string;
   detail?: string;
+  actions: HitlActionRequest[];
+  reviewConfigs: HitlReviewConfig[];
+  questions: AskQuestion[];
+  /** True while the resume request is in flight. */
+  submitting?: boolean;
+  /** Last resume failure; the card stays actionable. */
+  error?: string;
   /** Set when the pause is a device-tool approval, not server HITL. */
   deviceCall?: { callId: string; name: string; input: unknown };
 }
@@ -71,12 +112,27 @@ export type ChatTurnAction =
       process?: ProcessCountState;
       /** Precomputed trace from the replayed messages; derived when omitted. */
       trace?: ProcessStep[];
+      /** Server reports a turn still streaming for this thread. */
+      turnActive?: boolean;
+    }
+  | {
+      type: 'historyPrepended';
+      threadId: string;
+      turns: ChatTurn[];
+    }
+  | {
+      type: 'historyRefreshed';
+      threadId: string;
+      turns: ChatTurn[];
+      turnActive?: boolean;
     }
   | {
       type: 'userSend';
       text: string;
       attachments?: TurnAttachment[];
     }
+  /** Retrying a failed send: the optimistic user turn is already on screen. */
+  | { type: 'resendStarted' }
   | {
       type: 'sendFailed';
       retryText: string;
@@ -92,6 +148,7 @@ export type ChatTurnAction =
       frame: ServerFrame;
       defaults: { hitlTitle: string; sendFailed: string };
     }
+  | { type: 'hitlSubmitting' }
   | { type: 'hitlDecide' }
   | { type: 'hitlFailed'; message: string }
   | {
@@ -247,69 +304,6 @@ function clearBusy(state: ChatTurnState): ChatTurnState {
   };
 }
 
-function hitlSummary(
-  request: { pending_id: string; [key: string]: unknown },
-  fallback: string,
-): { summary: string; detail?: string } {
-  let summary = fallback;
-  if (typeof request.message === 'string' && request.message.trim()) {
-    summary = request.message;
-  } else if (typeof request.description === 'string' && request.description.trim()) {
-    summary = request.description;
-  }
-  const detailParts: string[] = [];
-  if (typeof request.tool === 'string' && request.tool.trim()) {
-    detailParts.push(request.tool);
-  } else if (typeof request.name === 'string' && request.name.trim()) {
-    detailParts.push(request.name);
-  }
-  if (typeof request.action === 'string' && request.action.trim()) {
-    detailParts.push(request.action);
-  }
-  const args = request.arguments ?? request.args;
-  if (args !== undefined) {
-    try {
-      const rendered = typeof args === 'string' ? args : JSON.stringify(args, null, 2);
-      if (rendered && rendered !== '{}' && rendered !== 'null') {
-        detailParts.push(rendered);
-      }
-    } catch {
-      // ignore non-serializable payloads
-    }
-  }
-  const detail = detailParts.length > 0 ? detailParts.join('\n') : undefined;
-  return { summary, detail };
-}
-
-function turnDedupeKey(turn: ChatTurn): string {
-  // Prefer stable ids; fall back to kind+text for history rows without live ids.
-  return `id:${turn.id}`;
-}
-
-function turnContentKey(turn: ChatTurn): string {
-  if (turn.kind === 'hitl') {
-    return `hitl:${turn.pendingId}`;
-  }
-  if (turn.kind === 'user') {
-    const files = (turn.attachments ?? []).map(a => a.workspace_path).join(',');
-    return `user:${turn.text}:${files}`;
-  }
-  return `${turn.kind}:${turn.text}`;
-}
-
-/** Merge history snapshot with any live turns already present for the same thread. */
-export function mergeHistoryTurns(existing: ChatTurn[], history: ChatTurn[]): ChatTurn[] {
-  if (existing.length === 0) {
-    return history;
-  }
-  const seenIds = new Set(history.map(turnDedupeKey));
-  const seenContent = new Set(history.map(turnContentKey));
-  const extras = existing.filter(
-    t => !seenIds.has(turnDedupeKey(t)) && !seenContent.has(turnContentKey(t)),
-  );
-  return extras.length === 0 ? history : [...history, ...extras];
-}
-
 export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): ChatTurnState {
   switch (action.type) {
     case 'reset':
@@ -319,21 +313,31 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
       if (state.threadId === action.threadId) {
         return state;
       }
-      return { ...state, threadId: action.threadId };
+      // A pending approval belongs to the thread that raised it; never carry
+      // it into another conversation.
+      return {
+        ...state,
+        threadId: action.threadId,
+        hitl: null,
+        busy: state.streaming || state.stopRequested,
+      };
 
     case 'historyLoaded': {
       if (state.threadId && state.threadId !== action.threadId) {
         // Stale history for a previous thread — ignore.
         return state;
       }
+      const turnActive = action.turnActive === true;
       const merged = mergeHistoryTurns(
         state.threadId === action.threadId ? state.turns : [],
         action.turns,
+        turnActive,
       );
       const process = action.process ?? emptyProcessCounts();
       const hitl = action.hitl === undefined ? state.hitl : action.hitl;
       // Preserve an in-flight live turn; history must not unlock the composer mid-stream.
       const liveBusy = state.streaming || state.stopRequested || state.busy;
+      const streaming = turnActive || (liveBusy ? state.streaming : false);
       return {
         ...state,
         threadId: action.threadId,
@@ -341,9 +345,29 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
         hitl,
         process,
         trace: action.trace ?? state.trace,
-        streaming: liveBusy ? state.streaming : false,
-        busy: liveBusy || hitl !== null,
-        stopRequested: liveBusy ? state.stopRequested : false,
+        streaming,
+        busy: streaming || liveBusy || hitl !== null,
+        stopRequested: streaming && liveBusy ? state.stopRequested : false,
+      };
+    }
+
+    case 'historyPrepended': {
+      if (state.threadId !== action.threadId || action.turns.length === 0) {
+        return state;
+      }
+      return { ...state, turns: prependTurns(state.turns, action.turns) };
+    }
+
+    case 'historyRefreshed': {
+      if (state.threadId !== action.threadId) {
+        return state;
+      }
+      const turnActive = action.turnActive === true;
+      return {
+        ...state,
+        turns: mergeRefreshedHistory(state.turns, action.turns, turnActive),
+        streaming: turnActive ? true : state.streaming,
+        busy: turnActive || state.busy,
       };
     }
 
@@ -369,6 +393,14 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
         stopRequested: false,
       };
     }
+
+    case 'resendStarted':
+      return {
+        ...state,
+        streaming: true,
+        busy: true,
+        stopRequested: false,
+      };
 
     case 'sendFailed': {
       const { id, idSeq } = nextId(state, 'e');
@@ -426,6 +458,9 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
         pendingId: action.callId,
         summary: action.summary,
         detail: action.detail,
+        actions: [],
+        reviewConfigs: [],
+        questions: [],
         deviceCall: { callId: action.callId, name: action.name, input: action.input },
       };
       return {
@@ -436,35 +471,58 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
         stopRequested: false,
         hitl,
         turns: [
-          ...state.turns.filter(t => t.kind !== 'hitl'),
+          ...state.turns.filter(t => t.kind !== 'hitl' || t.status !== 'pending'),
           {
             kind: 'hitl',
             id,
             pendingId: action.callId,
             summary: action.summary,
             detail: action.detail,
+            actions: [],
+            questions: [],
+            status: 'pending',
+            deviceCall: { callId: action.callId, name: action.name, input: action.input },
           },
         ],
       };
     }
 
+    case 'hitlSubmitting':
+      if (!state.hitl) {
+        return state;
+      }
+      return {
+        ...state,
+        busy: true,
+        hitl: { ...state.hitl, submitting: true, error: undefined },
+      };
+
     case 'hitlDecide':
       return {
         ...state,
         hitl: null,
-        turns: state.turns.filter(t => t.kind !== 'hitl'),
+        // Keyed by pending id so historical approved/rejected cards survive.
+        turns: state.turns.filter(t => t.kind !== 'hitl' || t.status !== 'pending'),
         streaming: true,
         busy: true,
       };
 
-    case 'hitlFailed': {
-      const { id, idSeq } = nextId(state, 'e');
-      return clearBusy({
-        ...state,
-        idSeq,
-        turns: [...state.turns, { kind: 'error', id, text: action.message }],
-      });
-    }
+    case 'hitlFailed':
+      if (state.hitl) {
+        return {
+          ...state,
+          busy: true,
+          hitl: { ...state.hitl, submitting: false, error: action.message },
+        };
+      }
+      {
+        const { id, idSeq } = nextId(state, 'e');
+        return clearBusy({
+          ...state,
+          idSeq,
+          turns: [...state.turns, { kind: 'error', id, text: action.message }],
+        });
+      }
 
     case 'frame': {
       const tid = frameThreadId(action.frame);
@@ -527,6 +585,7 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
               appendTimelineToolCall(items, {
                 index,
                 name: frame.name as string,
+                rawName: frame.name as string,
                 displayName:
                   typeof frame.display_name === 'string'
                     ? frame.display_name
@@ -550,23 +609,52 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
           };
         }
         case 'tool_result': {
-          const frame = action.frame as {
-            id?: unknown;
-            name?: unknown;
-            output?: unknown;
-          };
+          const result = parseToolResultFrame(action.frame);
           const updated = updateAssistantTimeline(
             next.turns,
             next.idSeq,
-            items =>
-              applyToolResult(items, {
-                id: typeof frame.id === 'string' ? frame.id : undefined,
-                name: typeof frame.name === 'string' ? frame.name : undefined,
-                output: frame.output,
-              }),
+            items => applyToolResult(items, result),
             false,
           );
           return { ...next, turns: updated.turns, idSeq: updated.idSeq };
+        }
+        case 'attachment': {
+          const attachment = attachmentFromFrame(action.frame);
+          if (!attachment) {
+            return next;
+          }
+          const turns = next.turns.slice();
+          for (let i = turns.length - 1; i >= 0; i -= 1) {
+            const turn = turns[i];
+            if (turn.kind === 'user') {
+              break;
+            }
+            if (turn.kind !== 'assistant') {
+              continue;
+            }
+            const existing = turn.attachments ?? [];
+            if (existing.some((item) => sameAttachment(item, attachment))) {
+              return next;
+            }
+            turns[i] = { ...turn, attachments: [...existing, attachment] };
+            return { ...next, turns, streaming: true, busy: true };
+          }
+          const { id, idSeq } = nextId(next, 'a');
+          return {
+            ...next,
+            idSeq,
+            streaming: true,
+            busy: true,
+            turns: [
+              ...turns,
+              {
+                kind: 'assistant',
+                id,
+                text: '',
+                attachments: [attachment],
+              },
+            ],
+          };
         }
         case 'turn.started':
         case 'turn.resumed':
@@ -608,32 +696,31 @@ export function reduceChatTurn(state: ChatTurnState, action: ChatTurnAction): Ch
           });
         }
         case 'hitl_required': {
-          const request = (
-            action.frame as { request?: { pending_id?: unknown; [key: string]: unknown } }
-          ).request;
-          const pendingId =
-            request && typeof request.pending_id === 'string' ? request.pending_id : null;
-          if (!pendingId || !request) {
-            // Fail closed — no actionable pending id.
-            return clearBusy(next);
-          }
-          const { summary, detail } = hitlSummary(
-            request as { pending_id: string; [key: string]: unknown },
+          const frame = action.frame as {
+            request?: unknown;
+            thread_id?: unknown;
+          };
+          const parsed = parseHitlRequest(
+            frame.request,
             action.defaults.hitlTitle,
           );
-          const { id, idSeq } = nextId(next, 'h');
-          const hitl: HitlPending = { pendingId, summary, detail };
+          if (!parsed) {
+            // Fail closed when the payload has no actionable requests.
+            return clearBusy(next);
+          }
+          const hitl: HitlPending = {
+            ...parsed,
+            threadId:
+              typeof frame.thread_id === 'string'
+                ? frame.thread_id
+                : (next.threadId ?? undefined),
+          };
           return {
             ...next,
-            idSeq,
             streaming: false,
             busy: true,
             stopRequested: false,
             hitl,
-            turns: [
-              ...next.turns.filter(t => t.kind !== 'hitl'),
-              { kind: 'hitl', id, pendingId, summary, detail },
-            ],
           };
         }
         case 'user': {

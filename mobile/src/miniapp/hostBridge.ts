@@ -2,15 +2,18 @@ import { File, Paths } from "expo-file-system";
 
 import type { HttpClient } from "../core/api/http";
 import { effectiveCapabilities, isMethodAllowed } from "./vendor/capabilities";
-import type { AppDetail } from "./types";
+import type { AppDetail, AppTableSummary } from "./types";
 
 /** Methods this host implements; everything else is explicitly unsupported. */
 const IMPLEMENTED = new Set([
   "me",
   "schema",
+  "tables",
   "rows",
+  "aggregate",
   "append",
   "update",
+  "updateMany",
   "remove",
   "upload",
   "asset",
@@ -22,7 +25,13 @@ const IMPLEMENTED = new Set([
   "cancelTask",
 ]);
 
-const WRITE_METHODS = new Set(["append", "update", "remove", "upload"]);
+const WRITE_METHODS = new Set([
+  "append",
+  "update",
+  "updateMany",
+  "remove",
+  "upload",
+]);
 
 const MAX_ASSET_BYTES = 5 * 1024 * 1024;
 
@@ -122,6 +131,31 @@ export async function handleBridgeRequest({
 
   const appPath = `/api/apps/${encodeURIComponent(detail.app_id)}`;
 
+  // Fresh table metadata so tables added after the page opened are visible.
+  // Fall back to the snapshot taken at open when the request fails.
+  const fetchTables = async (): Promise<AppTableSummary[]> => {
+    try {
+      const response = await httpClient.get<{ tables?: AppTableSummary[] }>(
+        `${appPath}/tables`,
+      );
+      return response.tables ?? [];
+    } catch {
+      return detail.tables ?? [];
+    }
+  };
+
+  const updateRow = async (
+    rowId: string,
+    row: unknown,
+    expectedVersion?: unknown,
+  ) =>
+    httpClient.patch<unknown>(`${appPath}/rows/${encodeURIComponent(rowId)}`, {
+      row: asRecord(row),
+      ...(typeof expectedVersion === "number"
+        ? { expected_version: expectedVersion }
+        : {}),
+    });
+
   switch (method) {
     case "me":
       return { permission: detail.permission, capabilities };
@@ -129,16 +163,33 @@ export async function handleBridgeRequest({
     case "schema": {
       const tableKey =
         typeof params.table === "string" && params.table ? params.table : "main";
+      const tables = await fetchTables();
       if (tableKey === "main") {
-        return { table: "main", columns: detail.columns ?? [] };
+        const main =
+          tables.find((item) => item.is_main) ??
+          tables.find((item) => item.table_key === "main");
+        return {
+          table: "main",
+          columns: main?.columns ?? detail.columns ?? [],
+        };
       }
-      const table = (detail.tables ?? []).find(
-        (item) => item.table_key === tableKey,
-      );
+      const table = tables.find((item) => item.table_key === tableKey);
       if (!table) {
         throw new Error(`unknown table: ${tableKey}`);
       }
       return { table: tableKey, columns: table.columns ?? [] };
+    }
+
+    case "tables": {
+      const tables = await fetchTables();
+      return {
+        tables: tables.map((table) => ({
+          table_key: table.table_key,
+          label: table.label,
+          row_count: table.row_count,
+          is_main: table.is_main,
+        })),
+      };
     }
 
     case "rows": {
@@ -172,6 +223,39 @@ export async function handleBridgeRequest({
       return httpClient.get<unknown>(`${appPath}/rows?${query.toString()}`);
     }
 
+    case "aggregate": {
+      const query = new URLSearchParams();
+      const table =
+        typeof params.table === "string" && params.table ? params.table : "main";
+      query.set("table", table);
+      query.set(
+        "agg",
+        typeof params.agg === "string" && params.agg ? params.agg : "count",
+      );
+      const limit = Number(params.limit);
+      query.set(
+        "limit",
+        String(
+          Number.isFinite(limit) && limit > 0 ? Math.min(limit, 200) : 50,
+        ),
+      );
+      if (typeof params.groupBy === "string" && params.groupBy) {
+        query.set("group_by", params.groupBy);
+      }
+      if (typeof params.metric === "string" && params.metric) {
+        query.set("metric", params.metric);
+      }
+      const filters = asRecord(params.filters);
+      for (const [column, value] of Object.entries(filters)) {
+        if (typeof value === "string" || typeof value === "number") {
+          query.append("filter", `${column}=${value}`);
+        }
+      }
+      return httpClient.get<unknown>(
+        `${appPath}/aggregate?${query.toString()}`,
+      );
+    }
+
     case "append": {
       const row = asRecord(params.row);
       const table =
@@ -185,14 +269,31 @@ export async function handleBridgeRequest({
       if (!rowId) {
         throw new Error("rowId required");
       }
-      const body: Record<string, unknown> = { row: asRecord(params.row) };
-      if (typeof params.expectedVersion === "number") {
-        body.expected_version = params.expectedVersion;
+      return updateRow(rowId, params.row, params.expectedVersion);
+    }
+
+    case "updateMany": {
+      const items = Array.isArray(params.rows) ? params.rows : [];
+      const failures: { row_id: string; error: string }[] = [];
+      let updated = 0;
+      for (const raw of items) {
+        const item = asRecord(raw);
+        const rowId = String(item.row_id ?? "").trim();
+        if (!rowId) {
+          failures.push({ row_id: rowId, error: "rowId required" });
+          continue;
+        }
+        try {
+          await updateRow(rowId, item.row, item.expected_version);
+          updated += 1;
+        } catch (err) {
+          failures.push({
+            row_id: rowId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-      return httpClient.patch<unknown>(
-        `${appPath}/rows/${encodeURIComponent(rowId)}`,
-        body,
-      );
+      return { updated, failed: failures.length, failures };
     }
 
     case "remove": {

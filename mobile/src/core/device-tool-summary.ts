@@ -103,22 +103,22 @@ export function formatDeviceToolCall(
   let summary: string;
 
   switch (name) {
-    case 'phone.call':
+    case 'device_phone_call':
       summary = fill(copy.call, { number });
       break;
-    case 'phone.dial':
+    case 'device_phone_dial':
       summary = fill(copy.dial, { number });
       break;
-    case 'sms.send':
-    case 'sms.compose': {
-      summary = fill(name === 'sms.send' ? copy.smsSend : copy.smsCompose, { number });
+    case 'device_sms_send':
+    case 'device_sms_compose': {
+      summary = fill(name === 'device_sms_send' ? copy.smsSend : copy.smsCompose, { number });
       const body = str(rec, 'body');
       if (body) {
         lines.push(fill(copy.body, { body }));
       }
       break;
     }
-    case 'mail.compose': {
+    case 'device_mail_compose': {
       summary = fill(copy.mail, { to: str(rec, 'to') ?? '' });
       const subject = str(rec, 'subject');
       if (subject) {
@@ -130,7 +130,7 @@ export function formatDeviceToolCall(
       }
       break;
     }
-    case 'calendar.create_event': {
+    case 'device_calendar_create_event': {
       summary = fill(copy.createEvent, { title: str(rec, 'title') ?? '' });
       const range = timeRange(rec);
       if (range) {
@@ -148,7 +148,7 @@ export function formatDeviceToolCall(
       }
       break;
     }
-    case 'calendar.update_event': {
+    case 'device_calendar_update_event': {
       summary = fill(copy.updateEvent, { id: str(rec, 'id') ?? '' });
       const changes: string[] = [];
       const title = str(rec, 'title');
@@ -172,14 +172,14 @@ export function formatDeviceToolCall(
       }
       break;
     }
-    case 'calendar.delete_event':
+    case 'device_calendar_delete_event':
       summary = fill(copy.deleteEvent, { id: str(rec, 'id') ?? '' });
       break;
-    case 'calendar.list_events':
+    case 'device_calendar_events':
       summary = copy.readCalendar;
       lines.push(fill(copy.days, { days: String(num(rec, 'days') ?? 7) }));
       break;
-    case 'contacts.search': {
+    case 'device_contacts_search': {
       summary = copy.searchContacts;
       const query = str(rec, 'query');
       if (query) {
@@ -187,7 +187,7 @@ export function formatDeviceToolCall(
       }
       break;
     }
-    case 'sms.read': {
+    case 'device_sms_read': {
       summary = copy.readSms;
       const query = str(rec, 'query');
       if (query) {

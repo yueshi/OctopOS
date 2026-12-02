@@ -1,20 +1,62 @@
 /**
- * Multi-server history — pure logic, storage-agnostic.
+ * Multi-server / multi-account history — pure logic, storage-agnostic.
  *
- * The active server URL stays in its own key (existing session code reads
- * it); the history array is the pick list shown on the login sheet.
+ * The server URL is the server identity (normalized by the caller). The
+ * account identity is the server-side userId in its string form so it also
+ * works as a SecureStore key segment (`octop.acct.<userId>`).
  */
 
-export interface ServerEntry {
-  url: string;
-  /** Optional label shown in the picker ("家", "公司"…). */
-  label?: string;
+export interface SavedAccount {
+  userId: string;
+  username: string;
+  displayName?: string | null;
   lastUsed: number;
 }
 
-export const MAX_SERVERS = 5;
+export interface SavedServer {
+  url: string;
+  /** Reserved for user-edited notes; not surfaced in the UI yet. */
+  label?: string;
+  lastUsed: number;
+  accounts: SavedAccount[];
+}
 
-export function parseServerList(raw: string | null): ServerEntry[] {
+export const MAX_SERVERS = 3;
+
+function isSavedAccount(value: unknown): value is SavedAccount {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const row = value as SavedAccount;
+  return (
+    typeof row.userId === "string" &&
+    typeof row.username === "string" &&
+    typeof row.lastUsed === "number"
+  );
+}
+
+function isSavedServer(value: unknown): value is SavedServer {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const row = value as SavedServer;
+  return (
+    typeof row.url === "string" &&
+    typeof row.lastUsed === "number" &&
+    Array.isArray(row.accounts)
+  );
+}
+
+function normalizeServer(row: SavedServer): SavedServer {
+  return {
+    url: row.url,
+    label: typeof row.label === "string" ? row.label : undefined,
+    lastUsed: row.lastUsed,
+    accounts: row.accounts.filter(isSavedAccount),
+  };
+}
+
+export function parseServerList(raw: string | null): SavedServer[] {
   if (!raw) {
     return [];
   }
@@ -24,40 +66,100 @@ export function parseServerList(raw: string | null): ServerEntry[] {
       return [];
     }
     return parsed
-      .filter(
-        (e): e is ServerEntry =>
-          typeof e === 'object' &&
-          e !== null &&
-          typeof (e as ServerEntry).url === 'string' &&
-          typeof (e as ServerEntry).lastUsed === 'number',
-      )
+      .filter(isSavedServer)
+      .map(normalizeServer)
       .slice(0, MAX_SERVERS);
   } catch {
     return [];
   }
 }
 
-export function serializeServerList(list: ServerEntry[]): string {
+export function serializeServerList(list: SavedServer[]): string {
   return JSON.stringify(list.slice(0, MAX_SERVERS));
+}
+
+export function findServer(
+  list: SavedServer[],
+  url: string,
+): SavedServer | undefined {
+  return list.find((server) => server.url === url);
 }
 
 /** Upsert by URL (normalized by the caller), touch lastUsed, cap the list. */
 export function upsertServer(
-  list: ServerEntry[],
+  list: SavedServer[],
   url: string,
   label?: string,
   now = Date.now(),
-): ServerEntry[] {
-  const rest = list.filter(e => e.url !== url);
-  const existing = list.find(e => e.url === url);
-  const entry: ServerEntry = {
-    url,
-    label: label ?? existing?.label,
-    lastUsed: now,
-  };
-  return [entry, ...rest].slice(0, MAX_SERVERS);
+): SavedServer[] {
+  const existing = findServer(list, url);
+  const entry: SavedServer = existing
+    ? { ...existing, url, label: label ?? existing.label, lastUsed: now }
+    : { url, label, lastUsed: now, accounts: [] };
+  return [entry, ...list.filter((server) => server.url !== url)].slice(
+    0,
+    MAX_SERVERS,
+  );
 }
 
-export function removeServer(list: ServerEntry[], url: string): ServerEntry[] {
-  return list.filter(e => e.url !== url);
+/**
+ * Upsert an account under a server and move that server to the front.
+ * Unknown servers are left untouched (login records the server first).
+ */
+export function upsertAccount(
+  list: SavedServer[],
+  url: string,
+  account: {
+    userId: string;
+    username: string;
+    displayName?: string | null;
+  },
+  now = Date.now(),
+): SavedServer[] {
+  const server = findServer(list, url);
+  if (!server) {
+    return list;
+  }
+  const existing = server.accounts.find(
+    (item) => item.userId === account.userId,
+  );
+  const nextAccount: SavedAccount = {
+    userId: account.userId,
+    username: account.username,
+    displayName: account.displayName ?? existing?.displayName,
+    lastUsed: now,
+  };
+  const nextServer: SavedServer = {
+    ...server,
+    lastUsed: now,
+    accounts: [
+      nextAccount,
+      ...server.accounts.filter((item) => item.userId !== account.userId),
+    ],
+  };
+  return [
+    nextServer,
+    ...list.filter((item) => item.url !== url),
+  ].slice(0, MAX_SERVERS);
+}
+
+export function removeAccount(
+  list: SavedServer[],
+  url: string,
+  userId: string,
+): SavedServer[] {
+  return list.map((server) =>
+    server.url === url
+      ? {
+          ...server,
+          accounts: server.accounts.filter(
+            (account) => account.userId !== userId,
+          ),
+        }
+      : server,
+  );
+}
+
+export function removeServer(list: SavedServer[], url: string): SavedServer[] {
+  return list.filter((server) => server.url !== url);
 }

@@ -1,9 +1,11 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  FlatList,
+  Modal,
   Pressable,
   RefreshControl,
-  SectionList,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -19,11 +21,13 @@ import {
   type ThreadChange,
 } from "../../components/ThreadActions";
 import { AgentsApi } from "../../core/api/agents";
-import { ThreadsApi } from "../../core/api/threads";
 import type { AgentSummary, ThreadSummary } from "../../core/api/types";
+import {
+  CHAT_THREAD_LIMIT,
+  loadAppThreads,
+} from "../../core/thread-aggregate";
 import { loginErrorMessage, useAuth } from "../../features/auth";
 import { color, radius } from "../../theme";
-import { isAppChannelThread } from "../../utils/thread-channel";
 import { threadTime } from "../../utils/thread-time";
 
 interface ThreadRow {
@@ -50,6 +54,13 @@ export default function ChatHomeScreen() {
   const [actionTarget, setActionTarget] = useState<ThreadActionTarget | null>(
     null,
   );
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerAgents, setPickerAgents] = useState<AgentSummary[] | null>(
+    null,
+  );
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const loadedRef = useRef(false);
 
   const load = useCallback(
     async (spinner: boolean) => {
@@ -61,35 +72,9 @@ export default function ChatHomeScreen() {
       }
       setError(null);
       try {
-        const agents = await new AgentsApi(httpClient).list("mine");
-        const groups = await Promise.all(
-          agents.map(async (agent: AgentSummary) => {
-            try {
-              const threads = await new ThreadsApi(httpClient).list(
-                agent.agent_id,
-                20,
-              );
-              return threads
-                .filter(isAppChannelThread)
-                .map((thread) => ({
-                  agentId: agent.agent_id,
-                  agentName: agent.name,
-                  agent,
-                  thread,
-                }));
-            } catch {
-              return [] as ThreadRow[];
-            }
-          }),
-        );
-        const flat = groups
-          .flat()
-          .sort((a, b) =>
-            String(b.thread.last_active ?? b.thread.created_at ?? "").localeCompare(
-              String(a.thread.last_active ?? a.thread.created_at ?? ""),
-            ),
-          );
+        const flat = await loadAppThreads(httpClient, CHAT_THREAD_LIMIT);
         console.log("[chat-list] threads", flat.length);
+        loadedRef.current = true;
         setRows(flat);
       } catch (err) {
         console.log("[chat-list] failed", err);
@@ -104,7 +89,9 @@ export default function ChatHomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void load(true);
+      // Returning from a conversation refreshes silently; only the first
+      // visit (or a failed first load) shows the full-screen spinner.
+      void load(!loadedRef.current);
     }, [load]),
   );
 
@@ -117,6 +104,28 @@ export default function ChatHomeScreen() {
         title: row.thread.title ?? "",
         threadId: row.thread.thread_id,
       },
+    });
+  };
+
+  /** Header "+": pick an expert, then start a fresh conversation with it. */
+  const openPicker = () => {
+    setPickerOpen(true);
+    setPickerError(null);
+    if (!pickerAgents) {
+      setPickerLoading(true);
+    }
+    void new AgentsApi(httpClient)
+      .list("mine")
+      .then((rows) => setPickerAgents(rows))
+      .catch((err) => setPickerError(loginErrorMessage(err)))
+      .finally(() => setPickerLoading(false));
+  };
+
+  const startChat = (agent: AgentSummary) => {
+    setPickerOpen(false);
+    router.push({
+      pathname: "/chat/[agentId]",
+      params: { agentId: agent.agent_id, name: agent.name },
     });
   };
 
@@ -163,13 +172,24 @@ export default function ChatHomeScreen() {
     <SafeAreaView style={styles.safe} edges={["top"]}>
       <View style={styles.header}>
         <Text style={styles.title}>对话</Text>
+        <View style={styles.headerAction}>
+          <Pressable
+            onPress={openPicker}
+            hitSlop={8}
+            style={styles.addButton}
+            accessibilityRole="button"
+            accessibilityLabel="发起新对话"
+          >
+            <Ionicons name="add" size={20} color={color.teal} />
+          </Pressable>
+        </View>
       </View>
 
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator color={color.teal} />
         </View>
-      ) : error ? (
+      ) : error && sections.length === 0 ? (
         <View style={styles.center}>
           <Text style={styles.error}>{error}</Text>
           <Pressable style={styles.retry} onPress={() => void load(true)}>
@@ -177,100 +197,209 @@ export default function ChatHomeScreen() {
           </Pressable>
         </View>
       ) : (
-        <SectionList<ThreadRow, ChatSection>
-          sections={sections}
-          keyExtractor={(item) => `${item.agentId}:${item.thread.thread_id}`}
-          contentContainerStyle={styles.list}
-          stickySectionHeadersEnabled={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              tintColor={color.teal}
-              colors={[color.teal]}
-              onRefresh={() => {
-                setRefreshing(true);
-                void load(false);
-              }}
-            />
-          }
-          renderSectionHeader={({ section }) => (
-            <View style={styles.sectionHeader}>
-              <View style={styles.sectionBar} />
-              <Text style={styles.sectionName} numberOfLines={1}>
-                {section.agentName}
-              </Text>
-              <Text style={styles.sectionCount}>{section.data.length} 段</Text>
-              <Pressable
-                style={styles.sectionAdd}
-                hitSlop={8}
-                accessibilityLabel={`为 ${section.agentName} 开始新对话`}
-                onPress={() =>
-                  router.push({
-                    pathname: "/chat/[agentId]",
-                    params: {
-                      agentId: section.agentId,
-                      name: section.agentName,
-                    },
-                  })
-                }
-              >
-                <Ionicons name="add" size={16} color={color.teal} />
-              </Pressable>
-            </View>
-          )}
-          ListEmptyComponent={
-            <View style={styles.center}>
-              <Ionicons name="chatbubbles-outline" size={34} color={color.faint} />
-              <Text style={styles.emptyTitle}>还没有对话</Text>
-              <Text style={styles.emptyCopy}>从专家名册选一位，开始第一段对话。</Text>
-              <Pressable
-                style={styles.primary}
-                onPress={() => router.navigate("/(tabs)/experts")}
-              >
-                <Text style={styles.primaryText}>选择专家</Text>
-              </Pressable>
-            </View>
-          }
-          renderItem={({ item }) => (
-            <Pressable
-              style={styles.row}
-              onPress={() => openThread(item)}
-              onLongPress={() =>
-                setActionTarget({
-                  agentId: item.agentId,
-                  threadId: item.thread.thread_id,
-                  title: item.thread.title,
-                })
-              }
-              delayLongPress={350}
-            >
-              <AgentAvatar agent={item.agent} size={40} cornerRadius={10} />
-              <View style={styles.rowBody}>
-                <View style={styles.rowTop}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    {item.thread.title || "未命名对话"}
+        <>
+          {error ? <Text style={styles.banner}>{error}</Text> : null}
+          <FlatList<ChatSection>
+            data={sections}
+            keyExtractor={(section) => section.agentId}
+            contentContainerStyle={styles.list}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                tintColor={color.teal}
+                colors={[color.teal]}
+                onRefresh={() => {
+                  setRefreshing(true);
+                  void load(false);
+                }}
+              />
+            }
+            ListEmptyComponent={
+              <View style={styles.empty}>
+                <Ionicons
+                  name="chatbubbles-outline"
+                  size={34}
+                  color={color.faint}
+                />
+                <Text style={styles.emptyTitle}>还没有对话</Text>
+                <Text style={styles.emptyCopy}>
+                  从专家名册选一位开始对话。还没有专家？请联系管理员分配，或在
+                  Web 端创建。
+                </Text>
+                <Pressable
+                  style={styles.primary}
+                  onPress={() => router.push("/experts")}
+                >
+                  <Text style={styles.primaryText}>选择专家</Text>
+                </Pressable>
+              </View>
+            }
+            renderItem={({ item: section }) => (
+              <View style={styles.group}>
+                <View style={styles.groupHeader}>
+                  <AgentAvatar
+                    agent={section.agent}
+                    size={30}
+                    cornerRadius={8}
+                  />
+                  <Text style={styles.groupName} numberOfLines={1}>
+                    {section.agentName}
                   </Text>
-                  {item.thread.turn_active ? (
-                    <Text style={styles.live}>进行中</Text>
-                  ) : null}
-                  {item.thread.unread_count > 0 ? (
-                    <View style={styles.unread}>
-                      <Text style={styles.unreadText}>
-                        {item.thread.unread_count}
-                      </Text>
-                    </View>
-                  ) : null}
+                  <Text style={styles.groupCount}>
+                    {section.data.length} 个对话
+                  </Text>
+                  <Pressable
+                    style={styles.groupAdd}
+                    hitSlop={8}
+                    accessibilityLabel={`为 ${section.agentName} 开始新对话`}
+                    onPress={() =>
+                      router.push({
+                        pathname: "/chat/[agentId]",
+                        params: {
+                          agentId: section.agentId,
+                          name: section.agentName,
+                        },
+                      })
+                    }
+                  >
+                    <Ionicons name="add" size={16} color={color.teal} />
+                  </Pressable>
                 </View>
-                <Text style={styles.rowMeta} numberOfLines={1}>
-                  {threadTime(item.thread.last_active ?? item.thread.created_at) ||
-                    "刚刚"}
+                {section.data.map((item, index) => (
+                  <Pressable
+                    key={item.thread.thread_id}
+                    style={[
+                      styles.threadRow,
+                      index === section.data.length - 1
+                        ? styles.threadRowLast
+                        : null,
+                    ]}
+                    onPress={() => openThread(item)}
+                    onLongPress={() =>
+                      setActionTarget({
+                        agentId: item.agentId,
+                        threadId: item.thread.thread_id,
+                        title: item.thread.title,
+                      })
+                    }
+                    delayLongPress={350}
+                    accessibilityLabel={`打开对话 ${
+                      item.thread.title || "未命名对话"
+                    }`}
+                  >
+                    <Text
+                      style={[
+                        styles.threadTitle,
+                        item.thread.title ? null : styles.untitled,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.thread.title || "未命名对话"}
+                    </Text>
+                    <View style={styles.threadMeta}>
+                      {item.thread.turn_active ? (
+                        <Text style={styles.live}>进行中</Text>
+                      ) : null}
+                      <Text style={styles.threadTime}>
+                        {threadTime(
+                          item.thread.last_active ?? item.thread.created_at,
+                        ) || "刚刚"}
+                      </Text>
+                      {item.thread.unread_count > 0 ? (
+                        <View style={styles.unread}>
+                          <Text style={styles.unreadText}>
+                            {item.thread.unread_count}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+          />
+        </>
+      )}
+
+      <Modal
+        visible={pickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPickerOpen(false)}
+      >
+        <Pressable
+          style={styles.pickerBackdrop}
+          onPress={() => setPickerOpen(false)}
+          accessibilityLabel="关闭专家选择"
+        >
+          <Pressable style={styles.pickerSheet} onPress={() => undefined}>
+            <View style={styles.pickerHeader}>
+              <Text style={styles.pickerTitle}>选择专家</Text>
+              <Pressable
+                onPress={() => setPickerOpen(false)}
+                hitSlop={8}
+                accessibilityLabel="关闭"
+              >
+                <Ionicons name="close" size={20} color={color.muted} />
+              </Pressable>
+            </View>
+            {pickerLoading && !pickerAgents ? (
+              <View style={styles.pickerCenter}>
+                <ActivityIndicator color={color.teal} />
+              </View>
+            ) : pickerError && !pickerAgents ? (
+              <View style={styles.pickerCenter}>
+                <Text style={styles.pickerError}>{pickerError}</Text>
+                <Pressable style={styles.retry} onPress={openPicker}>
+                  <Text style={styles.retryText}>重试</Text>
+                </Pressable>
+              </View>
+            ) : (pickerAgents ?? []).length === 0 ? (
+              <View style={styles.pickerCenter}>
+                <Ionicons
+                  name="people-outline"
+                  size={30}
+                  color={color.faint}
+                />
+                <Text style={styles.pickerEmptyTitle}>还没有可用专家</Text>
+                <Text style={styles.pickerEmptyCopy}>
+                  请联系管理员分配，或在 Web 端创建专家后再回来。
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={18} color={color.faint} />
-            </Pressable>
-          )}
-        />
-      )}
+            ) : (
+              <ScrollView
+                style={styles.pickerList}
+                contentContainerStyle={styles.pickerListContent}
+              >
+                {(pickerAgents ?? []).map((agent) => (
+                  <Pressable
+                    key={agent.agent_id}
+                    style={styles.pickerRow}
+                    onPress={() => startChat(agent)}
+                    accessibilityLabel={`与 ${agent.name} 开始新对话`}
+                  >
+                    <AgentAvatar agent={agent} size={38} cornerRadius={10} />
+                    <View style={styles.pickerBody}>
+                      <Text style={styles.pickerName} numberOfLines={1}>
+                        {agent.name}
+                        {agent.is_shared ? " · 共享" : ""}
+                      </Text>
+                      <Text style={styles.pickerMeta} numberOfLines={1}>
+                        {agent.description || "开始新对话"}
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={16}
+                      color={color.faint}
+                    />
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <ThreadActions
         target={actionTarget}
@@ -291,29 +420,96 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   title: { fontSize: 17, fontWeight: "600", color: color.ink },
-  list: { paddingHorizontal: 16, paddingBottom: 32 },
-  sectionHeader: {
+  headerAction: {
+    position: "absolute",
+    right: 14,
+    top: 0,
+    bottom: 0,
+    justifyContent: "center",
+  },
+  addButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: color.tealSoft,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pickerBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(20,20,18,0.35)",
+    justifyContent: "flex-end",
+  },
+  pickerSheet: {
+    maxHeight: "70%",
+    backgroundColor: color.surface,
+    borderTopLeftRadius: radius.card,
+    borderTopRightRadius: radius.card,
+    paddingBottom: 24,
+  },
+  pickerHeader: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 4,
-    paddingTop: 14,
-    paddingBottom: 8,
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: color.lineSoft,
   },
-  sectionBar: {
-    width: 3,
-    height: 12,
-    borderRadius: 2,
-    backgroundColor: color.teal,
+  pickerTitle: { fontSize: 16, fontWeight: "600", color: color.ink },
+  pickerCenter: {
+    paddingVertical: 40,
+    paddingHorizontal: 24,
+    alignItems: "center",
   },
-  sectionName: {
-    flex: 1,
-    fontSize: 13,
+  pickerError: { color: color.danger, textAlign: "center" },
+  pickerEmptyTitle: {
+    marginTop: 10,
+    fontSize: 15,
     fontWeight: "600",
-    color: color.textSecondary,
+    color: color.ink,
   },
-  sectionCount: { fontSize: 11, color: color.faint },
-  sectionAdd: {
+  pickerEmptyCopy: {
+    marginTop: 6,
+    fontSize: 12.5,
+    color: color.muted,
+    textAlign: "center",
+    lineHeight: 18,
+  },
+  pickerList: { maxHeight: 420 },
+  pickerListContent: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 8 },
+  pickerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 9,
+    borderRadius: radius.control,
+  },
+  pickerBody: { flex: 1, minWidth: 0 },
+  pickerName: { fontSize: 15, fontWeight: "500", color: color.ink },
+  pickerMeta: { marginTop: 2, fontSize: 11.5, color: color.muted },
+  list: { paddingHorizontal: 16, paddingBottom: 32 },
+  group: {
+    backgroundColor: color.surface,
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.line,
+    marginBottom: 12,
+    overflow: "hidden",
+  },
+  groupHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: color.lineSoft,
+  },
+  groupName: { flex: 1, fontSize: 14, fontWeight: "600", color: color.ink },
+  groupCount: { fontSize: 11, color: color.faint },
+  groupAdd: {
     width: 26,
     height: 26,
     borderRadius: 13,
@@ -321,19 +517,20 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  row: {
+  threadRow: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: color.surface,
-    borderRadius: radius.row,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: color.line,
-    padding: 14,
-    marginBottom: 10,
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: color.lineSoft,
   },
-  rowBody: { flex: 1, marginLeft: 12, minWidth: 0 },
-  rowTop: { flexDirection: "row", alignItems: "center", gap: 6 },
-  rowTitle: { flexShrink: 1, fontSize: 15, fontWeight: "600", color: color.ink },
+  threadRowLast: { borderBottomWidth: 0 },
+  threadTitle: { flex: 1, fontSize: 15, fontWeight: "500", color: color.ink },
+  untitled: { color: color.muted, fontWeight: "400" },
+  threadMeta: { flexDirection: "row", alignItems: "center", gap: 6 },
+  threadTime: { fontSize: 11, color: color.faint },
   live: {
     fontSize: 10,
     color: color.teal,
@@ -352,7 +549,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   unreadText: { color: color.white, fontSize: 10, fontWeight: "600" },
-  rowMeta: { marginTop: 4, fontSize: 12, color: color.muted },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   error: { color: color.danger, textAlign: "center" },
   retry: {
@@ -363,7 +559,23 @@ const styles = StyleSheet.create({
     backgroundColor: color.teal,
   },
   retryText: { color: color.white },
-  emptyTitle: { fontSize: 18, fontWeight: "600", color: color.ink },
+  banner: {
+    marginHorizontal: 16,
+    marginTop: 4,
+    marginBottom: 8,
+    padding: 10,
+    borderRadius: radius.control,
+    backgroundColor: color.dangerSoft,
+    color: color.danger,
+    fontSize: 13,
+  },
+  empty: { paddingTop: 54, alignItems: "center", paddingHorizontal: 24 },
+  emptyTitle: {
+    marginTop: 12,
+    fontSize: 16,
+    fontWeight: "600",
+    color: color.ink,
+  },
   emptyCopy: {
     marginTop: 8,
     fontSize: 13,

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -44,6 +44,7 @@ export default function AgentThreadsScreen() {
   const [actionTarget, setActionTarget] = useState<ThreadActionTarget | null>(
     null,
   );
+  const loadedRef = useRef(false);
 
   const load = useCallback(
     async (spinner: boolean) => {
@@ -58,6 +59,7 @@ export default function AgentThreadsScreen() {
         const rows = await new ThreadsApi(httpClient).list(agentId, 50);
         const appRows = rows.filter(isAppChannelThread);
         console.log("[expert-history] threads", appRows.length);
+        loadedRef.current = true;
         setThreads(appRows);
       } catch (err) {
         console.log("[expert-history] failed", err);
@@ -72,7 +74,9 @@ export default function AgentThreadsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void load(true);
+      // Returning from a conversation refreshes silently; only the first
+      // visit (or a failed first load) shows the full-screen spinner.
+      void load(!loadedRef.current);
     }, [load]),
   );
 
@@ -80,7 +84,7 @@ export default function AgentThreadsScreen() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace("/(tabs)/experts");
+      router.replace("/experts");
     }
   };
 
@@ -122,7 +126,12 @@ export default function AgentThreadsScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
       <View style={styles.header}>
-        <Pressable onPress={goBack} hitSlop={12} style={styles.backButton}>
+        <Pressable
+          onPress={goBack}
+          hitSlop={12}
+          style={styles.backButton}
+          accessibilityLabel="返回"
+        >
           <Ionicons name="chevron-back" size={26} color={color.ink} />
         </Pressable>
         <View style={styles.headerBody}>
@@ -131,7 +140,11 @@ export default function AgentThreadsScreen() {
           </Text>
           <Text style={styles.subtitle}>对话历史</Text>
         </View>
-        <Pressable style={styles.newButton} onPress={startNew}>
+        <Pressable
+          style={styles.newButton}
+          onPress={startNew}
+          accessibilityLabel="开始新对话"
+        >
           <Ionicons name="add" size={14} color={color.teal} />
           <Text style={styles.newButtonText}>新对话</Text>
         </Pressable>
@@ -141,7 +154,7 @@ export default function AgentThreadsScreen() {
         <View style={styles.center}>
           <ActivityIndicator color={color.teal} />
         </View>
-      ) : error ? (
+      ) : error && threads.length === 0 ? (
         <View style={styles.center}>
           <Text style={styles.error}>{error}</Text>
           <Pressable style={styles.retry} onPress={() => void load(true)}>
@@ -149,77 +162,85 @@ export default function AgentThreadsScreen() {
           </Pressable>
         </View>
       ) : (
-        <FlatList
-          data={threads}
-          keyExtractor={(thread) => thread.thread_id}
-          contentContainerStyle={styles.list}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              tintColor={color.teal}
-              colors={[color.teal]}
-              onRefresh={() => {
-                setRefreshing(true);
-                void load(false);
-              }}
-            />
-          }
-          ListEmptyComponent={
-            <View style={styles.center}>
-              <Ionicons
-                name="chatbubble-ellipses-outline"
-                size={34}
-                color={color.faint}
+        <>
+          {error ? <Text style={styles.banner}>{error}</Text> : null}
+          <FlatList
+            data={threads}
+            keyExtractor={(thread) => thread.thread_id}
+            contentContainerStyle={styles.list}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                tintColor={color.teal}
+                colors={[color.teal]}
+                onRefresh={() => {
+                  setRefreshing(true);
+                  void load(false);
+                }}
               />
-              <Text style={styles.emptyTitle}>还没有对话</Text>
-              <Text style={styles.emptyCopy}>
-                和这位专家的历史会话会出现在这里。
-              </Text>
-              <Pressable style={styles.primary} onPress={startNew}>
-                <Text style={styles.primaryText}>开始新对话</Text>
-              </Pressable>
-            </View>
-          }
-          renderItem={({ item }) => (
-            <Pressable
-              style={styles.row}
-              onPress={() => openThread(item)}
-              onLongPress={() =>
-                setActionTarget({
-                  agentId,
-                  threadId: item.thread_id,
-                  title: item.title,
-                })
-              }
-              delayLongPress={350}
-            >
-              <View style={styles.avatar}>
-                <Text style={styles.avatarText}>
-                  {(item.title || name || "?").slice(0, 1)}
+            }
+            ListEmptyComponent={
+              <View style={styles.empty}>
+                <Ionicons
+                  name="chatbubble-ellipses-outline"
+                  size={34}
+                  color={color.faint}
+                />
+                <Text style={styles.emptyTitle}>还没有对话</Text>
+                <Text style={styles.emptyCopy}>
+                  和这位专家的历史会话会出现在这里。
                 </Text>
+                <Pressable style={styles.primary} onPress={startNew}>
+                  <Text style={styles.primaryText}>开始新对话</Text>
+                </Pressable>
               </View>
-              <View style={styles.rowBody}>
-                <View style={styles.rowTop}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    {item.title || "未命名对话"}
-                  </Text>
+            }
+            renderItem={({ item, index }) => (
+              <Pressable
+                style={[
+                  styles.row,
+                  index === 0 ? styles.rowFirst : null,
+                  index === threads.length - 1 ? styles.rowLast : null,
+                ]}
+                onPress={() => openThread(item)}
+                onLongPress={() =>
+                  setActionTarget({
+                    agentId,
+                    threadId: item.thread_id,
+                    title: item.title,
+                  })
+                }
+                delayLongPress={350}
+                accessibilityLabel={`打开对话 ${
+                  item.title || "未命名对话"
+                }`}
+              >
+                <Text
+                  style={[
+                    styles.rowTitle,
+                    item.title ? null : styles.untitled,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {item.title || "未命名对话"}
+                </Text>
+                <View style={styles.rowMeta}>
                   {item.turn_active ? (
                     <Text style={styles.live}>进行中</Text>
                   ) : null}
+                  <Text style={styles.rowTime}>
+                    {threadTime(item.last_active ?? item.created_at) || "刚刚"}
+                  </Text>
                   {item.unread_count > 0 ? (
                     <View style={styles.unread}>
                       <Text style={styles.unreadText}>{item.unread_count}</Text>
                     </View>
                   ) : null}
                 </View>
-                <Text style={styles.rowMeta} numberOfLines={1}>
-                  {threadTime(item.last_active ?? item.created_at) || "刚刚"}
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={18} color={color.faint} />
-            </Pressable>
-          )}
-        />
+              </Pressable>
+            )}
+          />
+        </>
       )}
 
       <ThreadActions
@@ -266,25 +287,28 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 10,
     backgroundColor: color.surface,
-    borderRadius: radius.row,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: color.line,
-    padding: 14,
-    marginBottom: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
-  avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: color.tealSoft,
-    alignItems: "center",
-    justifyContent: "center",
+  rowFirst: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopLeftRadius: radius.row,
+    borderTopRightRadius: radius.row,
   },
-  avatarText: { color: color.teal, fontSize: 16, fontWeight: "600" },
-  rowBody: { flex: 1, marginLeft: 12, minWidth: 0 },
-  rowTop: { flexDirection: "row", alignItems: "center", gap: 6 },
-  rowTitle: { flexShrink: 1, fontSize: 15, fontWeight: "600", color: color.ink },
+  rowLast: {
+    borderBottomLeftRadius: radius.row,
+    borderBottomRightRadius: radius.row,
+  },
+  rowTitle: { flex: 1, fontSize: 15, fontWeight: "500", color: color.ink },
+  untitled: { color: color.muted, fontWeight: "400" },
+  rowMeta: { flexDirection: "row", alignItems: "center", gap: 6 },
+  rowTime: { fontSize: 11, color: color.faint },
   live: {
     fontSize: 10,
     color: color.teal,
@@ -303,7 +327,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   unreadText: { color: color.white, fontSize: 10, fontWeight: "600" },
-  rowMeta: { marginTop: 4, fontSize: 12, color: color.muted },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
   error: { color: color.danger, textAlign: "center" },
   retry: {
@@ -314,7 +337,23 @@ const styles = StyleSheet.create({
     backgroundColor: color.teal,
   },
   retryText: { color: color.white },
-  emptyTitle: { fontSize: 18, fontWeight: "600", color: color.ink },
+  banner: {
+    marginHorizontal: 16,
+    marginTop: 4,
+    marginBottom: 8,
+    padding: 10,
+    borderRadius: radius.control,
+    backgroundColor: color.dangerSoft,
+    color: color.danger,
+    fontSize: 13,
+  },
+  empty: { paddingTop: 54, alignItems: "center", paddingHorizontal: 24 },
+  emptyTitle: {
+    marginTop: 12,
+    fontSize: 16,
+    fontWeight: "600",
+    color: color.ink,
+  },
   emptyCopy: {
     marginTop: 8,
     fontSize: 13,
