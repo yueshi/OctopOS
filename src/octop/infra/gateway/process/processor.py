@@ -1145,6 +1145,14 @@ class GlobalProcessor:
             await self._record_stream_error(
                 user_id=user_id, agent_id=agent_id, thread_id=thread_id, exc=exc
             )
+            # Failed turns still consume provider tokens (often reasoning
+            # tokens); record whatever the tracker observed before the error.
+            self._record_turn_usage(
+                agent_id=agent_id,
+                user_id=user_id,
+                thread_id=thread_id,
+                usage=usage_tracker.usage,
+            )
             message, error_code = _stream_error(exc, locale)
             if error_code:
                 message = f"[{error_code}] {message}"
@@ -1572,6 +1580,14 @@ class GlobalProcessor:
             await self._record_stream_error(
                 user_id=user_id, agent_id=agent_id, thread_id=thread_id, exc=exc
             )
+            # Failed turns still consume provider tokens (often reasoning
+            # tokens); record whatever the tracker observed before the error.
+            self._record_turn_usage(
+                agent_id=agent_id,
+                user_id=user_id,
+                thread_id=thread_id,
+                usage=usage_tracker.usage,
+            )
             message, error_code = _stream_error(exc, locale)
             payload: dict[str, Any] = {"type": "error", "message": message}
             if error_code:
@@ -1665,6 +1681,14 @@ class GlobalProcessor:
         except Exception as exc:
             await self._record_stream_error(
                 user_id=user_id, agent_id=agent_id, thread_id=thread_id, exc=exc
+            )
+            # Failed turns still consume provider tokens (often reasoning
+            # tokens); record whatever the tracker observed before the error.
+            self._record_turn_usage(
+                agent_id=agent_id,
+                user_id=user_id,
+                thread_id=thread_id,
+                usage=usage_tracker.usage,
             )
             locale = resolve_user_locale(
                 user_repo=self._user_repo,

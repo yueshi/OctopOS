@@ -74,6 +74,8 @@ def test_stream_error_preserves_resource_error_code() -> None:
 
 def _processor_with_stream(
     stream: Callable[..., AsyncIterator[dict[str, Any]]],
+    *,
+    usage_repo: Any | None = None,
 ) -> tuple[GlobalProcessor, InboundMessage, list[list[Any]]]:
     appended: list[list[Any]] = []
 
@@ -103,7 +105,7 @@ def _processor_with_stream(
         user_repo=MagicMock(),
         connector_repo=MagicMock(),
         dispatcher=SlashDispatcher(),
-        usage_repo=None,
+        usage_repo=usage_repo,
         gateway=None,
         thread_message_repo=thread_message_repo,
     )
@@ -117,6 +119,39 @@ def _processor_with_stream(
         metadata={"session_key": "sk", "thread_id": "thread-1"},
     )
     return processor, msg, appended
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_records_observed_usage() -> None:
+    """Tokens observed before a stream failure must still hit usage_log."""
+
+    async def stream(*_args: object, **_kwargs: object) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "token",
+            "content": "partial",
+            "model": "test-model",
+            "usage": {
+                "input_tokens": 120,
+                "output_tokens": 30,
+                "reasoning_tokens": 12,
+                "model": "test-model",
+            },
+        }
+        raise RuntimeError("stream stalled")
+
+    usage_repo = MagicMock()
+    processor, msg, _ = _processor_with_stream(stream, usage_repo=usage_repo)
+    processor._agent_manager.get_row.return_value = None
+
+    chunks = [chunk async for chunk in processor.iter_turn_chunks(msg)]
+
+    assert any(chunk.get("type") == "error" for chunk in chunks)
+    usage_repo.record.assert_called_once()
+    recorded = usage_repo.record.call_args.kwargs
+    assert recorded["input_tokens"] == 120
+    assert recorded["output_tokens"] == 30
+    assert recorded["reasoning_tokens"] == 12
+    assert recorded["model"] == "test-model"
 
 
 @pytest.mark.asyncio
