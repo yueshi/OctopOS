@@ -90,7 +90,7 @@ from octop.infra.skills.workspace_catalog import (
     repair_workspace_skill_manifests,
 )
 from octop.infra.utils.locale import Locale
-from octop.infra.utils.turn_failure import turn_model_scope
+from octop.infra.utils.turn_failure import current_turn_model, turn_model_scope
 from octop.infra.utils.ulid import new_short_id
 
 if TYPE_CHECKING:
@@ -180,6 +180,16 @@ _HARNESS_AGENT_CONFIG_FIELDS = frozenset(item.name for item in fields(HarnessAge
 # (2048) is frequently consumed entirely by reasoning tokens, yielding zero
 # JSON output. Keep a larger default; an explicit agent setting still wins.
 DEFAULT_MEMORY_EXTRACT_MAX_TOKENS = 8192
+
+
+def _select_turn_model(_state: Any, _config: dict[str, Any]) -> str | None:
+    """Pin a resumed HITL turn to the model bound by AgentManager.
+
+    ``HarnessAgent.resume_hitl`` starts a fresh graph invocation with only
+    ``thread_id`` in ``configurable``, so ModelRouter cannot see the model the
+    paused turn used. ``AgentManager`` binds it in ``turn_model_scope``.
+    """
+    return current_turn_model() or None
 
 
 def _split_tool_names(raw: str) -> set[str]:
@@ -4325,6 +4335,8 @@ class AgentManager:
         harness_fields: dict[str, Any] = {}
         if "decision" in _HARNESS_AGENT_CONFIG_FIELDS:
             harness_fields["decision"] = self._decision.harness_config()
+        if "model_selector" in _HARNESS_AGENT_CONFIG_FIELDS:
+            harness_fields["model_selector"] = _select_turn_model
 
         memory_extract_settings = _memory_extract_settings(
             cfg, is_ref_usable=self._providers.is_model_ref_usable

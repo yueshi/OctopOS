@@ -19,7 +19,12 @@ import pytest
 from octop.config import OctopConfig
 from octop.i18n.domains.agents import NO_MODELS_CONFIGURED, format_agent_start_error
 from octop.infra.agents.experts.catalog import default_library_root
-from octop.infra.agents.manager import AgentManager, _memory_extract_settings, is_state_replay_chunk
+from octop.infra.agents.manager import (
+    AgentManager,
+    _memory_extract_settings,
+    _select_turn_model,
+    is_state_replay_chunk,
+)
 from octop.infra.apps.prompt import light_app_system_prompt
 from octop.infra.apps.tools import APP_TOOL_NAMES
 from octop.infra.backend.resolver import default_agent_backend_spec
@@ -647,6 +652,14 @@ def test_format_agent_start_error_unknown_passthrough() -> None:
     assert format_agent_start_error(exc) == "disk full"
 
 
+def test_select_turn_model_reads_hitl_resume_scope() -> None:
+    from octop.infra.utils.turn_failure import turn_model_scope
+
+    assert _select_turn_model({}, {}) is None
+    with turn_model_scope("MiniMax (China)/MiniMax-M2.5"):
+        assert _select_turn_model({}, {}) == "MiniMax (China)/MiniMax-M2.5"
+
+
 def test_memory_extract_settings_supports_legacy_harness(caplog: pytest.LogCaptureFixture) -> None:
     settings = _memory_extract_settings(
         {
@@ -858,6 +871,8 @@ def test_build_harness_config_accepts_memory_extract_settings(manager: AgentMana
         assert cfg.memory_extract_idle_seconds == 600.0
     if hasattr(cfg, "memory_extract_max_tokens"):
         assert cfg.memory_extract_max_tokens == 8192
+    if hasattr(cfg, "model_selector"):
+        assert cfg.model_selector is _select_turn_model
 
 
 def test_format_agent_start_error_unwraps_exception_group() -> None:

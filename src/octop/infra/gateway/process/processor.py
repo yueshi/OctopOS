@@ -1002,6 +1002,12 @@ class GlobalProcessor:
             needs_multimodal=content_blocks_need_vision(content),
         )
         model_ref = model_route.model_ref
+        if model_ref:
+            # Remember the model that actually served this turn so a HITL
+            # resume (fresh graph config with only thread_id) keeps it — even
+            # across a process restart.
+            self._agent_manager.set_thread_model(agent_id, thread_id, model_ref)
+            self._thread_registry.update_composer(thread_id, model_ref=model_ref)
         reasoning_overrides = self._resolve_reasoning_overrides(
             user_id=user_id,
             thread_id=thread_id,
@@ -1753,6 +1759,12 @@ class GlobalProcessor:
             needs_multimodal=content_blocks_need_vision(content),
         )
         model_ref = model_route.model_ref
+        if model_ref:
+            # Remember the model that actually served this turn so a HITL
+            # resume (fresh graph config with only thread_id) keeps it — even
+            # across a process restart.
+            self._agent_manager.set_thread_model(agent_id, thread_id, model_ref)
+            self._thread_registry.update_composer(thread_id, model_ref=model_ref)
         reasoning_overrides = self._resolve_reasoning_overrides(
             user_id=user_id,
             thread_id=thread_id,

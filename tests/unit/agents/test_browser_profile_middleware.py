@@ -4,6 +4,7 @@ import pytest
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
 from octop.infra.agents.middleware import browser_profile
+from octop.infra.agents.tool_scope import tool_scope
 
 
 def _request(name: str, args: dict[str, object]) -> ToolCallRequest:
@@ -32,6 +33,20 @@ async def test_browser_profile_is_forced_from_current_user(monkeypatch) -> None:
         "action": "navigate",
         "profile": "user-42",
     }
+
+
+@pytest.mark.asyncio
+async def test_browser_profile_falls_back_to_tool_scope_on_resume(monkeypatch) -> None:
+    """HITL resume has no configurable.user; tool_scope carries the acting user."""
+    monkeypatch.setattr(browser_profile, "get_config", lambda: {"configurable": {}})
+    handler = AsyncMock(return_value=object())
+    request = _request("browser_use", {"action": "navigate"})
+
+    with tool_scope("agent-1", 42):
+        await browser_profile.BrowserProfileMiddleware().awrap_tool_call(request, handler)
+
+    forwarded = handler.await_args.args[0]
+    assert forwarded.tool_call["args"]["profile"] == "user-42"
 
 
 @pytest.mark.asyncio

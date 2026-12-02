@@ -12,6 +12,7 @@ from langgraph.config import get_config
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from octop.infra.agents.tool_scope import current_tool_scope
 from octop.infra.utils.browser_media import parse_octop_user_id, user_browser_profile
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,13 @@ def _bind_browser_profile(request: ToolCallRequest) -> ToolCallRequest | ToolMes
 
     configurable = dict(get_config().get("configurable") or {})
     user_id = parse_octop_user_id(configurable.get("user"))
+    if user_id is None:
+        # HITL resume starts a fresh graph invocation with only thread_id in
+        # ``configurable``. AgentManager binds the acting user through
+        # ``tool_scope`` for exactly this case.
+        scope = current_tool_scope()
+        if scope is not None:
+            user_id = parse_octop_user_id(scope[1])
     if user_id is None:
         logger.warning("browser_use blocked: configurable.user is missing or invalid")
         return ToolMessage(
