@@ -856,6 +856,8 @@ def test_build_harness_config_accepts_memory_extract_settings(manager: AgentMana
         assert cfg.memory_extract_interval_seconds == 600.0
     else:
         assert cfg.memory_extract_idle_seconds == 600.0
+    if hasattr(cfg, "memory_extract_max_tokens"):
+        assert cfg.memory_extract_max_tokens == 8192
 
 
 def test_format_agent_start_error_unwraps_exception_group() -> None:

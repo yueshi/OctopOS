@@ -176,6 +176,11 @@ _AGENT_STATES_NEEDING_MODEL_RELOAD = frozenset({"failed", "created"})
 
 _HARNESS_AGENT_CONFIG_FIELDS = frozenset(item.name for item in fields(HarnessAgentConfig))
 
+# Extraction runs on the same reasoning models as chat. The harness default
+# (2048) is frequently consumed entirely by reasoning tokens, yielding zero
+# JSON output. Keep a larger default; an explicit agent setting still wins.
+DEFAULT_MEMORY_EXTRACT_MAX_TOKENS = 8192
+
 
 def _split_tool_names(raw: str) -> set[str]:
     """Parse a comma-separated tool-name policy field."""
@@ -4321,6 +4326,15 @@ class AgentManager:
         if "decision" in _HARNESS_AGENT_CONFIG_FIELDS:
             harness_fields["decision"] = self._decision.harness_config()
 
+        memory_extract_settings = _memory_extract_settings(
+            cfg, is_ref_usable=self._providers.is_model_ref_usable
+        )
+        if (
+            "memory_extract_max_tokens" in _HARNESS_AGENT_CONFIG_FIELDS
+            and "memory_extract_max_tokens" not in memory_extract_settings
+        ):
+            memory_extract_settings["memory_extract_max_tokens"] = DEFAULT_MEMORY_EXTRACT_MAX_TOKENS
+
         harness_cfg = HarnessAgentConfig(
             name=_memory_namespace(row.agent_id),
             workspace_dir=harness_workspace,
@@ -4348,7 +4362,7 @@ class AgentManager:
             default_timezone=self._config.default_timezone,
             media_generation=self._media_generation.harness_config(),
             **harness_fields,
-            **_memory_extract_settings(cfg, is_ref_usable=self._providers.is_model_ref_usable),
+            **memory_extract_settings,
             **_resolve_memory_backend_kwargs(cfg, workspace_dir=workspace_dir, config=self._config),
         )
         if "tools_disabled" in _HARNESS_AGENT_CONFIG_FIELDS:
