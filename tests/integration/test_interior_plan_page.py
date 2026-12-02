@@ -220,6 +220,10 @@ def test_iso_view_renders_walls_furniture_and_rotates(browser: Any) -> None:
         page.click("#btnIsoView")
         page.wait_for_function("document.querySelectorAll('#iso polygon').length > 0")
         polygons = page.evaluate("document.querySelectorAll('#iso polygon').length")
+        nan_polygons = page.evaluate(
+            "Array.from(document.querySelectorAll('#iso polygon'))"
+            ".filter(function (node) { return node.getAttribute('points').indexOf('NaN') >= 0; }).length"
+        )
         title = page.inner_text("#planTitle")
         toggled = page.evaluate(
             "!document.getElementById('iso').classList.contains('hidden')"
@@ -239,7 +243,44 @@ def test_iso_view_renders_walls_furniture_and_rotates(browser: Any) -> None:
         page.close()
 
     assert polygons >= 6
+    assert nan_polygons == 0
     assert rotated == polygons
     assert title == "2.5D 视图"
     assert toggled
     assert back_to_plan
+
+
+def test_mobile_layout_uses_tabs_without_page_overflow(browser: Any) -> None:
+    """The workbench must stay usable on a 390px phone without sideways scroll."""
+    html = TEMPLATE.read_text(encoding="utf-8")
+    page_html = html.replace("<script>", STUB_SDK + "<script>", 1)
+
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    try:
+        page.set_content(page_html)
+        page.wait_for_function("document.querySelectorAll('#plan line').length > 0")
+
+        no_page_overflow = page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth + 1"
+        )
+        plan_visible = page.is_visible("#plan")
+        diagnostic_tab_visible = page.is_visible("#panelDiagnostics")
+
+        page.click('[data-tab="rooms"]')
+        rooms_visible = page.is_visible("#panelRooms")
+        diagnostics_hidden = not page.is_visible("#panelDiagnostics")
+        room_table = page.locator("#roomWrap table").count()
+
+        page.click('[data-tab="diagnostics"]')
+        page.click('[data-sev="blocking"]')
+        remaining = page.locator("#diagList .diag").count()
+    finally:
+        page.close()
+
+    assert no_page_overflow
+    assert plan_visible
+    assert diagnostic_tab_visible
+    assert rooms_visible
+    assert diagnostics_hidden
+    assert room_table == 1
+    assert remaining == 1

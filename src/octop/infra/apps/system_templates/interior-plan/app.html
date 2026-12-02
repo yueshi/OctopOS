@@ -17,6 +17,7 @@
     --warn: #d97706;
     --bad: #dc2626;
     --info: #0ea5e9;
+    --shadow: 0 1px 2px rgba(15, 23, 42, .06);
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -30,113 +31,274 @@
       --warn: #fbbf24;
       --bad: #f87171;
       --info: #38bdf8;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .25);
     }
   }
+  html { -webkit-text-size-adjust: 100%; }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 18px;
+    padding: 12px;
     background: var(--bg);
     color: var(--text);
-    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }
-  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-  h1 { font-size: 20px; margin: 0 0 2px; }
-  h2 { font-size: 15px; margin: 0 0 10px; }
+  header.app-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: -12px -12px 12px;
+    padding: 10px 12px 9px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { min-width: 0; flex: 1 1 220px; }
+  h1 { font-size: 19px; line-height: 1.25; margin: 0 0 2px; }
+  h2 { font-size: 14px; line-height: 1.3; margin: 0; }
   p { margin: 0; }
   .muted { color: var(--muted); font-size: 12px; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .summary { overflow-wrap: anywhere; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .header-actions { flex: 0 0 auto; }
   button {
     border: 1px solid var(--line);
     background: var(--card);
     color: var(--text);
     border-radius: 8px;
-    padding: 7px 12px;
+    min-height: 34px;
+    padding: 6px 11px;
     font: inherit;
     cursor: pointer;
+    box-shadow: var(--shadow);
   }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.ghost { background: transparent; box-shadow: none; }
   button:disabled { opacity: .55; cursor: not-allowed; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 14px; }
-  .layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 14px; align-items: start; }
-  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
-  .plan-wrap { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card {
+    min-width: 0;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.7fr) minmax(300px, .95fr);
+    gap: 12px;
+    align-items: start;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .plan-tools { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; margin: 0; }
+  .plan-tools button { padding: 4px 9px; min-height: 30px; font-size: 12px; }
+  .plan-tools button.active { border-color: var(--accent); color: var(--accent); background: var(--bg); }
+  .iso-controls { display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+  .iso-controls.hidden { display: none; }
+  .plan-wrap {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--bg);
+    margin-top: 4px;
+  }
   .plan-wrap svg { display: block; width: 100%; height: auto; }
   .plan-wrap svg.hidden { display: none; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; }
-  .chip { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); }
+  .plan-note { margin-top: 6px; font-size: 11px; }
+  .legend { margin-top: 8px; gap: 5px; }
+  .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 3px; }
+  .chip {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.6;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    white-space: nowrap;
+  }
   .chip.blocking { color: var(--bad); border-color: var(--bad); }
   .chip.significant { color: var(--warn); border-color: var(--warn); }
   .chip.improvement { color: var(--info); border-color: var(--info); }
   .chip.pending { border-style: dashed; }
-  .diag { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
-  .diag .rule { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); }
-  .notice { border: 1px solid var(--warn); border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; color: var(--warn); }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 9px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .tab {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 32px;
+    padding: 5px 6px;
+    border: 0;
+    box-shadow: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .tab.active { background: var(--card); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
+  .tab-count {
+    display: inline-block;
+    min-width: 16px;
+    padding: 0 4px;
+    margin-left: 2px;
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.6;
+    text-align: center;
+  }
+  .tab-panel { min-width: 0; }
+  .filter-row { display: flex; gap: 5px; flex-wrap: wrap; margin: 0 0 8px; }
+  .filter {
+    min-height: 26px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    box-shadow: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .filter.active { border-color: var(--accent); color: var(--accent); background: var(--bg); }
+  .diag-toolbar { margin-bottom: 6px; }
+  .diag {
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 7px 9px;
+    margin-bottom: 6px;
+  }
+  .diag .row { gap: 4px 6px; }
+  .diag p { margin-top: 4px; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+  .diag .rule { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; }
+  #roomWrap, #bomWrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  #bomWrap table { min-width: 520px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 5px 7px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; }
+  .empty { color: var(--muted); padding: 8px 0; font-size: 12.5px; }
+  .notice {
+    border: 1px solid var(--warn);
+    border-radius: 9px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    color: var(--warn);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
   .notice.info { border-color: var(--info); color: var(--info); }
   .hidden { display: none; }
-  .empty { color: var(--muted); padding: 8px 0; }
-  .legend { margin-top: 8px; }
-  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
-  .plan-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
-  .plan-tools button { padding: 4px 9px; font-size: 12px; }
-  .plan-tools button.active { border-color: var(--accent); color: var(--accent); }
-  .iso-controls { display: inline-flex; gap: 6px; align-items: center; }
-  .iso-controls.hidden { display: none; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .plan-card { order: 1; }
+    .details-card { order: 2; }
+  }
+  @media (max-width: 640px) {
+    body { padding: 8px; }
+    header.app-header { margin: -8px -8px 8px; padding: 8px 8px 7px; }
+    h1 { font-size: 17px; }
+    .brand { flex-basis: 170px; }
+    .summary { font-size: 11px; line-height: 1.35; }
+    .header-actions button { min-height: 32px; padding: 5px 9px; font-size: 12px; }
+    .card { padding: 9px; margin-bottom: 8px; border-radius: 10px; }
+    .layout { gap: 8px; }
+    .plan-tools button { min-height: 28px; padding: 3px 7px; }
+    .plan-tools { gap: 4px; }
+    .iso-controls { gap: 4px; }
+    .tabs { margin-bottom: 7px; padding: 3px; }
+    .tab { min-height: 30px; font-size: 11.5px; padding: 4px 3px; }
+    .tab-count { font-size: 9.5px; }
+    .chip { font-size: 10px; padding: 0 6px; }
+    .diag { padding: 6px 7px; margin-bottom: 5px; }
+    .diag p { font-size: 12px; }
+    .diag .rule { font-size: 9.5px; }
+    th, td { padding: 4px 6px; font-size: 12px; }
+    .plan-note { font-size: 10.5px; }
+  }
+  @media (max-width: 380px) {
+    .summary { font-size: 10.5px; }
+    .tab { font-size: 11px; }
+    .brand { flex-basis: 100%; }
+    .header-actions { width: 100%; justify-content: flex-end; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <div>
+<header class="app-header">
+  <div class="brand">
     <h1>装修方案</h1>
-    <p class="muted" id="summary">加载中…</p>
+    <p class="muted summary" id="summary">加载中…</p>
   </div>
-  <div class="row">
-    <button id="btnRefresh">刷新</button>
-    <button id="btnCheck" class="primary">校验</button>
+  <div class="row header-actions">
+    <button id="btnRefresh" class="ghost" type="button">刷新</button>
+    <button id="btnCheck" class="primary" type="button">校验</button>
   </div>
 </header>
 
 <div id="notice" class="notice hidden"></div>
 
 <div class="layout">
-  <section class="card">
-    <h2 id="planTitle">平面图</h2>
-    <div class="row plan-tools">
-      <button id="btnPlanView" class="active">平面</button>
-      <button id="btnIsoView">2.5D</button>
-      <span id="isoControls" class="iso-controls hidden">
-        <button id="isoRotate">旋转</button>
-        <button id="isoZoomIn">放大</button>
-        <button id="isoZoomOut">缩小</button>
-        <button id="isoReset">重置</button>
-      </span>
+  <section class="card plan-card">
+    <div class="card-head">
+      <h2 id="planTitle">平面图</h2>
+      <div class="plan-tools">
+        <button id="btnPlanView" class="active" type="button">平面</button>
+        <button id="btnIsoView" type="button">2.5D</button>
+        <span id="isoControls" class="iso-controls hidden">
+          <button id="isoRotate" type="button">旋转</button>
+          <button id="isoZoomIn" type="button">放大</button>
+          <button id="isoZoomOut" type="button">缩小</button>
+          <button id="isoReset" type="button">重置</button>
+        </span>
+      </div>
     </div>
     <div class="plan-wrap">
       <svg id="plan" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 620" role="img" aria-label="装修平面图"></svg>
       <svg id="iso" class="hidden" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 660" role="img" aria-label="装修 2.5D 轴测图"></svg>
     </div>
-    <p class="muted" id="planNote"></p>
+    <p class="muted plan-note" id="planNote"></p>
     <div class="row legend" id="legend"></div>
   </section>
 
-  <section class="card">
-    <h2>诊断</h2>
-    <div class="row" id="diagStats"></div>
-    <div id="diagList"></div>
+  <section class="card details-card">
+    <div class="tabs" role="tablist" aria-label="方案详情">
+      <button class="tab active" type="button" role="tab" data-tab="diagnostics" aria-selected="true" aria-controls="panelDiagnostics">诊断 <span class="tab-count" id="tabDiagCount">0</span></button>
+      <button class="tab" type="button" role="tab" data-tab="rooms" aria-selected="false" aria-controls="panelRooms">房间 <span class="tab-count" id="tabRoomCount">0</span></button>
+      <button class="tab" type="button" role="tab" data-tab="bom" aria-selected="false" aria-controls="panelBom">工程量 <span class="tab-count" id="tabBomCount">0</span></button>
+    </div>
+
+    <div class="tab-panel" id="panelDiagnostics" role="tabpanel">
+      <div class="diag-toolbar"><div class="row" id="diagStats"></div></div>
+      <div class="filter-row" id="diagFilters" role="group" aria-label="诊断筛选">
+        <button class="filter active" type="button" data-sev="all">全部</button>
+        <button class="filter" type="button" data-sev="blocking">阻断</button>
+        <button class="filter" type="button" data-sev="significant">重要</button>
+        <button class="filter" type="button" data-sev="improvement">改善</button>
+      </div>
+      <div id="diagList"></div>
+    </div>
+
+    <div class="tab-panel hidden" id="panelRooms" role="tabpanel">
+      <div id="roomWrap"></div>
+    </div>
+
+    <div class="tab-panel hidden" id="panelBom" role="tabpanel">
+      <div id="bomWrap"></div>
+    </div>
   </section>
 </div>
-
-<section class="card">
-  <h2>房间</h2>
-  <div id="roomWrap"></div>
-</section>
-
-<section class="card">
-  <h2>工程量</h2>
-  <div id="bomWrap"></div>
-</section>
 
 <script>
 (function () {
@@ -150,6 +312,7 @@
     empty: "暂无数据。让装修设计专家先完成户型录入。",
     noGeometry: "还没有可绘制的几何元素。",
     noDiag: "暂无诊断记录。",
+    noFilteredDiag: "当前筛选没有诊断。",
     checking: "校验中…",
     done: "校验完成。",
     failed: "校验失败",
@@ -189,7 +352,11 @@
   var OPENING_COLOR = "#0ea5e9";
   var FURNITURE_COLOR = "#6366f1";
 
-  var state = { elements: [], rooms: [], diagnostics: [], bom: [] };
+  var state = {
+    elements: [], rooms: [], diagnostics: [], bom: [],
+    view: "plan", isoYaw: 0, isoZoom: 1,
+    activeTab: "diagnostics", diagFilter: "all"
+  };
   var tableKeys = {};
   var pending = null;
 
@@ -525,15 +692,20 @@
       stats.appendChild(chip);
     });
 
-    if (!state.diagnostics.length) {
+    var filter = state.diagFilter || "all";
+    var visible = state.diagnostics.filter(function (row) {
+      return filter === "all" || String(vals(row).severity || "").toLowerCase() === filter;
+    });
+
+    if (!visible.length) {
       var empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = T.noDiag;
+      empty.textContent = state.diagnostics.length ? T.noFilteredDiag : T.noDiag;
       list.appendChild(empty);
       return;
     }
 
-    var items = state.diagnostics.map(function (row) {
+    var items = visible.map(function (row) {
       return { row: row, v: vals(row) };
     });
     items.sort(function (a, b) {
@@ -1075,6 +1247,9 @@
       "元素 " + state.elements.length + " 个 · 家具 " + (geo.furniture.length - appliances) +
       " · 电器 " + appliances + " · 点位 " + geo.mep.length +
       " · 诊断 " + state.diagnostics.length + " 条 · 房间 " + state.rooms.length + " 个");
+    setText($("tabDiagCount"), state.diagnostics.length);
+    setText($("tabRoomCount"), state.rooms.length);
+    setText($("tabBomCount"), state.bom.length);
     var iso = state.view === "iso";
     $("btnPlanView").classList.toggle("active", !iso);
     $("btnIsoView").classList.toggle("active", iso);
@@ -1156,8 +1331,46 @@
     runCheck({ token: token, idempotencyKey: key });
   }
 
+  var TAB_PANELS = {
+    diagnostics: "panelDiagnostics",
+    rooms: "panelRooms",
+    bom: "panelBom"
+  };
+
+  function selectTab(name) {
+    if (!TAB_PANELS[name]) name = "diagnostics";
+    state.activeTab = name;
+    Object.keys(TAB_PANELS).forEach(function (key) {
+      var panel = $(TAB_PANELS[key]);
+      if (panel) panel.classList.toggle("hidden", key !== name);
+      var button = document.querySelector('[data-tab="' + key + '"]');
+      if (button) {
+        button.classList.toggle("active", key === name);
+        button.setAttribute("aria-selected", key === name ? "true" : "false");
+      }
+    });
+  }
+
+  function selectDiagFilter(severity) {
+    state.diagFilter = severity || "all";
+    Array.prototype.forEach.call(document.querySelectorAll("[data-sev]"), function (button) {
+      button.classList.toggle("active", button.getAttribute("data-sev") === state.diagFilter);
+    });
+    renderDiagnostics();
+  }
+
   $("btnRefresh").addEventListener("click", function () { refresh(); });
   $("btnCheck").addEventListener("click", function () { runCheck(null); });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-tab]"), function (button) {
+    button.addEventListener("click", function () {
+      selectTab(String(button.getAttribute("data-tab") || ""));
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-sev]"), function (button) {
+    button.addEventListener("click", function () {
+      selectDiagFilter(String(button.getAttribute("data-sev") || "all"));
+    });
+  });
   $("btnPlanView").addEventListener("click", function () { state.view = "plan"; render(); });
   $("btnIsoView").addEventListener("click", function () { state.view = "iso"; render(); });
   $("isoRotate").addEventListener("click", function () {
