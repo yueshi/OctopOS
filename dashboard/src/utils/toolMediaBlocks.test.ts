@@ -3,6 +3,7 @@ import {
   agentAttachmentAccessUrl,
   agentMediaPreviewUrl,
   canonicalizeMediaApiUrl,
+  collectToolMediaFromToolData,
   extractImagePathFromText,
   isHostAbsoluteMediaPath,
   needsAuthBlobFetch,
@@ -124,6 +125,40 @@ describe("extractImagePathFromText", () => {
     expect(
       extractImagePathFromText("Screenshot saved to `/tmp/backtick-shot.png`"),
     ).toBe("/tmp/backtick-shot.png");
+  });
+});
+
+describe("collectToolMediaFromToolData", () => {
+  it("does not infer images from read_file or execute text/args", () => {
+    for (const name of ["read_file", "execute"]) {
+      const media = collectToolMediaFromToolData(
+        {
+          name,
+          arguments: JSON.stringify({ file_path: "/tmp/not-an-image.png" }),
+          output:
+            "read_file blocked for binary file `/tmp/not-an-image.png`. Use execute instead.",
+        },
+        "agent-1",
+      );
+      expect(media.images).toEqual([]);
+    }
+  });
+
+  it("keeps text/arg inference for media-push tools", () => {
+    const browser = collectToolMediaFromToolData(
+      { name: "browser_use", output: "Screenshot saved to /tmp/shot.png" },
+      "agent-1",
+    );
+    expect(browser.images).toHaveLength(1);
+
+    const send = collectToolMediaFromToolData(
+      {
+        name: "send_file_to_user",
+        arguments: JSON.stringify({ file_path: "outbound/shot.png" }),
+      },
+      "agent-1",
+    );
+    expect(send.images).toHaveLength(1);
   });
 });
 

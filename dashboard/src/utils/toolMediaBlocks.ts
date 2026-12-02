@@ -542,9 +542,27 @@ function mediaBlocksFromParsed(parsed: unknown): Record<string, unknown>[] {
   return [];
 }
 
+/** Tools whose plain-text output/args may legitimately reference delivered media. */
+const MEDIA_TEXT_TOOL_BASES = new Set([
+  "send_file",
+  "send_file_to_user",
+  "desktop_screenshot",
+  "mobile_screenshot",
+  "browser_use",
+  "generate_image",
+  "generate_video",
+  "app_share_link",
+]);
+
+export function isMediaTextToolName(name?: string | null): boolean {
+  const base = (name || "").trim().toLowerCase().split("/").pop();
+  return Boolean(base && MEDIA_TEXT_TOOL_BASES.has(base));
+}
+
 export function parseStructuredToolOutput(
   rawOutput: string | undefined,
   agentId?: string | null,
+  options?: { allowTextFallback?: boolean },
 ): StructuredToolMedia {
   if (!rawOutput) {
     return { images: [], videos: [], files: [], textOutput: "" };
@@ -562,6 +580,14 @@ export function parseStructuredToolOutput(
           files: [],
           textOutput: feedback.message,
           feedback,
+        };
+      }
+      if (options?.allowTextFallback === false) {
+        return {
+          images: [],
+          videos: [],
+          files: [],
+          textOutput: rawOutput,
         };
       }
       return fallbackTextToolMedia(rawOutput, agentId);
@@ -683,6 +709,14 @@ export function parseStructuredToolOutput(
       feedback,
     };
   } catch {
+    if (options?.allowTextFallback === false) {
+      return {
+        images: [],
+        videos: [],
+        files: [],
+        textOutput: rawOutput,
+      };
+    }
     return fallbackTextToolMedia(rawOutput, agentId);
   }
 }
@@ -800,12 +834,13 @@ function fallbackTextToolMedia(
 export function collectToolMediaFromOutput(
   output: string | undefined,
   agentId?: string | null,
+  options?: { allowTextFallback?: boolean },
 ): {
   images: ToolMediaItem[];
   videos: ToolMediaItem[];
   files: Array<{ url: string; filename?: string }>;
 } {
-  const structured = parseStructuredToolOutput(output, agentId);
+  const structured = parseStructuredToolOutput(output, agentId, options);
   return {
     images: structured.images,
     videos: structured.videos,
@@ -828,12 +863,15 @@ export function collectToolMediaFromToolData(
   videos: ToolMediaItem[];
   files: Array<{ url: string; filename?: string }>;
 } {
-  const fromOutput = collectToolMediaFromOutput(toolData?.output, agentId);
+  const allowText = isMediaTextToolName(toolData?.name);
+  const fromOutput = collectToolMediaFromOutput(toolData?.output, agentId, {
+    allowTextFallback: allowText,
+  });
   const images = [...fromOutput.images];
   const videos = [...fromOutput.videos];
   const files = [...fromOutput.files];
 
-  if (agentId && toolData) {
+  if (agentId && toolData && allowText) {
     const argPath = extractImagePathFromToolArgs(toolData.arguments);
     if (argPath) {
       const already = images.some(
