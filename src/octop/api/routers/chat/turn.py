@@ -445,6 +445,8 @@ def build_im_bridge_inbound(
         metadata["conversation_mode"] = turn.conversation_mode
     if turn.hitl_policy is not None:
         metadata["hitl_policy"] = turn.hitl_policy.model_dump()
+    if turn.device_tools is not None:
+        metadata["device_tools"] = list(turn.device_tools)
     if prepared.composer_context:
         metadata[COMPOSER_CTX_KEY] = prepared.composer_context
     if prepared.inbound_attachments:
@@ -497,6 +499,8 @@ def build_dashboard_inbound(
         metadata["session_mode"] = turn.session_mode
     if turn.hitl_policy is not None:
         metadata["hitl_policy"] = turn.hitl_policy.model_dump()
+    if turn.device_tools is not None:
+        metadata["device_tools"] = list(turn.device_tools)
     if prepared.composer_context:
         metadata[COMPOSER_CTX_KEY] = prepared.composer_context
     if prepared.inbound_attachments:

@@ -5340,6 +5340,15 @@ class AgentManager:
             ),
             OctopUiOffloadMiddleware(),
         ]
+        # Device tools run on the user's phone; the middleware only exposes the
+        # ones the latest phone turn declared and pauses every call for a
+        # response (or a rejection). Managed (ACP) agents own their tool loop.
+        from octop.infra.agents.managed import is_managed_agent as _is_managed_agent
+
+        if not _is_managed_agent(row):
+            from octop.infra.agents.device_tools import DeviceTools
+
+            agent_middleware.append(DeviceTools())
         if team_host:
             uid = getattr(row, "user_id", None)
             locale = (

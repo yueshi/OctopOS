@@ -70,6 +70,13 @@ class ChatTurnBody(BaseModel):
         default=None,
         description="Optional agent ids to involve via @mention (same user only).",
     )
+    device_tools: list[str] | None = Field(
+        default=None,
+        description=(
+            "Device tools the phone offers on this turn (catalog names). Omit or "
+            "send [] to clear the previous offer for the thread."
+        ),
+    )
     locale: str | None = Field(
         default=None,
         description="Deprecated — locale is read from the user profile. Ignored when set.",
@@ -140,6 +147,11 @@ class ChatTurnBody(BaseModel):
                 if isinstance(payload.get("target_agent_ids"), list)
                 else None
             ),
+            device_tools=(
+                [str(x) for x in payload["device_tools"]]
+                if isinstance(payload.get("device_tools"), list)
+                else None
+            ),
             text=text or None,
             delivery=payload.get("delivery")
             if payload.get("delivery") in ("auto", "steer", "follow_up")
@@ -178,6 +190,7 @@ class UserTurnWsFrame(BaseModel):
     skills: list[str] | None = None
     messages: list[dict[str, Any]] | None = None
     target_agent_ids: list[str] | None = None
+    device_tools: list[str] | None = None
     delivery: Literal["auto", "steer", "follow_up"] | None = None
     client_pending_id: str | None = None
     expected_turn_id: str | None = None

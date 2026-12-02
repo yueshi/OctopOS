@@ -2271,6 +2271,12 @@ class GlobalProcessor:
         locale: str,
     ) -> dict[str, Any]:
         from octop.infra.agents.conversation_mode import execute_user_message
+        from octop.infra.agents.device_tools import remember_device_tools
+
+        device_names = (meta or {}).get("device_tools")
+        remember_device_tools(
+            thread_id, device_names if isinstance(device_names, list) else None
+        )
 
         if self._is_managed_agent(agent_id):
             return self._stamp_managed_session_mode(
