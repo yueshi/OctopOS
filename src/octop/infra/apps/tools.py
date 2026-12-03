@@ -526,6 +526,26 @@ async def _download_asset(url: str) -> bytes:
     raise ValueError("too many redirects while downloading the asset")
 
 
+async def _publication_stale_fields(
+    service: AppService,
+    row: LightAppRow,
+) -> dict[str, Any]:
+    """Warn after an edit that leaves an already-shared public link outdated."""
+    if service.get_publication(row) is None:
+        return {}
+    status = await service.publication_status(row)
+    if not status.stale:
+        return {}
+    return {
+        "publication_stale": True,
+        "stale_reasons": list(status.reasons),
+        "publication_next_step": (
+            "The public link still shows the previous version. Call app_share_link "
+            "when the owner wants the latest version published."
+        ),
+    }
+
+
 async def _share_link_warning(service: AppService, row: LightAppRow) -> str | None:
     """Describe what a public link actually exposes, for the model to relay."""
     tables = service.list_tables(row)
@@ -1417,6 +1437,7 @@ def build_app_tools(
                     "table": table,
                     "version": schema.version,
                     "columns": schema.to_dict()["columns"],
+                    **(await _publication_stale_fields(service, row)),
                 }
             )
         except Exception as exc:
@@ -1470,6 +1491,7 @@ def build_app_tools(
                     "table": table,
                     "version": schema.version,
                     "columns": schema.to_dict()["columns"],
+                    **(await _publication_stale_fields(service, app)),
                 }
             )
         except Exception as exc:
@@ -1508,6 +1530,7 @@ def build_app_tools(
                     "app_id": row.app_id,
                     "table": view.table_key,
                     "public_visible": view.public_visible,
+                    **(await _publication_stale_fields(service, row)),
                 }
             )
         except Exception as exc:
@@ -1565,6 +1588,7 @@ def build_app_tools(
                         "After the first complete usable version, call app_open once "
                         "to show the entry; do not call app_open after later edits."
                     ),
+                    **(await _publication_stale_fields(service, row)),
                 }
             )
         except Exception as exc:

@@ -854,6 +854,38 @@ async def test_app_set_table_visibility_and_share_warning(world: World) -> None:
     assert all("Private tables" not in block.get("text", "") for block in after)
 
 
+async def test_app_edits_warn_when_public_snapshot_is_stale(world: World) -> None:
+    tools = build_app_tools(world.service, public_base_url="http://example.test")
+    create = _tool_by_name(tools, "app_create")
+    write_html = _tool_by_name(tools, "app_write_html")
+    share = _tool_by_name(tools, "app_share_link")
+    set_visibility = _tool_by_name(tools, "app_set_table_visibility")
+
+    with _configurable(agent_id=world.agent_id, user=str(world.alice_id)):
+        app_id = json.loads(await create.ainvoke({"name": "Tracker", "columns": COLUMNS}))["app_id"]
+        unpublished = json.loads(
+            await write_html.ainvoke({"app_id": app_id, "html": "<h1>v1</h1>"})
+        )
+        assert "publication_stale" not in unpublished
+
+        await share.ainvoke({"app_id": app_id})
+        edited = json.loads(await write_html.ainvoke({"app_id": app_id, "html": "<h1>v2</h1>"}))
+        assert edited["publication_stale"] is True
+        assert "html" in edited["stale_reasons"]
+        assert "app_share_link" in edited["publication_next_step"]
+
+        await share.ainvoke({"app_id": app_id})
+        hidden = json.loads(
+            await set_visibility.ainvoke({"app_id": app_id, "table": "main", "public": False})
+        )
+        assert hidden["publication_stale"] is True
+        assert "schema" in hidden["stale_reasons"]
+
+        await share.ainvoke({"app_id": app_id})
+        fresh = json.loads(await write_html.ainvoke({"app_id": app_id, "html": "<h1>v2</h1>"}))
+        assert "publication_stale" not in fresh
+
+
 def _session_key(world: World, chat_type: str = "dm", subject: str = "wx-1") -> str:
     return f"{world.agent_id}:weixin:{subject}:{chat_type}"
 
