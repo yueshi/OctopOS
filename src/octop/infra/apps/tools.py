@@ -541,7 +541,7 @@ async def _publication_stale_fields(
         "stale_reasons": list(status.reasons),
         "publication_next_step": (
             "The public link still shows the previous version. Call app_share_link "
-            "when the owner wants the latest version published."
+            "with mode='public' when the owner wants the latest version published."
         ),
     }
 
