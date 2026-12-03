@@ -57,6 +57,11 @@ def test_serialize_history_message_uses_fallback_id_for_synthetic_rows() -> None
     assert with_id["id"] == "a1"
 
 
+def test_serialize_history_message_drops_whitespace_only_assistant() -> None:
+    assert _serialize_history_message(AIMessage(content=" \n\t")) is None
+    assert _serialize_history_message(AIMessage(content=[{"type": "text", "text": " "}])) is None
+
+
 def test_serialize_history_message_emits_hitl_decision_card() -> None:
     entry = _serialize_history_message(
         AIMessage(

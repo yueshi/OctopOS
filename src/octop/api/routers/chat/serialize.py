@@ -918,7 +918,7 @@ def _content_blocks_from_raw(
                     )
             elif btype == "text":
                 text = strip_internal_payloads(str(block.get("text") or ""))
-                if text:
+                if text.strip():
                     blocks.append({"type": "text", "text": text})
             else:
                 blocks.append(dict(block))
