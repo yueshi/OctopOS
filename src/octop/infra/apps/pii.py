@@ -29,25 +29,49 @@ PII_KINDS: tuple[str, ...] = (
     "secret",
 )
 
+
+def _header_tokens(*tokens: str) -> re.Pattern[str]:
+    """Match English header tokens, not arbitrary substrings.
+
+    ``hotel_budget`` must not match ``tel``; ``phone_number`` and
+    ``contact_phone`` must still match ``phone``. Treat ``_``/``-``/space as
+    token separators.
+    """
+    body = "|".join(re.escape(token) for token in tokens)
+    return re.compile(rf"(?:^|[_\-\s])(?:{body})(?=$|[_\-\s])", re.IGNORECASE)
+
+
 _HEADER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "id_card",
         re.compile(
-            r"身份证|证件号|证件后四位|证件尾号|护照|税号|纳税人识别号|统一社会信用代码|id_card|id_tail|tax_id|credit_code",
+            r"身份证|证件号|证件后四位|证件尾号|护照|税号|纳税人识别号|统一社会信用代码",
             re.IGNORECASE,
         ),
     ),
-    ("bank_card", re.compile(r"银行卡|卡号|账号|账户|bank_card", re.IGNORECASE)),
+    (
+        "id_card",
+        _header_tokens("id_card", "id_tail", "tax_id", "credit_code"),
+    ),
+    (
+        "bank_card",
+        re.compile(r"银行卡|卡号|账号|账户", re.IGNORECASE),
+    ),
+    ("bank_card", _header_tokens("bank_card")),
     (
         "phone",
-        re.compile(
-            r"手机|电话|联系方式|紧急联系|联系人|emergency_contact|phone|mobile|tel",
-            re.IGNORECASE,
-        ),
+        re.compile(r"手机|电话|联系方式|紧急联系|联系人", re.IGNORECASE),
     ),
-    ("address", re.compile(r"住址|地址|address", re.IGNORECASE)),
-    ("salary", re.compile(r"工资|薪资|薪酬|月薪|收入|salary", re.IGNORECASE)),
-    ("email", re.compile(r"邮箱|电子邮件|e-?mail", re.IGNORECASE)),
+    (
+        "phone",
+        _header_tokens("emergency_contact", "phone", "mobile", "tel", "telephone"),
+    ),
+    ("salary", re.compile(r"工资|薪资|薪酬|月薪|收入", re.IGNORECASE)),
+    ("salary", _header_tokens("salary")),
+    ("email", re.compile(r"邮箱|电子邮件", re.IGNORECASE)),
+    ("email", re.compile(r"(?:^|[_\-\s])e-?mail(?=$|[_\-\s])", re.IGNORECASE)),
+    ("address", re.compile(r"住址|地址", re.IGNORECASE)),
+    ("address", _header_tokens("address", "addr")),
 )
 
 _HARNESS_KIND_MAP: dict[str, str] = {

@@ -19,6 +19,17 @@ def test_header_keywords_mark_contact_and_id_tail() -> None:
     assert detect_header_pii("备注") is None
 
 
+def test_header_tokens_do_not_match_inside_words() -> None:
+    """``hotel_budget`` contains ``tel`` but is not a phone column."""
+    assert detect_header_pii("hotel_budget") is None
+    assert detect_header_pii("hotel") is None
+    assert detect_header_pii("phone_number") == "phone"
+    assert detect_header_pii("contact_phone") == "phone"
+    assert detect_header_pii("tel") == "phone"
+    assert detect_header_pii("telephone") == "phone"
+    assert detect_header_pii("email_address") == "email"
+
+
 def test_detects_phone_inside_free_text() -> None:
     hits = detect_text_pii("李静 13800000002")
 
