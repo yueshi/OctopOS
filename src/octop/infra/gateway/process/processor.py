@@ -1483,6 +1483,7 @@ class GlobalProcessor:
         # Align with IM stream_project: only push after a live tool_call this
         # turn, then dedupe Overwrite replays and identical path/URL frames.
         saw_tool_call = False
+        saw_visible_output = False
         live_tool_call_ids: set[str] = set()
         emitted_media_ids: set[str] = set()
         emitted_attachment_keys: set[str] = set()
@@ -1539,12 +1540,17 @@ class GlobalProcessor:
                             "request": request_payload,
                             "pending_id": record.pending_id,
                         }
-                if chunk.get("type") == "tool_call_chunk":
+                chunk_type = chunk.get("type")
+                if chunk_type in ("tool_call_chunk", "tool_result", "hitl_required") or (
+                    chunk_type == "token" and str(chunk.get("content") or "").strip()
+                ):
+                    saw_visible_output = True
+                if chunk_type == "tool_call_chunk":
                     saw_tool_call = True
                     call_id = chunk.get("id")
                     if isinstance(call_id, str) and call_id:
                         live_tool_call_ids.add(call_id)
-                if chunk.get("type") == "tool_result":
+                if chunk_type == "tool_result":
                     log_failed_tool_results(
                         chunk,
                         agent_id=agent_id,
@@ -1611,6 +1617,14 @@ class GlobalProcessor:
             elif not failure_saved:
                 await self._finish_history(history_tracker, completed=stream_ok)
         if stream_ok:
+            if not saw_visible_output:
+                from octop.i18n import tr  # noqa: PLC0415
+
+                yield _maybe_stamp_team_host(
+                    {"type": "token", "content": tr("stream_guard.empty_reply", locale)},
+                    agent_id,
+                    team_host,
+                )
             self._touch_thread_after_turn(thread_id, msg.text)
             self._record_turn_usage(
                 agent_id=agent_id,

@@ -202,6 +202,21 @@ async def test_terminal_error_is_saved_before_delivery_even_if_consumer_closes(e
 
 
 @pytest.mark.asyncio
+async def test_iter_turn_chunks_emits_empty_reply_fallback() -> None:
+    async def stream(*_args: object, **_kwargs: object) -> AsyncIterator[dict[str, Any]]:
+        if False:  # pragma: no cover - keeps this an async generator
+            yield {}
+
+    processor, msg, _ = _processor_with_stream(stream)
+    chunks = [chunk async for chunk in processor.iter_turn_chunks(msg)]
+
+    tokens = [chunk["content"] for chunk in chunks if chunk.get("type") == "token"]
+    assert tokens
+    assert tokens[0].strip()
+    assert chunks[-1]["type"] == "done"
+
+
+@pytest.mark.asyncio
 async def test_iter_turn_chunks_persists_streamed_tokens_without_state() -> None:
     async def stream(*_args: object, **_kwargs: object) -> AsyncIterator[dict[str, Any]]:
         yield {"type": "token", "content": "partial answer"}
