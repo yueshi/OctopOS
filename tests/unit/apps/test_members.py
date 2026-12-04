@@ -102,7 +102,7 @@ async def test_host_policy_gates_external_participants(world: World) -> None:  #
 
 
 async def test_agent_owner_cannot_be_recorded_as_participate(
-    world: World,
+    world: World,  # noqa: F811
     members: AppMemberService,  # noqa: F811
 ) -> None:
     app = await world.service.create(

@@ -837,9 +837,7 @@ class ExpertCatalog:
                     prompt_files=prompt_files,
                     quick_prompts=summary.quick_prompts,
                     agent_config=_parse_agent_config(data),
-                    default_mcp_servers=_coerce_string_list(
-                        data.get("default_mcp_servers")
-                    ),
+                    default_mcp_servers=_coerce_string_list(data.get("default_mcp_servers")),
                 )
                 dirs[ex_id] = entry
                 if from_primary:
