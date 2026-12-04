@@ -11,7 +11,8 @@ Query params:
   window      = today | yesterday | last_7d | last_30d | all
                 | day:YYYY-MM-DD | month:YYYY-MM
                 | range:YYYY-MM-DD:YYYY-MM-DD   (default last_30d)
-  granularity = total | by_day | by_agent | by_model            (default by_day)
+  granularity = total | by_day | by_agent | by_model | by_workspace
+                (default by_day; by_workspace is admin-only)
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ def _summary_or_raise(
     server: Any,
     user_id: int | None,
     agent_id: str | None,
+    workspace_id: str | None = None,
     window: str,
     granularity: str,
 ) -> dict[str, Any]:
@@ -78,6 +80,7 @@ def _summary_or_raise(
             server.services.usage_repo.summary(
                 user_id=user_id,
                 agent_id=agent_id,
+                workspace_id=workspace_id,
                 window=window,
                 granularity=granularity,
                 timezone=_server_timezone(server),
@@ -98,6 +101,42 @@ def _assert_agent_exists(server: Any, agent_id: str | None) -> None:
 def _agent_name_map(server: Any) -> dict[str, str]:
     rows = server.services.agent_repo.list_all(include_disabled=True)
     return {str(row.agent_id): str(row.name or row.agent_id) for row in rows}
+
+
+def _label_workspace_buckets(
+    server: Any,
+    payload: dict[str, Any],
+    *,
+    locale: str,
+) -> dict[str, Any]:
+    """Replace ``by_workspace`` bucket labels with human workspace names."""
+    if str(payload.get("granularity") or "") != "by_workspace":
+        return payload
+    labels: dict[str, str] = {}
+    for row in server.services.workspace_repo.list_all(include_archived=True):
+        if row.kind == "personal":
+            owner = (
+                server.services.user_repo.get(row.created_by_user_id)
+                if row.created_by_user_id is not None
+                else None
+            )
+            username = str(getattr(owner, "username", "") or "")
+            labels[row.workspace_id] = (
+                tr("usage.personal_workspace", locale, name=username)
+                if username
+                else row.workspace_id
+            )
+        else:
+            labels[row.workspace_id] = row.name or row.workspace_id
+    unassigned = tr("usage.unattributed", locale)
+    buckets: list[Any] = []
+    for bucket in payload.get("buckets") or []:
+        if not isinstance(bucket, dict):
+            buckets.append(bucket)
+            continue
+        key = str(bucket.get("key") or "")
+        buckets.append({**bucket, "label": labels.get(key, key or unassigned)})
+    return {**payload, "buckets": buckets}
 
 
 def _label_agent_buckets(server: Any, payload: dict[str, Any]) -> dict[str, Any]:
@@ -221,6 +260,8 @@ async def user_summary(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
+    if granularity == "by_workspace":
+        raise OctopError(ErrorCode.FORBIDDEN, "workspace usage requires admin")
     user_id = _resolve_user_scope(user=user, as_user=as_user, server=server)
     _assert_agent_exists(server, agent_id)
     return _label_agent_buckets(
@@ -266,26 +307,35 @@ admin_router = APIRouter()
 
 @admin_router.get("/usage/summary")
 async def admin_summary(
+    request: Request,
     window: str = "last_30d",
     granularity: str = "by_day",
     user_id: int | None = None,
     agent_id: str | None = None,
+    workspace_id: str | None = None,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    """Global usage roll-up. Optional ``user_id`` / ``agent_id`` narrow
-    the scope; absent both fields mean *all rows*. Admin only."""
+    """Global usage roll-up. Optional ``user_id`` / ``agent_id`` /
+    ``workspace_id`` narrow the scope; absent all fields mean *all rows*.
+    ``granularity=by_workspace`` is admin-only. Admin only."""
     if not user.is_admin:
         raise OctopError(ErrorCode.FORBIDDEN, "admin required")
-    return _label_agent_buckets(
+    payload = _label_agent_buckets(
         server,
         _summary_or_raise(
             server=server,
             user_id=user_id,
             agent_id=agent_id,
+            workspace_id=workspace_id,
             window=window,
             granularity=granularity,
         ),
+    )
+    return _label_workspace_buckets(
+        server,
+        payload,
+        locale=resolve_request_locale(request),
     )
 
 

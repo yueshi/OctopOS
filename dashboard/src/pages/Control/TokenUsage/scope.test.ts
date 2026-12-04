@@ -30,6 +30,13 @@ describe("token usage scope", () => {
     );
   });
 
+  it("keeps the workspace view on the admin endpoint", () => {
+    fetchSummary("last_30d", "by_workspace", "all", "all");
+    expect(request).toHaveBeenLastCalledWith(
+      "/admin/usage/summary?window=last_30d&granularity=by_workspace",
+    );
+  });
+
   it("mirrors the same scope in the Excel export path", () => {
     expect(usageExportPath("last_30d", "all", null)).toBe(
       "/usage/export.xlsx?window=last_30d",

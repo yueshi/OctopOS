@@ -216,6 +216,7 @@ class UsageRepo:
         *,
         user_id: int | None,
         agent_id: str | None,
+        workspace_id: str | None,
         window: str,
         timezone: str,
     ) -> tuple[str, list[Any], int, int]:
@@ -228,6 +229,9 @@ class UsageRepo:
         if agent_id is not None:
             where.append("agent_id = ?")
             params.append(agent_id)
+        if workspace_id is not None:
+            where.append("workspace_id = ?")
+            params.append(workspace_id)
         return " AND ".join(where), params, start, end
 
     def summary(
@@ -235,18 +239,20 @@ class UsageRepo:
         *,
         user_id: int | None = None,
         agent_id: str | None = None,
+        workspace_id: str | None = None,
         window: str = "last_30d",
         granularity: str = "by_day",
         timezone: str = "UTC",
     ) -> dict[str, Any]:
-        """Aggregate usage rows, optionally filtered to one user/agent.
+        """Aggregate usage rows, optionally filtered to one user/agent/workspace.
 
-        ``user_id=None`` and ``agent_id=None`` returns global totals
-        (admin scope); otherwise rows are scoped accordingly.
+        ``None`` for all three scope ids returns global totals (admin scope);
+        otherwise rows are scoped accordingly.
         """
         where_sql, params, start, end = self._scope_filter(
             user_id=user_id,
             agent_id=agent_id,
+            workspace_id=workspace_id,
             window=window,
             timezone=timezone,
         )
@@ -394,6 +400,43 @@ class UsageRepo:
                     }
                     for r in bucket_rows
                 ]
+            elif granularity == "by_workspace":
+                bucket_rows = conn.execute(
+                    f"""
+                    SELECT
+                        COALESCE(NULLIF(workspace_id, ''), '') AS bucket,
+                        SUM(input_tokens)  AS input_tokens,
+                        SUM(uncached_input_tokens) AS uncached_input_tokens,
+                        SUM(cache_read_tokens) AS cache_read_tokens,
+                        SUM(cache_write_tokens) AS cache_write_tokens,
+                        SUM(output_tokens) AS output_tokens,
+                        SUM(reasoning_tokens) AS reasoning_tokens,
+                        SUM(total_tokens)  AS total_tokens,
+                        SUM(model_calls) AS model_calls,
+                        COUNT(*)            AS turns
+                    FROM usage_log WHERE {where_sql}
+                    GROUP BY bucket
+                    ORDER BY total_tokens DESC
+                    LIMIT 100
+                    """,
+                    params,
+                ).fetchall()
+                buckets = [
+                    {
+                        "key": r["bucket"],
+                        "label": r["bucket"] or "(unattributed)",
+                        "input_tokens": int(r["input_tokens"] or 0),
+                        "uncached_input_tokens": int(r["uncached_input_tokens"] or 0),
+                        "cache_read_tokens": int(r["cache_read_tokens"] or 0),
+                        "cache_write_tokens": int(r["cache_write_tokens"] or 0),
+                        "output_tokens": int(r["output_tokens"] or 0),
+                        "reasoning_tokens": int(r["reasoning_tokens"] or 0),
+                        "total_tokens": int(r["total_tokens"] or 0),
+                        "model_calls": int(r["model_calls"] or 0),
+                        "turns": int(r["turns"] or 0),
+                    }
+                    for r in bucket_rows
+                ]
             # ``total`` granularity → no buckets
 
         avg = totals["total_tokens"] // totals["turns"] if totals["turns"] else 0
@@ -430,6 +473,7 @@ class UsageRepo:
         where_sql, params, _start, _end = self._scope_filter(
             user_id=user_id,
             agent_id=agent_id,
+            workspace_id=None,
             window=window,
             timezone=timezone,
         )

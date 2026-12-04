@@ -521,10 +521,14 @@ class TeamAutopilot:
         usage = getattr(tracker, "usage", None)
         if not usage:
             return
+        from octop.infra.agents.usage_attribution import (  # noqa: PLC0415
+            usage_attribution_for_agent,
+        )
         from octop.infra.gateway.process.usage_record import record_turn_usage  # noqa: PLC0415
 
         # ``team_id`` is the budget owner: a digital employee is metered under
         # its own runtime row, so ``budget_remaining`` sees the spend.
+        workspace_id, billing_subject = usage_attribution_for_agent(self._agent_manager, team_id)
         record_turn_usage(
             usage_repo,
             agent_id=team_id,
@@ -533,6 +537,8 @@ class TeamAutopilot:
             usage=usage,
             source="self_execute",
             team_id=team_id,
+            workspace_id=workspace_id,
+            billing_subject=billing_subject,
             runtime_repo=runtime_repo,
         )
 

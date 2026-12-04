@@ -2126,8 +2126,11 @@ class GlobalProcessor:
         if self._usage_repo is None or not usage:
             return
         from octop.infra.agents.teams.service import usage_owner_id  # noqa: PLC0415
+        from octop.infra.agents.usage_attribution import usage_attribution  # noqa: PLC0415
 
-        owner = usage_owner_id(self._agent_manager.get_row(agent_id))
+        agent_row = self._agent_manager.get_row(agent_id)
+        owner = usage_owner_id(agent_row)
+        workspace_id, billing_subject = usage_attribution(agent_row)
         record_turn_usage(
             self._usage_repo,
             agent_id=agent_id,
@@ -2135,6 +2138,8 @@ class GlobalProcessor:
             thread_id=thread_id,
             usage=usage,
             team_id=owner,
+            workspace_id=workspace_id,
+            billing_subject=billing_subject,
             runtime_repo=(self._runtime_repo if owner else None),
         )
 

@@ -1011,6 +1011,10 @@
     "handoff_message": "请在设备上完成此步骤：{reason}",
     "handoff_default": "需要在设备上手动操作"
   },
+  "usage": {
+    "unattributed": "未归属",
+    "personal_workspace": "{name} 的个人空间"
+  },
   "usage_export": {
     "sheet_detail": "明细",
     "sheet_by_day": "按天",

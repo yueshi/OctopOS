@@ -88,7 +88,7 @@ interface UsageSummary {
   buckets: UsageBucket[];
 }
 
-type ViewMode = "summary" | "by_day" | "by_agent" | "by_model";
+type ViewMode = "summary" | "by_day" | "by_agent" | "by_model" | "by_workspace";
 type DimGranularity = Exclude<ViewMode, "summary">;
 
 const CHART_COLORS = [
@@ -284,6 +284,7 @@ function bucketColumnTitle(
 ): string {
   if (granularity === "by_day") return t("tokenUsage.date");
   if (granularity === "by_agent") return t("tokenUsage.expert");
+  if (granularity === "by_workspace") return t("tokenUsage.workspace");
   return t("tokenUsage.model");
 }
 
@@ -942,8 +943,11 @@ export default function TokenUsagePage() {
       { value: "by_day", label: t("tokenUsage.byDay") },
       { value: "by_agent", label: t("tokenUsage.byExpert") },
       { value: "by_model", label: t("tokenUsage.byModel") },
+      ...(isAdmin
+        ? [{ value: "by_workspace", label: t("tokenUsage.byWorkspace") }]
+        : []),
     ],
-    [t],
+    [isAdmin, t],
   );
 
   useEffect(() => {
@@ -1036,13 +1040,26 @@ export default function TokenUsagePage() {
           type="info"
           showIcon
           message={t("tokenUsage.dataDisclaimer")}
+          description={isAdmin ? t("tokenUsage.workspaceNote") : undefined}
           className={styles.disclaimer}
         />
         <div className={styles.toolbar}>
           <div className={styles.toolbarViews}>
             <Segmented
               value={view}
-              onChange={(v) => setView(v as ViewMode)}
+              onChange={(v) => {
+                const next = v as ViewMode;
+                setView(next);
+                // The workspace roll-up is meant to show the whole instance;
+                // an admin can still narrow it with the user picker afterwards.
+                if (
+                  next === "by_workspace" &&
+                  isAdmin &&
+                  userFilter !== "all"
+                ) {
+                  setUserFilter("all");
+                }
+              }}
               options={viewOptions}
               size={isMobile ? "small" : "middle"}
             />

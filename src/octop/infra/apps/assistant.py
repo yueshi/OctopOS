@@ -728,6 +728,11 @@ class AppAssistant:
         )
         if self._usage_repo is None:
             return
+        from octop.infra.agents.usage_attribution import (  # noqa: PLC0415
+            usage_attribution_for_agent,
+        )
+
+        workspace_id, billing_subject = usage_attribution_for_agent(self._agents, row.agent_id)
         try:
             self._usage_repo.record(
                 agent_id=row.agent_id,
@@ -737,6 +742,8 @@ class AppAssistant:
                 output_tokens=output_tokens,
                 model=model_ref,
                 source="app_assistant",
+                workspace_id=workspace_id,
+                billing_subject=billing_subject,
             )
         except Exception:
             logger.warning("failed to record app assistant usage", exc_info=True)

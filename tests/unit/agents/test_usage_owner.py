@@ -57,6 +57,28 @@ def test_recorded_usage_credits_the_budget_counter(tmp_path) -> None:
     assert runtime.budget_used == 150
 
 
+def test_recorded_usage_persists_workspace_attribution(tmp_path) -> None:
+    db = SqlitePool(tmp_path / "usage_attr.db")
+    run_migrations(db)
+    user_id = UserRepo(db).create(username="u", password_hash="h", role="user")
+    AgentRepo(db).create(agent_id="solo", user_id=user_id, name="solo")
+    record_turn_usage(
+        UsageRepo(db),
+        agent_id="solo",
+        user_id=int(user_id),
+        thread_id="t1",
+        usage={"input_tokens": 10, "output_tokens": 5},
+        workspace_id="ws_team",
+        billing_subject="workspace",
+    )
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT workspace_id, billing_subject FROM usage_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row["workspace_id"] == "ws_team"
+    assert row["billing_subject"] == "workspace"
+
+
 def test_usage_without_an_owner_does_not_touch_any_counter(tmp_path) -> None:
     db = SqlitePool(tmp_path / "usage2.db")
     run_migrations(db)

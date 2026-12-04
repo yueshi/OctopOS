@@ -257,6 +257,8 @@ def record_turn_usage(
     usage: dict[str, Any],
     source: str = "chat",
     team_id: str | None = None,
+    workspace_id: str | None = None,
+    billing_subject: str | None = None,
     runtime_repo: Any | None = None,
 ) -> None:
     """Append one cache-aware turn row without allowing bad data to break chat.
@@ -281,6 +283,8 @@ def record_turn_usage(
             model_calls=max(1, _token_int(usage.get("model_calls"))),
             source=source,
             team_id=team_id,
+            workspace_id=workspace_id,
+            billing_subject=billing_subject,
         )
         if runtime_repo is not None and team_id:
             # Atomic increment: a read-modify-write loses turns whenever two

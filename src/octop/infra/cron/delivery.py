@@ -210,8 +210,11 @@ class CronDeliveryService:
                 self._remember_thread_title(session, command)
         if usage.usage is not None:
             from octop.infra.agents.teams.service import usage_owner_id  # noqa: PLC0415
+            from octop.infra.agents.usage_attribution import usage_attribution  # noqa: PLC0415
 
-            owner = usage_owner_id(self._agent_manager.get_row(command.agent_id))
+            agent_row = self._agent_manager.get_row(command.agent_id)
+            owner = usage_owner_id(agent_row)
+            workspace_id, billing_subject = usage_attribution(agent_row)
             record_turn_usage(
                 self._repos.usage_repo,
                 agent_id=command.agent_id,
@@ -220,6 +223,8 @@ class CronDeliveryService:
                 usage=usage.usage,
                 source=command.usage_source,
                 team_id=owner,
+                workspace_id=workspace_id,
+                billing_subject=billing_subject,
                 runtime_repo=(self._repos.team_runtime_repo if owner else None),
             )
         if wake_noop:

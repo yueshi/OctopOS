@@ -4301,7 +4301,10 @@
     "modelCalls": "Model Calls",
     "question": "Question",
     "answer": "Answer",
-    "dataDisclaimer": "Figures are for reference only. Some token usage is not counted yet, such as memory summarization and recall."
+    "dataDisclaimer": "Figures are for reference only. Some token usage is not counted yet, such as memory summarization and recall.",
+    "workspaceNote": "Historical usage may appear as \"Unattributed\"; new usage from shared agents is attributed to their workspace.",
+    "byWorkspace": "By workspace",
+    "workspace": "Workspace"
   },
   "sessions": {
     "title": "Sessions",
@@ -8336,7 +8339,7 @@
     },
     "tokenUsage": {
       "title": "Token Usage",
-      "subtitle": "View account token usage, and break it down by channel and conversation"
+      "subtitle": "View account or instance-wide token usage by user, expert, model, and workspace"
     },
     "channels": {
       "title": "Channels",

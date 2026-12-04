@@ -612,6 +612,11 @@ class AppTaskService:
     ) -> None:
         if self._usage_repo is None:
             return
+        from octop.infra.agents.usage_attribution import (  # noqa: PLC0415
+            usage_attribution_for_agent,
+        )
+
+        workspace_id, billing_subject = usage_attribution_for_agent(self._agents, row.agent_id)
         try:
             self._usage_repo.record(
                 agent_id=row.agent_id,
@@ -623,6 +628,8 @@ class AppTaskService:
                 output_tokens=int(usage.get("output_tokens") or 0),
                 model=model_ref,
                 source="app_task",
+                workspace_id=workspace_id,
+                billing_subject=billing_subject,
             )
         except Exception:
             logger.warning("failed to record app task usage", exc_info=True)

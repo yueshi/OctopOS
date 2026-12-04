@@ -1011,6 +1011,10 @@
     "handoff_message": "Please complete this step on the device: {reason}",
     "handoff_default": "manual action required on the device"
   },
+  "usage": {
+    "unattributed": "Unattributed",
+    "personal_workspace": "{name}'s personal space"
+  },
   "usage_export": {
     "sheet_detail": "Detail",
     "sheet_by_day": "By day",

@@ -172,6 +172,53 @@ async def test_admin_summary_global(env: Any) -> None:
     assert r.json()["total_tokens"] == 165
 
 
+async def test_admin_summary_by_workspace_and_filter(env: Any) -> None:
+    c, srv, admin_auth, alice_auth, ctx = env
+    repo = srv.services.usage_repo
+    personal = srv.services.workspace_repo.ensure_personal_workspace(ctx["alice_id"])
+    assert personal is not None
+    repo.record(
+        agent_id="agt-a",
+        user_id=ctx["alice_id"],
+        input_tokens=10,
+        output_tokens=5,
+        workspace_id=personal.workspace_id,
+        billing_subject="user",
+    )
+    repo.record(
+        agent_id="agt-b",
+        user_id=ctx["alice_id"],
+        input_tokens=20,
+        output_tokens=10,
+        workspace_id="ws_other",
+        billing_subject="workspace",
+    )
+    repo.record(agent_id="agt1", user_id=ctx["alice_id"], input_tokens=1, output_tokens=1)
+
+    r = await c.get(
+        "/api/admin/usage/summary?granularity=by_workspace",
+        headers=admin_auth,
+    )
+    assert r.status_code == 200, r.text
+    by_key = {row["key"]: row for row in r.json()["buckets"]}
+    assert by_key[personal.workspace_id]["total_tokens"] == 15
+    assert by_key["ws_other"]["total_tokens"] == 30
+    assert by_key[""]["total_tokens"] == 2
+    assert "alice" in by_key[personal.workspace_id]["label"]
+    assert by_key[""]["label"]
+
+    filtered = await c.get(
+        f"/api/admin/usage/summary?granularity=by_workspace&workspace_id={personal.workspace_id}",
+        headers=admin_auth,
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["total_tokens"] == 15
+    assert [row["key"] for row in filtered.json()["buckets"]] == [personal.workspace_id]
+
+    denied = await c.get("/api/usage/summary?granularity=by_workspace", headers=alice_auth)
+    assert denied.status_code == 403
+
+
 async def test_admin_summary_requires_admin(env: Any) -> None:
     c, _srv, _admin_auth, alice_auth, _ctx = env
     r = await c.get("/api/admin/usage/summary", headers=alice_auth)

@@ -731,6 +731,9 @@ class DecisionRunner:
         owner = self._repos.agent_repo.get(team_id)
         if owner is None or owner.user_id is None:
             return
+        from octop.infra.agents.usage_attribution import usage_attribution  # noqa: PLC0415
+
+        workspace_id, billing_subject = usage_attribution(owner)
         with contextlib.suppress(Exception):
             self._repos.usage_repo.record(
                 agent_id=team_id,
@@ -739,6 +742,8 @@ class DecisionRunner:
                 output_tokens=int(usage.get("output_tokens") or 0),
                 source="team_decision",
                 team_id=team_id,
+                workspace_id=workspace_id,
+                billing_subject=billing_subject,
             )
 
     def _record_failure(self, team_id: str, decision_id: str, error: str) -> None:

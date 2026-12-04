@@ -1012,8 +1012,8 @@ endpoint (public, mounted directly in `api/app.py`).
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
-| `GET`    | `/usage/summary` | user | token usage summary for the current user |
-| `GET`    | `/admin/usage` | admin | global token usage summary |
+| `GET`    | `/usage/summary` | user | token usage summary for the current user (`granularity=by_workspace` is admin-only) |
+| `GET`    | `/admin/usage/summary` | admin | global summary; optional `user_id` / `agent_id` / `workspace_id`; `granularity=by_workspace` groups new usage by attributed workspace (historical rows may be `未归属`) |
 | `GET`    | `/admin/overview` | admin | `{user_count, agent_count, ...}` |
 | `GET`    | `/admin/audit-log` | admin | recent audit rows |
 | `GET`    | `/admin/metrics` | admin | `{messages_total, stream_errors_total, cron_runs_total, cron_errors_total, agent_active, ...}` |

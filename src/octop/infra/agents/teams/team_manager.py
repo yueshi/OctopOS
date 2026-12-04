@@ -419,6 +419,9 @@ class TeamManager:
             # Non-team peer rooms (expert-to-expert ask_agent) stay on their
             # existing chat/cron metering paths.
             return
+        from octop.infra.agents.usage_attribution import (  # noqa: PLC0415
+            usage_attribution_for_agent,
+        )
         from octop.infra.gateway.process.usage_record import record_turn_usage  # noqa: PLC0415
 
         raw_user = payload.get("user")
@@ -427,6 +430,7 @@ class TeamManager:
         uid = _octop_user_id(raw_user) if raw_user is not None else None
         if uid is None:
             return
+        workspace_id, billing_subject = usage_attribution_for_agent(self._agent_manager, speaker_id)
         record_turn_usage(
             self._usage_repo,
             agent_id=speaker_id,
@@ -435,6 +439,8 @@ class TeamManager:
             usage=usage,
             source="team_host" if speaker_id == team_id else "team_member",
             team_id=team_id,
+            workspace_id=workspace_id,
+            billing_subject=billing_subject,
             runtime_repo=(self._runtime_repo if team_id else None),
         )
 
