@@ -67,6 +67,7 @@ class PublishedExpertInstallOptions:
     composer_copies: tuple[tuple[str, Any], ...] = ()
     composer_report: Any = None
     quick_prompts: list[dict[str, Any]] | None = None
+    workspace_id: str | None = None
 
 
 def _snapshot_dir(services: Any, expert_id: str) -> Path:
@@ -410,6 +411,7 @@ async def install_published_expert(
             mcp_servers=options.mcp_servers,
             published_expert_id=row.id,
             welcome_message=options.welcome_message,
+            workspace_id=options.workspace_id,
         ),
         defer_bootstrap=True,
         workspace_initializer=seed_snapshot,

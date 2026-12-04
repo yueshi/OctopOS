@@ -35,6 +35,7 @@ export type RefreshPublishedExpertBody = PublishExpertBody;
 export interface InstallPublishedExpertBody {
   name: string;
   description?: string;
+  workspace_id?: string;
   providers?: string[];
   default_model?: string;
   backend?: Record<string, unknown>;

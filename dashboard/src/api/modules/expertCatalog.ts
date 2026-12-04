@@ -20,7 +20,11 @@ export const expertCatalogApi = {
 
   createFromExpert: (
     expertId: string,
-    body: { name?: string; default_model?: string | null },
+    body: {
+      name?: string;
+      default_model?: string | null;
+      workspace_id?: string;
+    },
   ) =>
     request<CreatedAgentBody>(
       `/agents/from-expert/${encodeURIComponent(expertId)}`,

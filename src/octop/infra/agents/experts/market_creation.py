@@ -66,6 +66,7 @@ class SkillHubMarketAgentCreateOptions:
     composer_copies: tuple[tuple[str, Any], ...] = ()
     composer_report: Any = None
     quick_prompts: list[dict[str, Any]] | None = None
+    workspace_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -333,6 +334,7 @@ async def create_agent_from_skillhub_skillset(
         skill_package_ids=options.skill_package_ids,
         knowledge_base_ids=options.knowledge_base_ids,
         mcp_servers=options.mcp_servers,
+        workspace_id=options.workspace_id,
     )
     registry = server.app_runtime.agent_registry
 

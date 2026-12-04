@@ -7,6 +7,7 @@ const listResolvedModels = vi.fn();
 const listExperts = vi.fn();
 const createFromExpert = vi.fn();
 let currentUser: { role?: string } | null = { role: "user" };
+let currentWorkspace: { kind: string; workspace_id: string } | null = null;
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -21,6 +22,13 @@ vi.mock("react-router-dom", () => ({
 
 vi.mock("../../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => currentUser,
+}));
+
+vi.mock("../../../context/WorkspaceContext", () => ({
+  useWorkspace: () => ({
+    currentWorkspace,
+    currentWorkspaceId: currentWorkspace?.workspace_id ?? null,
+  }),
 }));
 
 vi.mock("../../../api/modules/provider", () => ({
@@ -74,6 +82,7 @@ describe("AgentNotReadyScreen onboarding", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentUser = { role: "user" };
+    currentWorkspace = null;
     listResolvedModels.mockResolvedValue([MODEL]);
     listExperts.mockResolvedValue(CATALOG);
     createFromExpert.mockResolvedValue({ agent_id: "a1", name: "通用助手" });
@@ -138,6 +147,20 @@ describe("AgentNotReadyScreen onboarding", () => {
       });
     });
     expect(navigate).toHaveBeenCalledWith("/chat/a1");
+  });
+
+  it("creates the selected template in the current team workspace", async () => {
+    currentWorkspace = { kind: "team", workspace_id: "ws_team" };
+    renderNoAgents();
+    fireEvent.click(await screen.findByText("通用助手"));
+
+    await waitFor(() => {
+      expect(createFromExpert).toHaveBeenCalledWith("general-assistant", {
+        name: "通用助手",
+        default_model: "openai/gpt-4o",
+        workspace_id: "ws_team",
+      });
+    });
   });
 
   it("numbers the name when the first choice is taken", async () => {

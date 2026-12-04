@@ -10,6 +10,7 @@ import { providerApi } from "../../../api/modules/provider";
 import type { ResolvedModel } from "../../../api/types/provider";
 import { OctopEmptyMascot } from "../../../components/EmptyState";
 import type { OctopAgent } from "../../../context/AgentContext";
+import { useWorkspace } from "../../../context/WorkspaceContext";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import expertStyles from "../../Experts/index.module.less";
 import { ExpertCard } from "../../Experts/components/ExpertCard";
@@ -45,8 +46,13 @@ function NoAgentsOnboarding() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const user = useCurrentUser();
+  const { currentWorkspace } = useWorkspace();
   const lang: "zh" | "en" = i18n.language?.startsWith("zh") ? "zh" : "en";
   const isAdmin = user?.role === "admin";
+  const workspaceId =
+    currentWorkspace?.kind === "team"
+      ? currentWorkspace.workspace_id
+      : undefined;
 
   const [phase, setPhase] = useState<OnboardingPhase>("loading");
   const [models, setModels] = useState<ResolvedModel[]>([]);
@@ -95,6 +101,7 @@ function NoAgentsOnboarding() {
             const created = await expertCatalogApi.createFromExpert(expert.id, {
               name: numberedName(base, attempt),
               default_model: modelRef(model),
+              ...(workspaceId ? { workspace_id: workspaceId } : {}),
             });
             navigate(`/chat/${created.agent_id}`);
             return;
@@ -108,7 +115,7 @@ function NoAgentsOnboarding() {
         setCreatingId(null);
       }
     },
-    [lang, modelIndex, models, navigate, t],
+    [lang, modelIndex, models, navigate, t, workspaceId],
   );
 
   if (phase === "loading") {

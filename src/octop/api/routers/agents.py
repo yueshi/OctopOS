@@ -361,31 +361,14 @@ async def create_agent(
 
     assert server.app_runtime is not None
     workspace_service = WorkspaceService(server.services)
-    workspace_id = body.workspace_id
-    member = None
-    if workspace_id is None:
-        personal = workspace_service.ensure_personal_workspace(user.id)
-        workspace_id = personal.workspace_id if personal is not None else None
-    else:
-        workspace = workspace_service.get(workspace_id)
-        workspace_service.assert_writable(workspace)
-        member = workspace_service.require_member(workspace_id, user.id)
-        if workspace.kind == WORKSPACE_KIND_TEAM:
-            if member is not None and member.role == "viewer":
-                raise OctopError(
-                    ErrorCode.WORKSPACE_FORBIDDEN,
-                    "viewers cannot create agents",
-                )
-            if body.is_shared:
-                raise OctopError(
-                    ErrorCode.TEAM_NOT_SHAREABLE,
-                    "team workspaces do not support platform-level sharing",
-                )
-        elif workspace_id != workspace_service.personal_workspace_id(user.id):
-            raise OctopError(
-                ErrorCode.WORKSPACE_FORBIDDEN,
-                "cannot create an agent in another user's personal workspace",
-            )
+    workspace_id = workspace_service.resolve_agent_creation_workspace(
+        user.id,
+        body.workspace_id,
+        is_shared=body.is_shared,
+    )
+    member = (
+        workspace_service.membership(workspace_id, user.id) if workspace_id is not None else None
+    )
     if body.workspace_shared:
         share_workspace = workspace_service.get(workspace_id) if workspace_id is not None else None
         if share_workspace is None or share_workspace.kind != WORKSPACE_KIND_TEAM:

@@ -15,7 +15,7 @@ export const terminalAiApi = {
   getContext: (agentId: string) =>
     request<TerminalContext>(`/agents/${agentId}/terminal/context`),
 
-  createOpsEngineer: () =>
+  createOpsEngineer: (workspaceId?: string) =>
     request<{
       id: number;
       agent_id: string;
@@ -25,6 +25,6 @@ export const terminalAiApi = {
       expert_id: string;
     }>("/agents/from-expert/ops-engineer", {
       method: "POST",
-      body: JSON.stringify({}),
+      body: JSON.stringify(workspaceId ? { workspace_id: workspaceId } : {}),
     }),
 };

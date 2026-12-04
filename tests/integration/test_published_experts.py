@@ -75,6 +75,35 @@ async def test_publish_list_install_and_unpublish_preserves_installed_fork(
     assert fork.json()["name"] == "Peer installed expert"
 
 
+async def test_install_published_expert_into_team_workspace(
+    env: tuple[Any, Any, dict[str, str]],
+) -> None:
+    client, _server, owner_auth, peer_auth, source_agent_id = await _owner_and_peer(env)
+    published = await client.post(
+        f"/api/agents/{source_agent_id}/publish-expert",
+        headers=owner_auth,
+        json={"name": "Workspace published", "description": "source"},
+    )
+    assert published.status_code == 201, published.text
+    expert_id = published.json()["id"]
+
+    workspace = await client.post(
+        "/api/workspaces", headers=peer_auth, json={"name": "Installed WS"}
+    )
+    assert workspace.status_code == 201, workspace.text
+    ws_id = workspace.json()["workspace_id"]
+
+    installed = await client.post(
+        f"/api/experts/published/{expert_id}/install",
+        headers=peer_auth,
+        json={"name": "Workspace installed expert", "workspace_id": ws_id},
+    )
+    assert installed.status_code == 201, installed.text
+    detail = await client.get(f"/api/agents/{installed.json()['agent_id']}", headers=peer_auth)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["workspace_id"] == ws_id
+
+
 @posix_only
 async def test_install_published_expert_accepts_create_options(
     env: tuple[Any, Any, dict[str, str]],

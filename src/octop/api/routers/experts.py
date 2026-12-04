@@ -75,6 +75,7 @@ from octop.infra.agents.experts.skillhub_market import (
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.history.trajectory.settings import apply_enable_trajectory
 from octop.infra.utils.locale import resolve_user_locale
+from octop.infra.workspaces.service import WorkspaceService
 
 router = APIRouter()
 
@@ -95,6 +96,18 @@ def _validated_session_defaults(
         registry.validate_mcp_servers(user_id, mcp_servers) if mcp_servers is not None else None
     )
     return kb_ids, servers
+
+
+def _creation_workspace(
+    server: Any,
+    user: Any,
+    workspace_id: str | None,
+) -> str | None:
+    """Authorize the requested workspace for an expert-created agent."""
+    return WorkspaceService(server.services).resolve_agent_creation_workspace(
+        user.id,
+        workspace_id,
+    )
 
 
 _SAFE_MARKET_REASONS: dict[SkillHubMarketErrorKind, str] = {
@@ -153,6 +166,13 @@ class FromExpertBody(AgentRuntimeFields):
     hub_skills: list[ComposerHubSkillBody] | None = None
     copy_skills: list[ComposerCopySkillBody] | None = None
     quick_prompts: list[QuickPromptResponse] | None = None
+    workspace_id: str | None = Field(
+        default=None,
+        description=(
+            "Target collaboration workspace; defaults to the caller's personal "
+            "space. Team viewers cannot create agents."
+        ),
+    )
 
 
 class PublishExpertBody(BaseModel):
@@ -198,6 +218,13 @@ class InstallPublishedExpertBody(AgentRuntimeFields):
     hub_skills: list[ComposerHubSkillBody] | None = None
     copy_skills: list[ComposerCopySkillBody] | None = None
     quick_prompts: list[QuickPromptResponse] | None = None
+    workspace_id: str | None = Field(
+        default=None,
+        description=(
+            "Target collaboration workspace; defaults to the caller's personal "
+            "space. Team viewers cannot create agents."
+        ),
+    )
 
 
 def _composer_plan_from_body(
@@ -648,6 +675,7 @@ async def install_published_expert(
     """Create a private agent and seed it from the immutable published snapshot."""
     assert server.app_runtime is not None
     assert server.services is not None
+    workspace_id = _creation_workspace(server, user, body.workspace_id)
     assert_user_backend_root_dirs(
         user,
         body.backend,
@@ -684,6 +712,7 @@ async def install_published_expert(
             composer_copies=copies,
             composer_report=report,
             quick_prompts=_quick_prompts_from_body(body),
+            workspace_id=workspace_id,
         ),
     )
     result.update(report.as_api_fields())
@@ -753,6 +782,7 @@ async def install_expert_hub_item(
 ) -> dict[str, Any]:
     """Create an agent from a SkillHub skillset-backed expert template."""
     assert server.app_runtime is not None
+    workspace_id = _creation_workspace(server, user, body.workspace_id)
     assert_user_backend_root_dirs(
         user,
         body.backend,
@@ -795,6 +825,7 @@ async def install_expert_hub_item(
                 composer_copies=copies,
                 composer_report=report,
                 quick_prompts=_quick_prompts_from_body(body),
+                workspace_id=workspace_id,
                 **runtime_field_updates(body, exclude_unset=False),
             ),
         )
@@ -851,6 +882,7 @@ async def create_agent_from_expert(
     if expert is None:
         raise OctopError(ErrorCode.NOT_FOUND, f"expert {expert_id!r} not found")
     assert server.app_runtime is not None
+    workspace_id = _creation_workspace(server, user, body.workspace_id)
     assert_user_backend_root_dirs(
         user,
         body.backend,
@@ -899,6 +931,7 @@ async def create_agent_from_expert(
         skill_package_ids=package_ids,
         knowledge_base_ids=kb_ids,
         mcp_servers=servers,
+        workspace_id=workspace_id,
     )
     patch, copies, report = _composer_apply(body, user=user, server=server)
     row = await server.app_runtime.agent_registry.create(

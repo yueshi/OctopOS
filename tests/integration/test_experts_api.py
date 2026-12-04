@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from tests.support.auth import create_user
+
 
 async def test_list_experts_returns_bundled_library(env: Any) -> None:
     c, _srv, auth = env
@@ -76,6 +78,67 @@ async def test_create_agent_from_expert(env: Any) -> None:
     detail_row = (await c.get(f"/api/agents/{new_id}", headers=auth)).json()
     assert detail_row["name"] == "default-bot"
     assert detail_row.get("system_prompt") in (None, "")
+
+
+async def test_create_agent_from_expert_honors_workspace_and_roles(env: Any) -> None:
+    """Team-space creation targets the selected workspace and enforces roles."""
+    c, _srv, admin_auth = env
+    owner = await create_user(c, admin_auth, username="expert_ws_owner")
+    admin = await create_user(c, admin_auth, username="expert_ws_admin")
+    member = await create_user(c, admin_auth, username="expert_ws_member")
+    viewer = await create_user(c, admin_auth, username="expert_ws_viewer")
+    outsider = await create_user(c, admin_auth, username="expert_ws_outsider")
+
+    workspace = await c.post("/api/workspaces", headers=owner, json={"name": "Expert WS"})
+    assert workspace.status_code == 201, workspace.text
+    ws_id = workspace.json()["workspace_id"]
+    for username, role in (
+        ("expert_ws_admin", "admin"),
+        ("expert_ws_member", "member"),
+        ("expert_ws_viewer", "viewer"),
+    ):
+        added = await c.post(
+            f"/api/workspaces/{ws_id}/members",
+            headers=owner,
+            json={"username": username, "role": role},
+        )
+        assert added.status_code == 201, added.text
+
+    async def create(auth: dict[str, str], name: str, workspace_id: str | None = None):
+        payload: dict[str, Any] = {"name": name}
+        if workspace_id is not None:
+            payload["workspace_id"] = workspace_id
+        return await c.post("/api/agents/from-expert/default", headers=auth, json=payload)
+
+    for auth, name in (
+        (owner, "owner-expert"),
+        (admin, "admin-expert"),
+        (member, "member-expert"),
+    ):
+        created = await create(auth, name, ws_id)
+        assert created.status_code == 201, created.text
+        detail = await c.get(f"/api/agents/{created.json()['agent_id']}", headers=auth)
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["workspace_id"] == ws_id
+
+    viewer_denied = await create(viewer, "viewer-expert", ws_id)
+    assert viewer_denied.status_code == 403, viewer_denied.text
+    assert viewer_denied.json()["error"]["code"] == "WORKSPACE_FORBIDDEN"
+
+    outsider_denied = await create(outsider, "outsider-expert", ws_id)
+    assert outsider_denied.status_code == 403, outsider_denied.text
+    assert outsider_denied.json()["error"]["code"] == "WORKSPACE_FORBIDDEN"
+
+    personal = await create(owner, "personal-expert")
+    assert personal.status_code == 201, personal.text
+    personal_detail = await c.get(f"/api/agents/{personal.json()['agent_id']}", headers=owner)
+    assert personal_detail.status_code == 200, personal_detail.text
+    personal_ws = next(
+        row["workspace_id"]
+        for row in (await c.get("/api/workspaces", headers=owner)).json()
+        if row["kind"] == "personal"
+    )
+    assert personal_detail.json()["workspace_id"] == personal_ws
 
 
 async def test_create_agent_from_expert_applies_file_overrides(env: Any) -> None:

@@ -62,6 +62,7 @@ export interface CreateMarketExpertResponse {
 export interface CreateMarketExpertBody {
   name?: string;
   description?: string;
+  workspace_id?: string;
   providers?: string[];
   default_model?: string;
   backend?: Record<string, unknown>;

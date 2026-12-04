@@ -911,6 +911,7 @@ def build_create_spec_from_expert(
     skill_package_ids: list[str] | None = None,
     knowledge_base_ids: list[str] | None = None,
     mcp_servers: list[str] | None = None,
+    workspace_id: str | None = None,
 ) -> AgentCreateSpec:
     """Build :class:`AgentCreateSpec` for ``AgentManager.create`` from a catalog entry."""
     resolved_name = resolve_expert_agent_name(expert, expert_id, locale=locale, override=name)
@@ -958,4 +959,5 @@ def build_create_spec_from_expert(
         mcp_servers=mcp_servers,
         published_expert_id=published_expert_id,
         welcome_message=welcome_message,
+        workspace_id=workspace_id,
     )

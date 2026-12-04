@@ -17,6 +17,7 @@ from octop.infra.db.repos.workspaces import (
     WORKSPACE_ROLE_MEMBER,
     WORKSPACE_ROLE_OWNER,
     WORKSPACE_ROLE_RANK,
+    WORKSPACE_ROLE_VIEWER,
     WORKSPACE_ROLES,
     WORKSPACE_STATUS_ACTIVE,
     WORKSPACE_STATUS_ARCHIVED,
@@ -277,6 +278,43 @@ class WorkspaceService:
         if row.status == WORKSPACE_STATUS_ARCHIVED:
             raise OctopError(ErrorCode.WORKSPACE_ARCHIVED, "workspace is archived and read-only")
         return row
+
+    def resolve_agent_creation_workspace(
+        self,
+        user_id: int,
+        workspace_id: str | None,
+        *,
+        is_shared: bool = False,
+    ) -> str | None:
+        """Resolve and authorize the target workspace for a new agent.
+
+        ``None`` means the caller's personal space. Team viewers cannot create,
+        team spaces cannot combine with platform-level sharing, personal spaces
+        must belong to the caller, and archived spaces are read-only.
+        """
+        if workspace_id is None:
+            personal = self.ensure_personal_workspace(user_id)
+            return personal.workspace_id if personal is not None else None
+        workspace = self.get(workspace_id)
+        self.assert_writable(workspace)
+        member = self.require_member(workspace_id, user_id)
+        if workspace.kind == WORKSPACE_KIND_TEAM:
+            if member is not None and member.role == WORKSPACE_ROLE_VIEWER:
+                raise OctopError(
+                    ErrorCode.WORKSPACE_FORBIDDEN,
+                    "viewers cannot create agents",
+                )
+            if is_shared:
+                raise OctopError(
+                    ErrorCode.TEAM_NOT_SHAREABLE,
+                    "team workspaces do not support platform-level sharing",
+                )
+        elif workspace_id != self.personal_workspace_id(user_id):
+            raise OctopError(
+                ErrorCode.WORKSPACE_FORBIDDEN,
+                "cannot create an agent in another user's personal workspace",
+            )
+        return workspace_id
 
     # ----- user lifecycle guards -----------------------------------------
 

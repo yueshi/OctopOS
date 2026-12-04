@@ -27,7 +27,9 @@ def test_bootstrap_main_spec_en_locale_uses_english_label() -> None:
         user_id=1,
         agent_id="main",
         locale="en",
+        workspace_id="ws_team",
     )
+    assert spec.workspace_id == "ws_team"
     expected_name = expert.summary.label_en or expert.summary.label_zh
     assert spec.name == expected_name
     if expert.summary.description_en:

@@ -16,6 +16,7 @@ import {
   Square,
 } from "lucide-react";
 import type { OctopAgent } from "../../../../context/AgentContext";
+import { useWorkspace } from "../../../../context/WorkspaceContext";
 import { terminalAiApi } from "../../../../api/modules/terminalAi";
 import type { TerminalContext } from "../../../../api/modules/terminalAi";
 import { useAgentThreadChat } from "../../../../hooks/useAgentThreadChat";
@@ -104,19 +105,24 @@ function GateView({
   onCreated: (agent: { agent_id: string; name: string }) => void;
 }) {
   const { t } = useTranslation();
+  const { currentWorkspace } = useWorkspace();
   const [creating, setCreating] = useState(false);
+  const workspaceId =
+    currentWorkspace?.kind === "team"
+      ? currentWorkspace.workspace_id
+      : undefined;
 
   const handleCreate = useCallback(async () => {
     setCreating(true);
     try {
-      const result = await terminalAiApi.createOpsEngineer();
+      const result = await terminalAiApi.createOpsEngineer(workspaceId);
       onCreated({ agent_id: result.agent_id, name: result.name });
     } catch {
       // ignore — user can retry
     } finally {
       setCreating(false);
     }
-  }, [onCreated]);
+  }, [onCreated, workspaceId]);
 
   return (
     <div className={styles.gate}>

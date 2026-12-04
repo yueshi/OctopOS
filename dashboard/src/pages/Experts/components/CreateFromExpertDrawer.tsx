@@ -27,6 +27,7 @@ import { skillPackagesApi } from "../../../api/modules/skillPackages";
 import type { SkillPackage } from "../../../api/types/skillPackage";
 import { AgentAdvancedConfigFields } from "../../../components/AgentAdvancedConfigFields";
 import ExpertColorPicker from "../../../components/ExpertColorPicker";
+import { useWorkspace } from "../../../context/WorkspaceContext";
 import AgentTrajectoryField from "./AgentTrajectoryField";
 import { apiErrorMessage } from "../../../utils/apiError";
 import {
@@ -218,6 +219,13 @@ export default function CreateFromExpertDrawer({
   onCreated,
 }: CreateFromExpertDrawerProps) {
   const { t } = useTranslation();
+  const { currentWorkspace } = useWorkspace();
+  // Personal space is the backend default; only team spaces need an explicit
+  // target so the new expert shows up in the workspace the user is viewing.
+  const workspaceId =
+    currentWorkspace?.kind === "team"
+      ? currentWorkspace.workspace_id
+      : undefined;
   const [form] = Form.useForm<
     {
       name: string;
@@ -472,6 +480,7 @@ export default function CreateFromExpertDrawer({
         ...(pageConfigPrompts !== undefined
           ? { quick_prompts: pageConfigPrompts }
           : {}),
+        ...(workspaceId ? { workspace_id: workspaceId } : {}),
       };
 
       let body: {

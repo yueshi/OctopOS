@@ -124,6 +124,43 @@ def test_archive_blocks_content_writes_until_restored(
     assert svc.assert_writable(team.workspace_id).status == "active"
 
 
+def test_resolve_agent_creation_workspace_permissions(
+    services: SharedServices,
+) -> None:
+    owner = _member(services, "agent_owner")
+    member = _member(services, "agent_member")
+    viewer = _member(services, "agent_viewer")
+    outsider = _member(services, "agent_outsider")
+    svc = WorkspaceService(services)
+    members = WorkspaceMemberService(svc)
+    team = svc.create_team(owner, "Agents")
+    members.add_member(team.workspace_id, actor_user_id=owner, target_user_id=member, role="member")
+    members.add_member(team.workspace_id, actor_user_id=owner, target_user_id=viewer, role="viewer")
+
+    assert svc.resolve_agent_creation_workspace(owner, None) == f"ws_u{owner}"
+    for actor in (owner, member):
+        assert svc.resolve_agent_creation_workspace(actor, team.workspace_id) == team.workspace_id
+    for actor in (viewer, outsider):
+        with pytest.raises(OctopError) as exc:
+            svc.resolve_agent_creation_workspace(actor, team.workspace_id)
+        assert exc.value.code is ErrorCode.WORKSPACE_FORBIDDEN
+
+    svc.ensure_personal_workspace(outsider)
+    other_personal = svc.personal_workspace_id(outsider)
+    with pytest.raises(OctopError) as exc:
+        svc.resolve_agent_creation_workspace(owner, other_personal)
+    assert exc.value.code is ErrorCode.WORKSPACE_FORBIDDEN
+
+    with pytest.raises(OctopError) as exc:
+        svc.resolve_agent_creation_workspace(owner, team.workspace_id, is_shared=True)
+    assert exc.value.code is ErrorCode.TEAM_NOT_SHAREABLE
+
+    svc.archive(team.workspace_id, actor_user_id=owner)
+    with pytest.raises(OctopError) as exc:
+        svc.resolve_agent_creation_workspace(owner, team.workspace_id)
+    assert exc.value.code is ErrorCode.WORKSPACE_ARCHIVED
+
+
 def test_member_add_permissions_and_duplicates(services: SharedServices) -> None:
     owner_id = _member(services, "owner")
     admin_id = _member(services, "admin")
