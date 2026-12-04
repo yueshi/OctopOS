@@ -1,57 +1,49 @@
 import type { TFunction } from "i18next";
 import { describe, expect, it } from "vitest";
 
-import { apiErrorMessage, parseApiError } from "./apiError";
-
-const TEMPLATES: Record<string, string> = {
-  "apiErrors.APP_ROW_INVALID": "Invalid row.",
-  "apiErrors.CONNECTOR_MCP_URL_INVALID": "Invalid MCP server URL: {{reason}}",
-};
-
-const t = ((key: string, options?: Record<string, unknown>) => {
-  const template = TEMPLATES[key];
-  if (!template) return key;
-  return template.replace("{{reason}}", String(options?.reason ?? ""));
-}) as unknown as TFunction;
-
-function apiError(payload: object): Error {
-  return new Error(`API error 400: ${JSON.stringify(payload)}`);
-}
+import { ApiResponseError } from "../api/responseError";
+import { apiErrorMessage } from "./apiError";
 
 describe("apiErrorMessage", () => {
-  it("does not repeat a reason the localized template already contains", () => {
-    const error = apiError({
-      error: {
+  it("does not duplicate reason when already interpolated in translation", () => {
+    const err = new ApiResponseError(
+      400,
+      {
         code: "CONNECTOR_MCP_URL_INVALID",
-        details: { reason: "url is required" },
+        message: "url must be http or https",
+        details: { reason: "url must be http or https" },
       },
-    });
-    expect(apiErrorMessage(error, "fallback", t)).toBe(
-      "Invalid MCP server URL: url is required",
+      null,
+    );
+    const t = ((key: string, opts?: Record<string, unknown>) => {
+      if (key === "apiErrors.CONNECTOR_MCP_URL_INVALID") {
+        return `MCP 服务地址无效：${String(opts?.reason ?? "")}`;
+      }
+      return key;
+    }) as unknown as TFunction;
+
+    expect(apiErrorMessage(err, "fallback", t)).toBe(
+      "MCP 服务地址无效：url must be http or https",
     );
   });
 
-  it("uses the localized message for a known code", () => {
-    const error = apiError({
-      error: { code: "APP_ROW_INVALID", message: "Invalid row." },
-    });
-    expect(apiErrorMessage(error, "fallback", t)).toBe("Invalid row.");
-  });
+  it("appends reason once when translation does not include it", () => {
+    const err = new ApiResponseError(
+      400,
+      {
+        code: "CONNECTOR_INVALID_CREDENTIALS",
+        message: "bad token",
+        details: { reason: "bad token" },
+      },
+      null,
+    );
+    const t = ((key: string) => {
+      if (key === "apiErrors.CONNECTOR_INVALID_CREDENTIALS") {
+        return "凭据无效。";
+      }
+      return key;
+    }) as unknown as TFunction;
 
-  it("falls back to the server message for unknown codes", () => {
-    const error = apiError({
-      error: { code: "SOMETHING_NEW", message: "Server detail" },
-    });
-    expect(apiErrorMessage(error, "fallback", t)).toBe("Server detail");
-  });
-
-  it("parses the error envelope", () => {
-    const error = apiError({
-      error: { code: "APP_NOT_FOUND", message: "gone" },
-    });
-    expect(parseApiError(error)).toMatchObject({
-      code: "APP_NOT_FOUND",
-      message: "gone",
-    });
+    expect(apiErrorMessage(err, "fallback", t)).toBe("凭据无效：bad token");
   });
 });

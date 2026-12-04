@@ -7,6 +7,7 @@ from datetime import datetime
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import UNSET, DbRow, bool_int, map_rows, now_ts, optional_updates
+from octop.infra.users.groups import RESOURCE_EXPERT, group_visibility_sql
 
 
 def _unix_ts(value: object) -> int:
@@ -75,7 +76,6 @@ class AgentRow:
     knowledge_base_ids: str | None = None
     mcp_servers: str | None = None
     kind: str = "expert"
-    autonomy_enabled: int = 0
 
     @classmethod
     def from_row(cls, r: DbRow) -> AgentRow:
@@ -88,13 +88,8 @@ class AgentRow:
         except (KeyError, IndexError):
             kind_raw = None
         kind = str(kind_raw).strip() if kind_raw else "expert"
-        if kind not in {"expert", "team"}:
+        if kind not in {"expert", "team", "managed"}:
             kind = "expert"
-        try:
-            autonomy_enabled = int(r["autonomy_enabled"])
-        except (KeyError, IndexError, TypeError, ValueError):
-            # Databases that predate the autonomy column must still load.
-            autonomy_enabled = 0
         return cls(
             id=r["id"],
             agent_id=r["agent_id"],
@@ -122,7 +117,6 @@ class AgentRow:
             knowledge_base_ids=_opt_str(r, "knowledge_base_ids"),
             mcp_servers=_opt_str(r, "mcp_servers"),
             kind=kind,
-            autonomy_enabled=autonomy_enabled,
         )
 
 
@@ -154,7 +148,7 @@ class AgentRepo:
         kind: str = "expert",
     ) -> str:
         ts = now_ts()
-        agent_kind = kind if kind in {"expert", "team"} else "expert"
+        agent_kind = kind if kind in {"expert", "team", "managed"} else "expert"
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO agents(agent_id, user_id, name, description, "
@@ -237,14 +231,6 @@ class AgentRepo:
                 (bool_int(enabled), now_ts(), agent_id),
             )
 
-    def set_autonomy_enabled(self, agent_id: str, enabled: bool) -> None:
-        """Toggle the digital-employee runtime switch (docs digital-employee-plan D5)."""
-        with self._db.transaction() as conn:
-            conn.execute(
-                "UPDATE agents SET autonomy_enabled = ?, updated_at = ? WHERE agent_id = ?",
-                (bool_int(enabled), now_ts(), agent_id),
-            )
-
     def set_shared(self, agent_id: str, shared: bool) -> None:
         with self._db.transaction() as conn:
             conn.execute(
@@ -252,13 +238,22 @@ class AgentRepo:
                 (bool_int(shared), now_ts(), agent_id),
             )
 
-    def list_shared(self, *, exclude_user_id: int | None = None) -> list[AgentRow]:
-        sql = "SELECT * FROM agents WHERE is_shared = 1 AND enabled = 1"
+    def list_shared(
+        self,
+        *,
+        exclude_user_id: int | None = None,
+        viewer_user_id: int | None = None,
+    ) -> list[AgentRow]:
+        """Enabled shared agents. ``viewer_user_id`` applies the group layer."""
+        sql = "SELECT a.* FROM agents a WHERE a.is_shared = 1 AND a.enabled = 1"
         params: list[object] = []
         if exclude_user_id is not None:
-            sql += " AND user_id != ?"
+            sql += " AND a.user_id != ?"
             params.append(exclude_user_id)
-        sql += " ORDER BY created_at ASC, id ASC"
+        if viewer_user_id is not None:
+            sql += f" AND {group_visibility_sql(RESOURCE_EXPERT, 'a.agent_id')}"
+            params.append(viewer_user_id)
+        sql += " ORDER BY a.created_at ASC, a.id ASC"
         with self._db.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return map_rows(rows, AgentRow)

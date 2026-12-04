@@ -1,3 +1,4 @@
+import { memoryPaths } from "../routes/memoryPaths";
 import type { ReactNode } from "react";
 import {
   Monitor,
@@ -19,8 +20,6 @@ import {
   GraduationCap,
   Shield,
   PanelsTopLeft,
-  AppWindow,
-  Webhook,
 } from "lucide-react";
 import type { OctopUser } from "../api/modules/auth";
 import { navAllowed, userCan } from "../utils/permissions";
@@ -38,6 +37,7 @@ const PERSONALIZATION_NAV_TABS = [
   { key: "agent_plugins", path: "/personalization/plugins" },
   { key: "mbti", path: "/personalization/mbti" },
   { key: "memory", path: "/personalization/memory" },
+  { key: "memory_defaults", path: memoryPaths.global },
 ] as const;
 
 function personalizationNavPath(user: OctopUser | null): string {
@@ -68,7 +68,6 @@ export interface NavSection {
 /** Every nav item key the sidebar can show. Keep in sync with `SIDEBAR_NAV_KEYS` in `octop.infra.users.preferences`. */
 export const SIDEBAR_NAV_KEYS = [
   "chat",
-  "apps",
   "experts",
   "tasks",
   "token-usage",
@@ -78,7 +77,6 @@ export const SIDEBAR_NAV_KEYS = [
   "skill-packages",
   "knowledge-bases",
   "bridge",
-  "external-events",
   "workbench",
   "remote-desktop",
   "acp",
@@ -133,7 +131,6 @@ export const SIDEBAR_GROUPED_NAV_KEYS = [
   "skill-packages",
   "knowledge-bases",
   "bridge",
-  "external-events",
   "workbench",
   "remote-desktop",
   "acp",
@@ -162,12 +159,6 @@ export function buildNavSections(
       path: "/chat",
       icon: <MessageSquareText size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.chat",
-    },
-    {
-      key: "apps",
-      path: "/apps",
-      icon: <AppWindow size={iconSize} strokeWidth={iconStroke} />,
-      labelKey: "nav.apps",
     },
   ];
   if (navAllowed(user, "experts")) {
@@ -237,20 +228,14 @@ export function buildNavSections(
       labelKey: "nav.knowledgeBases",
     });
   }
-  // User-scoped remote Octop links stay available without a module permission.
-  settingsItems.push({
-    key: "bridge",
-    path: "/bridge",
-    icon: <Cloudy size={iconSize} strokeWidth={iconStroke} />,
-    labelKey: "nav.bridge",
-    badge: "Beta",
-  });
-  settingsItems.push({
-    key: "external-events",
-    path: "/external-events",
-    icon: <Webhook size={iconSize} strokeWidth={iconStroke} />,
-    labelKey: "nav.externalEvents",
-  });
+  if (navAllowed(user, "bridge")) {
+    settingsItems.push({
+      key: "bridge",
+      path: "/bridge",
+      icon: <Cloudy size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.bridge",
+    });
+  }
   if (settingsItems.length > 0) {
     sections.push({
       id: "settings",

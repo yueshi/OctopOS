@@ -1,19 +1,14 @@
+import { legacyCarePaths, memoryPaths } from "./memoryPaths";
 import { lazy } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 // Lazy-loaded pages — Common
 const ExpertsPage = lazy(() => import("../pages/Experts"));
-const TeamBoardPage = lazy(() => import("../pages/Teams/TeamBoardPage"));
-const AppsPage = lazy(() => import("../pages/Apps"));
-const AppDetailPage = lazy(() => import("../pages/Apps/Detail"));
 const CronJobsPage = lazy(() => import("../pages/Control/CronJobs"));
 const ConnectorsPage = lazy(() => import("../pages/Agent/Connectors"));
 const SkillPackagesPage = lazy(() => import("../pages/SkillPackages"));
 const KnowledgeBasesPage = lazy(() => import("../pages/KnowledgeBases"));
 const BridgePage = lazy(() => import("../pages/Settings/Bridge"));
-const ExternalEventsPage = lazy(
-  () => import("../pages/Settings/ExternalEvents"),
-);
 const PersonalizationPage = lazy(
   () => import("../pages/Agent/Personalization"),
 );
@@ -40,9 +35,18 @@ const AgentConfigPage = lazy(() => import("../pages/Agent/Config"));
 const PwaDebugPage = lazy(() => import("../pages/PwaDebug"));
 const NotFoundPage = lazy(() => import("../components/NotFoundPage"));
 
-function RedirectPreserveSearch({ to }: { to: string }) {
+function RedirectPreserveSearch({ to, hash }: { to: string; hash?: string }) {
   const location = useLocation();
-  return <Navigate to={`${to}${location.search}${location.hash}`} replace />;
+  return (
+    <Navigate
+      to={{
+        pathname: to,
+        search: location.search,
+        hash: hash ?? location.hash,
+      }}
+      replace
+    />
+  );
 }
 
 export interface RouteConfig {
@@ -54,7 +58,6 @@ export interface RouteConfig {
 
 export const pathToKey: Record<string, string> = {
   "/chat": "chat",
-  "/apps": "apps",
   // Common
   "/experts": "experts",
   "/tasks": "tasks",
@@ -62,7 +65,6 @@ export const pathToKey: Record<string, string> = {
   "/skill-packages": "skill-packages",
   "/knowledge-bases": "knowledge-bases",
   "/bridge": "bridge",
-  "/external-events": "external-events",
   "/personalization": "personalization",
   "/personalization/skills": "personalization",
   "/personalization/tools": "personalization",
@@ -80,6 +82,7 @@ export const pathToKey: Record<string, string> = {
   "/workbench": "workbench",
   "/workbench/terminal": "workbench",
   "/workbench/browser": "workbench",
+  "/workbench/cloud": "workbench",
   "/terminal": "workbench",
   "/remote-browser": "workbench",
   "/remote-desktop": "remote-desktop",
@@ -92,10 +95,12 @@ export const pathToKey: Record<string, string> = {
   "/subagents": "personalization",
   "/mbti": "personalization",
   "/memory": "personalization",
+  "/tokens": "personalization",
   // Admin
   "/admin/models": "models",
   // Admin
   "/admin/users": "admin-users",
+  "/admin/memory": "personalization",
   "/admin/backend": "admin-storage",
   "/admin/plugins": "admin-plugins",
   "/admin/advanced": "admin-advanced",
@@ -109,6 +114,7 @@ export const FULLSCREEN_PATHS = new Set([
   "/workbench",
   "/workbench/terminal",
   "/workbench/browser",
+  "/workbench/cloud",
   "/chat",
   "/remote-desktop",
   "/remote-desktop/desktop",
@@ -145,10 +151,6 @@ export function isPersonalizationPath(pathname: string): boolean {
 export function resolveSelectedKey(pathname: string): string {
   if (pathToKey[pathname]) return pathToKey[pathname];
   if (pathname.startsWith("/chat/")) return "chat";
-  if (pathname.startsWith("/apps/")) return "apps";
-  if (pathname.startsWith("/teams/")) return "experts";
-  if (pathname.endsWith("/board") && pathname.startsWith("/agents/"))
-    return "experts";
   if (pathname.startsWith("/workbench/")) return "workbench";
   if (pathname.startsWith("/remote-desktop/")) return "remote-desktop";
   if (pathname.startsWith("/personalization/")) return "personalization";
@@ -162,21 +164,23 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/chat/:agentId/:threadId", element: null, useWrapper: true },
 
   // Common
-  { path: "/apps", element: <AppsPage /> },
-  { path: "/apps/:appId", element: <AppDetailPage /> },
   { path: "/experts", element: <ExpertsPage /> },
-  { path: "/teams/:teamId/board", element: <TeamBoardPage /> },
-  // A digital employee's board is the same page; the host is just an agent.
-  { path: "/agents/:agentId/board", element: <TeamBoardPage /> },
   { path: "/tasks", element: <CronJobsPage /> },
   { path: "/connectors", element: <ConnectorsPage /> },
   { path: "/skill-packages", element: <SkillPackagesPage /> },
   { path: "/knowledge-bases", element: <KnowledgeBasesPage /> },
   { path: "/bridge", element: <BridgePage /> },
-  { path: "/external-events", element: <ExternalEventsPage /> },
   {
     path: "/personalization/acp",
     element: <RedirectPreserveSearch to="/acp" />,
+  },
+  {
+    path: legacyCarePaths.proactive,
+    element: <RedirectPreserveSearch to={memoryPaths.care} hash="#schedule" />,
+  },
+  {
+    path: legacyCarePaths.episodes,
+    element: <RedirectPreserveSearch to={memoryPaths.care} hash="#episodes" />,
   },
   { path: "/personalization/*", element: <PersonalizationPage /> },
   {
@@ -195,6 +199,7 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/workbench", element: null },
   { path: "/workbench/terminal", element: null },
   { path: "/workbench/browser", element: null },
+  { path: "/workbench/cloud", element: null },
   {
     path: "/terminal",
     element: <RedirectPreserveSearch to="/workbench/terminal" />,
@@ -228,6 +233,10 @@ export const routeConfigs: RouteConfig[] = [
     path: "/memory",
     element: <RedirectPreserveSearch to="/personalization/memory" />,
   },
+  {
+    path: "/tokens",
+    element: <RedirectPreserveSearch to="/personalization/memory/mcp" />,
+  },
   { path: "/workspace", element: <Navigate to="/experts" replace /> },
 
   // Settings
@@ -244,6 +253,10 @@ export const routeConfigs: RouteConfig[] = [
     element: <Navigate to="/admin/models" replace />,
   },
   { path: "/models", element: <Navigate to="/admin/models" replace /> },
+  {
+    path: "/admin/memory",
+    element: <RedirectPreserveSearch to={memoryPaths.global} />,
+  },
   { path: "/admin/backend", element: <AdminStoragePage /> },
   {
     path: "/admin/audit",

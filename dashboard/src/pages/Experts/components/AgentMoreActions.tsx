@@ -7,7 +7,6 @@ import {
   Notebook,
   Puzzle,
   Sparkles,
-  Target,
   Waypoints,
   Wrench,
 } from "lucide-react";
@@ -22,10 +21,10 @@ interface AgentMoreActionsProps {
   onMbti: () => void;
   onMemory: () => void;
   onChannels: () => void;
-  onGoals?: () => void;
-  onBoard?: () => void;
-  autonomyEnabled?: boolean;
-  onToggleAutonomy?: () => void;
+  /** Managed experts omit MBTI. Tools and plugins stay. */
+  managed?: boolean;
+  /** Extra entries rendered at the top of the menu (edit / delete / …). */
+  extraItems?: MenuProps["items"];
 }
 
 /** Overflow menu for expert catalog actions (skills / subagents / …). */
@@ -38,47 +37,14 @@ export default function AgentMoreActions({
   onMbti,
   onMemory,
   onChannels,
-  onGoals,
-  onBoard,
-  autonomyEnabled,
-  onToggleAutonomy,
+  managed = false,
+  extraItems,
 }: AgentMoreActionsProps) {
   const { t } = useTranslation();
 
   const items: MenuProps["items"] = [
-    ...(onGoals
-      ? [
-          {
-            key: "goals",
-            icon: <Target size={14} />,
-            label: t("goals.title"),
-            onClick: onGoals,
-          },
-        ]
-      : []),
-    ...(onToggleAutonomy
-      ? [
-          {
-            key: "autonomy",
-            icon: <Bot size={14} />,
-            label: t(
-              autonomyEnabled
-                ? "agents.autonomy.dismiss"
-                : "agents.autonomy.hire",
-            ),
-            onClick: onToggleAutonomy,
-          },
-        ]
-      : []),
-    ...(onBoard
-      ? [
-          {
-            key: "board",
-            icon: <Target size={14} />,
-            label: t("agents.autonomy.board"),
-            onClick: onBoard,
-          },
-        ]
+    ...(extraItems && extraItems.length > 0
+      ? [...extraItems, { type: "divider" as const }]
       : []),
     {
       key: "skills",
@@ -104,12 +70,16 @@ export default function AgentMoreActions({
       label: t("experts.pluginsBtn"),
       onClick: onPlugins,
     },
-    {
-      key: "mbti",
-      icon: <Brain size={14} />,
-      label: t("experts.mbtiBtn"),
-      onClick: onMbti,
-    },
+    ...(managed
+      ? []
+      : [
+          {
+            key: "mbti",
+            icon: <Brain size={14} />,
+            label: t("experts.mbtiBtn"),
+            onClick: onMbti,
+          },
+        ]),
     {
       key: "memory",
       icon: <Notebook size={14} />,

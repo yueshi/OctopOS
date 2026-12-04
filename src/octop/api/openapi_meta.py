@@ -10,7 +10,7 @@ from fastapi.openapi.utils import get_openapi
 from octop.api.deps import is_jwt_exempt_path
 
 API_DESCRIPTION = """\
-**智总管** is a smarter, self-hosted AI assistant for multiple users and agents. All routes are served under `/api`.
+**Octop** is a smarter, self-hosted AI assistant for multiple users and agents. All routes are served under `/api`.
 
 ## Authentication
 
@@ -24,16 +24,16 @@ Most endpoints require a JWT bearer token:
    accepts LDAP credentials and provisions the account on first login.
 3. Send `Authorization: Bearer <access_token>` on subsequent requests.
 
-Access tokens use sliding renewal: when less than one-third of
+Access tokens use sliding renewal: when less than two-thirds of
 `access_token_ttl_seconds` remains, authenticated responses may include a fresh
 token in the `X-Octop-Access-Token` header. Clients should replace the stored
-token when present.
+token when present. Changing the password invalidates previously issued tokens.
 
 Public endpoints (no token): `/api/docs`, `/api/openapi.json`, `/api/health`,
 `/api/setup/*`, `/api/auth/login`, `/api/auth/captcha`, `/api/auth/oidc/status`, `/api/auth/oidc/start`,
 `/api/auth/oidc/callback`, `/api/auth/oidc/exchange`, `/api/auth/oauth/status`,
 `/api/auth/oauth/start`, `/api/auth/oauth/callback`, `/api/auth/oauth/exchange`,
-`/api/auth/ldap/status`,
+`/api/auth/ldap/status`, `/api/auth/passkey/status`,
 `/api/auth/invite/validate`,
 `/api/auth/invite/redeem`, `/api/connectors/oauth/callback`,
 and `/api/internal/mcp/*`.
@@ -64,14 +64,10 @@ OPENAPI_TAGS: list[dict[str, str]] = [
     },
     {"name": "auth", "description": "Sign in, sign out, and manage the current user profile."},
     {"name": "health", "description": "Liveness probe for load balancers and monitoring."},
-    {"name": "users", "description": "Admin user management (create, disable, reset passwords)."},
+    {"name": "users", "description": "Admin user management, roles, and user groups."},
     {
         "name": "agents",
         "description": "Create and configure AI agents; start, stop, and inspect runtime status.",
-    },
-    {
-        "name": "apps",
-        "description": "Light apps built by agents: single-file HTML UIs backed by a validated CSV table, with owner/collaborator access control.",
     },
     {
         "name": "chat",
@@ -119,13 +115,13 @@ OPENAPI_TAGS: list[dict[str, str]] = [
     },
     {
         "name": "search",
-        "description": "Web-search provider API key probes (Tavily, Brave, Google, Kimi).",
+        "description": "Web-search provider settings and API key probes (Tavily, Brave, DeepSeek, Google, Kimi).",
     },
     {"name": "providers", "description": "LLM provider configuration and active model selection."},
     {"name": "voice", "description": "Speech-to-text and text-to-speech provider configuration."},
     {
         "name": "observability",
-        "description": "LLM observability integrations (Langfuse tracing).",
+        "description": "LLM observability integrations (Langfuse and Tencent Cloud CLS AgentObs tracing).",
     },
     {
         "name": "tls",
@@ -148,24 +144,20 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "description": "Expert teams: roster, create/edit, and member dispatch.",
     },
     {
-        "name": "tasks",
+        "name": "text-assist",
         "description": (
-            "Board tasks for an expert or team: create, list, and CAS status "
-            "updates validated by the shared state machine."
-        ),
-    },
-    {
-        "name": "goals",
-        "description": "Goals and expected deliverables for experts and teams, with file/link/text artifacts.",
-    },
-    {
-        "name": "external-events",
-        "description": (
-            "External event plane: HMAC webhook ingress, sources/subscriptions, "
-            "and delivery status for team and light-app targets."
+            "One-shot LLM polish/generate for form copy and chat composer prompts. "
+            "Prompts are managed in backend i18n."
         ),
     },
     {"name": "workspace", "description": "Agent workspace file tree: list, read, write, upload."},
+    {
+        "name": "git",
+        "description": (
+            "Git view over a local agent workspace: status, diff, log and "
+            "staging operations. Only available when the workspace root has a ``.git``."
+        ),
+    },
     {"name": "agent_files", "description": "Agent-owned configuration files (SOUL.md, skills, …)."},
     {"name": "usage", "description": "Token usage summaries for billing and dashboards."},
     {
