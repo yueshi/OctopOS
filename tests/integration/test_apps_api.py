@@ -1736,6 +1736,72 @@ async def test_public_rows_keep_snapshot_pii_after_live_flag_removed(
     assert "home" not in r.json()["pii_columns"]
 
 
+async def test_app_viewer_reports_current_role(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    assert srv.services is not None
+    alice = srv.services.user_repo.get_by_username("alice")
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert alice is not None and bob is not None
+
+    r = await client.get(f"/api/apps/{app_id}/viewer", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    owner = r.json()
+    assert owner["authenticated"] is True
+    assert owner["viewer"]["user_id"] == alice.id
+    assert owner["viewer"]["username"] == "alice"
+    assert owner["viewer"]["kind"] == "member"
+    assert owner["permission"] == "edit_structure"
+    assert owner["is_owner"] is True
+    assert isinstance(owner["capabilities"], list)
+
+    for role in ("participate", "view", "edit_data", "edit_structure"):
+        srv.services.light_app_repo.set_collaborators(app_id, [(bob.id, role)])
+        r = await client.get(f"/api/apps/{app_id}/viewer", headers=bob_auth)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["viewer"]["username"] == "bob"
+        assert body["viewer"]["kind"] == "member"
+        assert body["permission"] == role
+        assert body["is_owner"] is False
+
+
+async def test_participate_cannot_manage_assets_or_run_sources(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    """Content administration stays above `participate` on the HTTP surface."""
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    assert srv.services is not None
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert bob is not None
+    srv.services.light_app_repo.set_collaborators(app_id, [(bob.id, "participate")])
+
+    png = b"\x89PNG\r\n\x1a\n" + b"2" * 16
+    r = await client.post(
+        f"/api/apps/{app_id}/assets",
+        headers=bob_auth,
+        files={"file": ("participant.png", png, "image/png")},
+    )
+    assert r.status_code == 403
+
+    r = await client.put(
+        f"/api/apps/{app_id}/sources/src_1",
+        headers=alice_auth,
+        json={
+            "table_key": "main",
+            "kind": "workspace_file",
+            "params": {"path": "a.csv"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    r = await client.post(f"/api/apps/{app_id}/sources/src_1/run", headers=bob_auth)
+    assert r.status_code == 403
+
+
 async def test_participate_rows_mask_other_users_pii(
     env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
 ) -> None:

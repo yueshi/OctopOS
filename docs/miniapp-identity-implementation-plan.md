@@ -1,8 +1,10 @@
 # MiniApp Identity 功能详细实施计划
 
-> Status: P0/P1/P2a implemented and deployed  
-> Date: 2026-11-21（updated 2026-11-22）  
-> Branch: `feature/miniapp-capabilities`  
+> Status: P0/P1/P2a 主体实现（2026-11-22 历史快照）；WP7 授权收口进行中  
+> Date: 2026-11-21（updated 2026-12-04）  
+> Branch: 设计分支 `feature/miniapp-capabilities`；当前实现基线 `feature/interior-design-miniapp`，schema v52  
+>
+> **2026-12-04 校准**：本文件中的“已实现”状态按 2026-11-22 快照保留；当前 schema 已到 v52（049–052）。`access_policy`、`masked_pii_columns`、`row_owner_ref`、成员批量 / 最后活跃、`scope=participating` 等仍未完成，详见 [`docs/miniapp-identity-access-plan.md`](./miniapp-identity-access-plan.md) 文首校准。
 > Design: [`docs/miniapp-identity-access-plan.md`](./miniapp-identity-access-plan.md)（v3）  
 > 本文只回答“怎么做”：任务拆分、文件、DDL、API、测试、顺序、回滚。设计取舍与安全模型见 v3 方案。
 
@@ -21,6 +23,8 @@
 | P2a | PR-11 | ✅ 已实现 | 048 迁移、`account_key` / `sender_id`、`ToolScope`、IM 数据工具收口 |
 | P2a | PR-12 | ✅ 已实现 | 分享链接分流、`/link` 握手、guest 个人入口码 |
 | P2b / P3 | — | ⏸ 不在本次范围 | per-sender actor、submission、组织化共享 |
+
+> **2026-12-04 执行记录**：WP7 R1/R2/R4/R7 已完成，R3 部分完成，R5/R6 已决策；详见 WP7。P0/P1/P2a 的“已实现”仅指功能主体，不等于授权边界已收口。
 
 - 代码基线：PR-01~PR-10 提交 `aed36ded`；PR-11/12 提交 `f46f7a1c`（另有 `41a2c7e6` 的 owner→edit_structure 映射修复），线上 schema 已迁移到 **v48**。
 - 验证基线：PR-10 定向测试（应用单测 529、应用集成 97、宿主策略 7、成员服务 10、前端 32 个用例）、`tsc -b`、ESLint、生产构建通过；线上 `/api/health` 与新路由已验收。PR-11/12 定向：identity/gateway/agents 1879、apps 505、db 245、集成 103、备份 22，`make lint` / `make typecheck` 通过。
@@ -540,7 +544,7 @@ if not decision.allowed:
 - 旧行（row_owner 空）仍按 created_by 可见。
 - 新行 owner 正确；更新不改变 owner；删除按 owner。
 - guest 只能看 / 改自己的 user-scoped 行。
-- agent 代填（显式 owner=guest）guest 能看到。
+- service 层显式 `owner=guest` 时 guest 能看到；Agent 代填路径依赖 P2b。
 
 #### T3.3 PII 行级（PR-06）
 
@@ -1018,6 +1022,33 @@ CREATE TABLE channel_link_codes (
 
 ---
 
+### WP7：授权收口与安全验收（2026-12-04 追加）
+
+> 背景：P0/P1/P2a 主体实现后，代码校准发现 `participate` 仍可通过 `MANAGE_ASSETS` / `RUN_SOURCE` / `UPLOAD_IMPORT` / `EDIT_DATA` 越界；agent owner 可被显式 collaborator 降权；`link-code` 未走 `authorize()`；`PERMISSION_RANK` 仍有残留。**外部 guest 开放前必须先过 WP7。**
+
+| # | 任务 | 交付 / 验收 | 状态（2026-12-04） |
+|---|---|---|---|
+| R1 | 收口 participate 的内容管理 action | `access.py` 新增 `_CONTENT_EDIT_ROLES`；四个 action 对 participate 拒绝；隐藏表/行归属测试 | ✅ 已完成 |
+| R2 | agent owner 授权下限 | `permission_for` / `access_role` 对显式 participate 返回 view；agent owner 回归测试 | ✅ 已完成 |
+| R3 | 路由 action 覆盖 | `test_app_route_actions.py` 覆盖 `apps` / `app_members` / `guest` / `app_link_codes` / `app_access`；`link-code` 走 `authorize()` | ✅ 已完成（`app_host_policy` 为 agent 级：写仅 owner/admin，读放开给宿主 app owner；已有集成测试） |
+| R4 | rank 清零 | `grep -rn "PERMISSION_RANK" src/octop` 无结果；`game_sessions` / `events` 走 `authorize()` | ✅ 已完成（常量已删除；`service.require` 保留为兼容包装，已不用 rank） |
+| R5 | sender 绑定决策 | 二选一：兑换时校验 sender；或明确 bearer-only 并从话术删除“强绑定”承诺 | ◐ 决策：bearer-only（2026-12-04） |
+| R6 | access_policy | 实现 `private/invite/public_read`，或从本版本门禁移除，改用 host policy | ◐ 决策：推迟到 v1.2；本版本用 host policy |
+| R7 | `is_admin` kind 防御 | `AppService.is_admin()` 要求 `kind='member'` | ✅ 已完成 |
+| R8 | P4 `/viewer` | 在 R1/R2 后实现页面身份快照 | ✅ 已完成（2026-12-04） |
+| R9 | agent owner 成员行 | `add_member` / `update_member` 拒绝把 agent owner 记录为 participate；有效角色下限 view | ✅ 已完成 |
+
+**WP7 出口（Gate 0）**：
+
+- [x] `participate × {MANAGE_ASSETS, RUN_SOURCE, UPLOAD_IMPORT, EDIT_DATA} × {visible, hidden}` 全拒绝；
+- [x] agent owner 被显式授予 participate 后仍保留 view，且成员 API 拒绝记录该授予；
+- [x] 全部 app router 在 `APP_ROUTE_ACTIONS` 有映射（`app_host_policy` 为 agent 级，单独验证）；
+- [x] `grep PERMISSION_RANK src/octop` 无结果；
+- [x] sender 绑定有明确决策（bearer-only）；
+- [x] §8.1 的 guest 门禁不依赖未实现的 `access_policy`。
+
+---
+
 ## 5. 迁移与 DDL 汇总
 
 ### 5.1 版本规划
@@ -1117,6 +1148,8 @@ DELETE /api/guest/memberships/{app_id} → 204
 DELETE /api/guest/account → 204
 ```
 
+> `last_active_at` 当前恒为 0；实现活跃时间统计前不要把它当作契约。
+
 ### 6.5 Host policy
 
 ```http
@@ -1131,7 +1164,7 @@ PATCH /api/agents/{id}/external-sharing
 
 ```http
 POST /api/apps/{app_id}/link-code
-Authorization: Bearer <guest_token|app_token>
+Authorization: Bearer <app_token>   # guest portal token 不能访问 /api/apps
 → {"code":"123456","expires_at":...}
 ```
 
@@ -1200,6 +1233,11 @@ Authorization: Bearer <guest_token|app_token>
 | `_check_guest_scope` | guest token 打到平台路由 |
 | `_im_tool_allowed` | 未绑定 DM 调 `app_read_data` |
 | join code 原子条件 | 并发兑换两个赢家 |
+| `_CONTENT_EDIT_ROLES` | participate 可调用 MANAGE_ASSETS / RUN_SOURCE / UPLOAD_IMPORT / EDIT_DATA |
+| agent owner 授权下限 | 显式 participate 的 agent owner 仍能读 |
+| 路由 action 注册表 | 新增 app router 未映射 |
+| `link-code` 走 authorize | link-code 绕过授权内核 |
+| rank 清零 | game_sessions / events 回退到 rank |
 
 ### 7.5 命令
 
@@ -1218,7 +1256,7 @@ cd dashboard && npx tsc -b
 ### 8.1 分阶段开关
 
 - **P0**：暗发布。schema 加列可空 / 有默认；前端无变化；guest 不产生。回滚 = 回退代码，列保留。
-- **P1**：按应用生效。只有 `access_policy='invite'` 且 host policy 允许时才能创建 guest / 加入码；默认关闭。
+- **P1**：按应用生效。只有 `agents.external_sharing_policy.allow_external_participants=true`、host 审批通过、且 WP7 Gate 0 全绿时，才允许创建 guest / 加入码；默认关闭。`access_policy` 不属于本版本门禁（见 WP7 R6）。
 - **P2a**：按渠道生效。缺 `sender_id` 的渠道不启用个人码；群聊永远只发公开链接。
 
 ### 8.2 监控
@@ -1245,7 +1283,7 @@ cd dashboard && npx tsc -b
 | 阶段 | 回滚方式 |
 |---|---|
 | P0 | 回退代码即可；046 列保留，不影响旧代码（旧代码不读新列） |
-| P1 | 关闭 host policy / `access_policy`；已有 guest 可禁用；047 表保留 |
+| P1 | 关闭 `external_sharing_policy.allow_external_participants`；已有 guest 可禁用；047 表保留 |
 | P2a | 先 `octop backup`；`channel_identities` 重建不可逆，回滚需恢复 DB；代码回退后旧代码读 `external_subject_id` 会失败，因此**必须先用兼容视图或双写** |
 
 > `channel_identities` 是唯一破坏性迁移。实施前必须：备份 DB、在临时库演练、确认 `migrate.py` 幂等、准备恢复步骤。若无法接受停机，先做双列（`external_subject_id` 保留 + 新列双写），下个版本再删旧列。
@@ -1264,6 +1302,11 @@ cd dashboard && npx tsc -b
 | 6 | P2a 渠道覆盖范围 | 先飞书 / 钉钉 / Telegram；企微 / 微信 / QQ 后置 | 产品 |
 | 7 | 前端 UI 范围 | P1 先做成员 + 表可见性 + `/join`；批量 / CSV 后置 | 产品 |
 | 8 | 配额 | P1 不做；guest AI 默认关闭 | 产品 |
+| 9 | participate 内容管理越权 | 已修（R1）；保持 action 矩阵测试 | 安全 |
+| 10 | agent owner 被显式降权 | 已修（R2）；保持 max 语义回归 | 安全 |
+| 11 | 路由 action 覆盖不全 | 已扩到 5 个 router（R3）；`app_host_policy` 单独评估 | 安全 |
+| 12 | sender 绑定语义不清 | 明确 bearer-only 或补校验（R5） | 产品 / 安全 |
+| 13 | access_policy 门禁落空 | 删除或用 host policy 替代（R6） | 产品 |
 
 ---
 
@@ -1274,6 +1317,7 @@ cd dashboard && npx tsc -b
 | M0 | PR-01 ~ PR-06 | P0 完成；`make all` 绿；grep 清零；现有行为回归 |
 | M1 | PR-07 ~ PR-10 | P1 完成；guest 加入 / 表可见性 / 门户可用；前端 tsc 绿 |
 | M2 | PR-11 ~ PR-12 | P2a 完成；IM 链接分流 / 工具收口 / `/link` 可用 |
+| M2.5 | WP7 授权收口 | 外部 guest 开放前的 Gate；R1–R4 全绿，R5/R6 有明确决策 |
 | M3 | P2b / P3 | 单独设计评审后启动 |
 
 并行建议：

@@ -806,6 +806,7 @@ async def _channel_link_payload(
             invite_repo=repos.app_member_invite_repo,
             join_code_repo=repos.app_join_code_repo,
             host_policy=HostPolicyService(repos.agent_repo),
+            agent_repo=repos.agent_repo,
         )
         sender_row = repos.user_repo.get(sender_user_id) if sender_user_id is not None else None
         audience = "member" if sender_row is not None and sender_row.kind == "member" else "guest"

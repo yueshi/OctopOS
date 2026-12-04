@@ -14,7 +14,7 @@ from typing import Any
 
 from octop.infra.connectors.crypto import decrypt_credentials, encrypt_credentials
 from octop.infra.db.repos._base import UNSET, now_ts
-from octop.infra.db.repos.apps import PERMISSION_EDIT_DATA, PERMISSION_RANK
+from octop.infra.db.repos.apps import PERMISSION_EDIT_DATA, PERMISSION_EDIT_STRUCTURE
 from octop.infra.db.repos.external_deliveries import ExternalDeliveryRow
 from octop.infra.db.repos.external_events import ExternalEventRow
 from octop.infra.db.repos.external_sources import ExternalSourceRow
@@ -494,10 +494,7 @@ class ExternalEventService:
         if (
             not is_admin
             and app.owner_user_id != source.owner_user_id
-            and (
-                permission is None
-                or PERMISSION_RANK.get(permission, 0) < PERMISSION_RANK[PERMISSION_EDIT_DATA]
-            )
+            and permission not in {PERMISSION_EDIT_DATA, PERMISSION_EDIT_STRUCTURE}
         ):
             raise _invalid(
                 ErrorCode.EXTERNAL_TARGET_INVALID,

@@ -19,11 +19,6 @@ from octop.infra.utils.ulid import new_short_id
 PERMISSION_VIEW = "view"
 PERMISSION_EDIT_DATA = "edit_data"
 PERMISSION_EDIT_STRUCTURE = "edit_structure"
-PERMISSION_RANK = {
-    PERMISSION_VIEW: 1,
-    PERMISSION_EDIT_DATA: 2,
-    PERMISSION_EDIT_STRUCTURE: 3,
-}
 
 
 @dataclass(frozen=True)

@@ -21,9 +21,9 @@ from typing import Any
 import httpx
 from octop_harness.security.ssrf import validate_agent_fetch_url
 
+from octop.infra.apps.access import Action
 from octop.infra.connectors.crypto import decrypt_credentials
 from octop.infra.db.repos._base import now_ts
-from octop.infra.db.repos.apps import PERMISSION_EDIT_DATA, PERMISSION_RANK
 from octop.infra.db.repos.external_deliveries import ExternalDeliveryRow
 from octop.infra.db.repos.external_events import ExternalEventRow
 from octop.infra.db.repos.external_sources import ExternalSourceRow
@@ -698,21 +698,16 @@ class ExternalEventWorker:
         source = self._repos.external_source_repo.get(event.source_id)
         if service is None or source is None:
             raise DeliveryError("MiniApp service is unavailable", retryable=True)
-        owner = self._repos.user_repo.get(source.owner_user_id)
-        is_admin = bool(owner is not None and owner.role == "admin")
         try:
             app = service.get(subscription.target_id)
-            permission = service.permission_for(app, source.owner_user_id, is_admin=is_admin)
+            decision = service.authorize_actor(
+                source.owner_user_id,
+                app,
+                Action.EDIT_DATA,
+            )
         except OctopError as exc:
             raise DeliveryError(exc.message, retryable=False) from exc
-        if (
-            not is_admin
-            and app.owner_user_id != source.owner_user_id
-            and (
-                permission is None
-                or PERMISSION_RANK.get(permission, 0) < PERMISSION_RANK[PERMISSION_EDIT_DATA]
-            )
-        ):
+        if not decision.allowed:
             raise DeliveryError("app target is no longer writable", retryable=False)
 
         mapping = _json_dict(subscription.mapping_json)

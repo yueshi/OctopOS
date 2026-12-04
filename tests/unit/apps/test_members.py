@@ -16,7 +16,7 @@ from octop.infra.apps.members import (
 from octop.infra.db.repos.app_join_codes import AppJoinCodeRepo
 from octop.infra.db.repos.app_member_invites import AppMemberInviteRepo
 from octop.infra.errors import ErrorCode, OctopError
-from tests.unit.apps.test_service import World, _create, world  # noqa: F401
+from tests.unit.apps.test_service import COLUMNS, World, _create, world  # noqa: F401
 
 
 class Clock:
@@ -39,6 +39,7 @@ def members(world: World, clock: Clock) -> AppMemberService:  # noqa: F811
         user_repo=world.user_repo,
         invite_repo=AppMemberInviteRepo(world.db),
         join_code_repo=AppJoinCodeRepo(world.db),
+        agent_repo=world.agent_repo,
         clock=clock,
     )
 
@@ -98,6 +99,46 @@ async def test_host_policy_gates_external_participants(world: World) -> None:  #
     )
     redeemed = hosted.redeem_join_code(code)
     assert redeemed.status == STATUS_PENDING
+
+
+async def test_agent_owner_cannot_be_recorded_as_participate(
+    world: World,
+    members: AppMemberService,  # noqa: F811
+) -> None:
+    app = await world.service.create(
+        agent_id=world.agent_id,
+        owner_user_id=world.bob_id,
+        name="Bob's app",
+        description="",
+        columns=COLUMNS,
+    )
+
+    with pytest.raises(OctopError) as exc:
+        members.add_member(
+            app,
+            user_id=world.alice_id,
+            permission="participate",
+            actor=world.bob_id,
+        )
+    assert exc.value.code == ErrorCode.APP_SHARE_INVALID
+
+    # An explicit view grant matches the implicit floor and is allowed.
+    view = members.add_member(
+        app,
+        user_id=world.alice_id,
+        permission="view",
+        actor=world.bob_id,
+    )
+    assert view.permission == "view"
+
+    with pytest.raises(OctopError) as exc:
+        members.update_member(
+            app,
+            user_id=world.alice_id,
+            permission="participate",
+            actor=world.bob_id,
+        )
+    assert exc.value.code == ErrorCode.APP_SHARE_INVALID
 
 
 async def test_member_lifecycle(world: World, members: AppMemberService) -> None:  # noqa: F811

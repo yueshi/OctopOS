@@ -32,6 +32,19 @@ vi.mock("../../api/modules/apps", () => ({
     updateRow: vi.fn(async () => ({ row_id: "row_1", row: {}, version: 2 })),
     deleteRow: vi.fn(async () => ({ deleted: "row_1" })),
     get: vi.fn(async () => ({ media_paths: [] })),
+    viewer: vi.fn(async () => ({
+      authenticated: true,
+      viewer: {
+        user_id: 2,
+        username: "bob",
+        display_name: "",
+        label: "bob",
+        kind: "member",
+      },
+      permission: "participate",
+      is_owner: false,
+      capabilities: ["data.read"],
+    })),
     asset: vi.fn(),
     generate: vi.fn(),
     reportViolation: vi.fn(),
@@ -85,6 +98,14 @@ describe("MiniAppFrame write bridge", () => {
     view.rerender(<MiniAppFrame appId="app_1" reloadToken={1} />);
 
     await waitFor(() => expect(appsApi.getHtml).toHaveBeenCalledTimes(2));
+  });
+
+  it("reads the viewer identity through the viewer endpoint for me()", async () => {
+    const { frame } = await mountFrame(["data.read"]);
+
+    send(frame, "me", {});
+
+    await waitFor(() => expect(appsApi.viewer).toHaveBeenCalledWith("app_1"));
   });
 
   it("updates one row", async () => {

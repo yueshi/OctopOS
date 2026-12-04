@@ -468,6 +468,13 @@ async def test_permissions_and_collaborators(world: World) -> None:
     collaborators = world.service.list_collaborators(row)
     assert [(c.user_id, c.permission) for c in collaborators] == [(world.bob_id, "edit_data")]
 
+    # `participate` is a read/own-row role: it can view, but never batch-edit.
+    world.service.set_collaborators(row, [(world.bob_id, "participate")])
+    assert world.service.require(row, world.bob_id, "view", is_admin=False) == "participate"
+    with pytest.raises(OctopError) as exc:
+        world.service.require(row, world.bob_id, "edit_data", is_admin=False)
+    _assert_code(exc, ErrorCode.APP_FORBIDDEN)
+
     with pytest.raises(OctopError) as exc:
         world.service.set_collaborators(row, [(world.alice_id, "view")])
     _assert_code(exc, ErrorCode.APP_SHARE_INVALID)

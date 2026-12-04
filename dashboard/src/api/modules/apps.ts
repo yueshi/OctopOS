@@ -46,6 +46,22 @@ export type AppAccessPermission =
   | "edit_data"
   | "edit_structure";
 
+export interface AppViewerIdentity {
+  user_id: number;
+  username: string;
+  display_name: string;
+  label: string;
+  kind: "member" | "guest" | string;
+}
+
+export interface AppViewer {
+  authenticated: boolean;
+  viewer: AppViewerIdentity | null;
+  permission: AppPermission;
+  is_owner: boolean;
+  capabilities: string[];
+}
+
 export interface AppAccessRequest {
   request_id: string;
   app_id: string | null;
@@ -993,6 +1009,9 @@ export const appsApi = {
     ),
 
   get: (appId: string) => request<AppDetail>(`/apps/${encodeId(appId)}`),
+
+  /** Current viewer identity and effective app role (display snapshot only). */
+  viewer: (appId: string) => request<AppViewer>(`/apps/${encodeId(appId)}/viewer`),
 
   setCapabilities: (appId: string, capabilities: string[]) =>
     request<AppDetail>(`/apps/${encodeId(appId)}/capabilities`, {

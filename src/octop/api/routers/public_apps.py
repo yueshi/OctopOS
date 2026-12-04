@@ -332,7 +332,14 @@ _SDK = """
     schema: function (table) { return call("schema", { table: table || null }); },
     tables: function () { return call("tables"); },
     listRows: function (options) { return call("rows", options || {}); },
-    me: function () { return Promise.resolve({ permission: "view" }); },
+    me: function () {
+      return Promise.resolve({
+        permission: "view",
+        authenticated: false,
+        viewer: null,
+        is_owner: false
+      });
+    },
     asset: function (name) { return call("asset", { name: name || "" }); },
     service: function (name) {
       return {

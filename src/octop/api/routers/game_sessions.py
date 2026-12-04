@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from octop.api.deps import get_server
+from octop.infra.apps.access import Action
 from octop.infra.apps.game_sessions import decode_game_token
 from octop.infra.apps.models import MAIN_TABLE_KEY
 from octop.infra.apps.service import AppService
@@ -99,12 +100,9 @@ async def write_game_results(
     except OctopError as exc:
         raise OctopError(ErrorCode.APP_NOT_FOUND, "app not found") from exc
     # Re-check at write time: access may have been revoked since launch.
-    service.require(
-        app,
-        user_id,
-        "edit_data",
-        is_admin=bool(payload.get("admin")),
-    )
+    decision = service.authorize_actor(user_id, app, Action.RUN_GAME)
+    if not decision.allowed:
+        raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
 
     imported = 0
     updated = 0

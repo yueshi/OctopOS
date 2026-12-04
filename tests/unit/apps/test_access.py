@@ -160,3 +160,34 @@ def test_can_view_pii_follows_policy_and_ownership() -> None:
 @pytest.mark.parametrize("action", [Action.VIEW_APP, Action.VIEW_SCHEMA, Action.VIEW_ROW])
 def test_unknown_role_denied(action: Action) -> None:
     assert not authorize(_principal(2), APP, action, role="custom-role").allowed
+
+
+_CONTENT_ADMIN_ACTIONS = [
+    Action.MANAGE_ASSETS,
+    Action.RUN_SOURCE,
+    Action.UPLOAD_IMPORT,
+    Action.EDIT_DATA,
+]
+
+
+@pytest.mark.parametrize("action", _CONTENT_ADMIN_ACTIONS)
+def test_participate_cannot_use_content_admin_actions(action: Action) -> None:
+    """`participate` may write its own rows, but never app content or sources."""
+    visible = _table(member_visible=True)
+    hidden = _table(member_visible=False)
+    assert not _decide(ROLE_PARTICIPATE, action, table=visible).allowed
+    assert not _decide(ROLE_PARTICIPATE, action, table=hidden).allowed
+    # No table context must not be a way to skip the visibility check.
+    assert not _decide(ROLE_PARTICIPATE, action).allowed
+
+
+def test_participate_can_still_create_its_own_rows() -> None:
+    visible = _table(member_visible=True)
+    hidden = _table(member_visible=False)
+    assert _decide(ROLE_PARTICIPATE, Action.CREATE_ROW, table=visible).allowed
+    assert not _decide(ROLE_PARTICIPATE, Action.CREATE_ROW, table=hidden).allowed
+
+
+@pytest.mark.parametrize("action", _CONTENT_ADMIN_ACTIONS)
+def test_edit_data_can_still_use_content_admin_actions(action: Action) -> None:
+    assert _decide(ROLE_EDIT_DATA, action, table=_table()).allowed

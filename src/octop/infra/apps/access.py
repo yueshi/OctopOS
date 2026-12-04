@@ -63,6 +63,11 @@ _VIEW_ROLES = frozenset(
     {ROLE_OWNER, ROLE_EDIT_STRUCTURE, ROLE_EDIT_DATA, ROLE_VIEW, ROLE_PARTICIPATE}
 )
 _EDIT_ROLES = frozenset({ROLE_OWNER, ROLE_EDIT_STRUCTURE, ROLE_EDIT_DATA, ROLE_PARTICIPATE})
+# App content (assets, sources, imports, batch edits) is never a
+# ``participate`` capability: that role may only create/update/delete its own
+# rows. Keeping this set separate prevents the row-editing role from being
+# reused for content administration.
+_CONTENT_EDIT_ROLES = frozenset({ROLE_OWNER, ROLE_EDIT_STRUCTURE, ROLE_EDIT_DATA})
 _STRUCTURE_ROLES = frozenset({ROLE_OWNER, ROLE_EDIT_STRUCTURE})
 _OWNER_ONLY = frozenset(
     {
@@ -204,8 +209,10 @@ def authorize(
     def decide() -> bool:
         if action in _READ_ACTIONS:
             return True
-        if action in {Action.CREATE_ROW, Action.EDIT_DATA}:
+        if action is Action.CREATE_ROW:
             return role in _EDIT_ROLES
+        if action is Action.EDIT_DATA:
+            return role in _CONTENT_EDIT_ROLES
         if action in _ROW_WRITE_ACTIONS:
             if role == ROLE_VIEW:
                 return False
@@ -221,7 +228,7 @@ def authorize(
         if action is Action.SERVICE_INVOKE:
             return role in {ROLE_OWNER, ROLE_EDIT_STRUCTURE, ROLE_EDIT_DATA}
         if action in {Action.MANAGE_ASSETS, Action.RUN_SOURCE, Action.UPLOAD_IMPORT}:
-            return role in _EDIT_ROLES
+            return role in _CONTENT_EDIT_ROLES
         if action is Action.RUN_GAME:
             return role in {ROLE_OWNER, ROLE_EDIT_STRUCTURE, ROLE_EDIT_DATA}
         if action is Action.MANAGE_STRUCTURE:

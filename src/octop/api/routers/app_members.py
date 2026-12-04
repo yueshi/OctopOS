@@ -54,6 +54,7 @@ def _member_service(server: OctopServer) -> AppMemberService:
         invite_repo=services.app_member_invite_repo,
         join_code_repo=services.app_join_code_repo,
         host_policy=HostPolicyService(services.agent_repo),
+        agent_repo=services.agent_repo,
     )
 
 

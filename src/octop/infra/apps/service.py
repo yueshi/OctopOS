@@ -149,7 +149,6 @@ from octop.infra.db.repos.app_setup_plans import (
 )
 from octop.infra.db.repos.app_webhooks import LightAppWebhookRepo
 from octop.infra.db.repos.apps import (
-    PERMISSION_RANK,
     LightAppCollaboratorRow,
     LightAppDataRow,
     LightAppPublicationRow,
@@ -1259,12 +1258,18 @@ class AppService:
             return "edit_structure"
         granted = self._app_repo.permission_for(row.app_id, user_id)
         if granted is not None:
+            # An explicit collaborator grant may raise an agent owner's
+            # access, but never lower it below the implicit read-only view.
+            if granted == app_access.ROLE_PARTICIPATE and self.is_agent_owner(
+                row.agent_id, user_id
+            ):
+                return app_access.ROLE_VIEW
             return granted
         # An agent owner can read every app hosted in their agent, including
         # apps another user created there. Explicit collaborator grants above
         # keep edit access intact; this fallback is read-only.
         if self.is_agent_owner(row.agent_id, user_id):
-            return "view"
+            return app_access.ROLE_VIEW
         return None
 
     def require(
@@ -1275,8 +1280,24 @@ class AppService:
         *,
         is_admin: bool,
     ) -> str:
+        """Legacy permission check backed by the access kernel.
+
+        ``needed`` is one of the public permission labels. Authorization is
+        re-derived from the user row (rather than trusting a caller-provided
+        admin flag); ``is_admin`` is kept for the returned role label.
+        """
+        action = {
+            "view": app_access.Action.VIEW_APP,
+            "edit_data": app_access.Action.EDIT_DATA,
+            "edit_structure": app_access.Action.MANAGE_STRUCTURE,
+        }.get(needed)
+        if action is None:
+            raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
+        decision = self.authorize_actor(user_id, row, action)
+        if not decision.allowed:
+            raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
         granted = self.permission_for(row, user_id, is_admin=is_admin)
-        if granted is None or PERMISSION_RANK.get(granted, 0) < PERMISSION_RANK[needed]:
+        if granted is None:
             raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
         return granted
 
@@ -1322,6 +1343,13 @@ class AppService:
             return app_access.ROLE_OWNER
         granted = self._app_repo.permission_for(row.app_id, user_id)
         if granted is not None:
+            # Keep the same floor as permission_for: an explicit
+            # ``participate`` grant must not take away an agent owner's
+            # implicit read-only view.
+            if granted == app_access.ROLE_PARTICIPATE and self.is_agent_owner(
+                row.agent_id, user_id
+            ):
+                return app_access.ROLE_VIEW
             return granted
         if self.is_agent_owner(row.agent_id, user_id):
             return app_access.ROLE_VIEW
@@ -1567,9 +1595,13 @@ class AppService:
         return agent is not None and agent.user_id == user_id
 
     def is_admin(self, user_id: int) -> bool:
-        """True when the acting user is a system administrator."""
+        """True when the acting user is a member with the admin role."""
         user = self._user_repo.get(user_id)
-        return user is not None and user.role == "admin"
+        return (
+            user is not None
+            and user.role == "admin"
+            and str(getattr(user, "kind", "member") or "member") == "member"
+        )
 
     def describe_access(
         self,

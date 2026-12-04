@@ -90,6 +90,7 @@ does not set these headers itself.
 | `GET`    | `/auth/channel-bindings` | user | `{identities: [{channel_type, account_key, subject_id, verified_at}]}` bound to this account |
 | `DELETE` | `/auth/channel-bindings` | user | Query `channel_type`, `subject_id`, optional `account_key` → `204`; only removes bindings owned by the caller |
 | `POST`   | `/apps/{app_id}/link-code` | app or platform token | Mint a 5-minute one-time `/link <code>` handshake code for this app; requires active app membership |
+| `GET`    | `/apps/{app_id}/viewer` | app or platform token | Current viewer identity (`user_id`, `username`, `display_name`, `label`, `kind`), effective app role, `is_owner` and app-level capabilities. Display snapshot only; writes still go through `authorize()` |
 | `GET`    | `/auth/oidc/config` | admin | OIDC provider configuration and callback URL; client secret is omitted |
 | `PUT`    | `/auth/oidc/config` | admin | Write OIDC provider configuration; `client_secret` is write-only |
 | `POST`   | `/auth/oidc/config/test` | admin | Verify configured discovery metadata and JWKS endpoint |

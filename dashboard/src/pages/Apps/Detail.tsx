@@ -417,11 +417,11 @@ export default function AppDetailPage({
         onViolation: reportViolation,
         handle: async (method: string, params: BridgeParams) => {
           if (method === "me") {
-            const current = await appsApi.get(appId);
+            const viewer = await appsApi.viewer(appId);
             return {
-              permission: current.permission,
+              ...viewer,
               capabilities: effectiveCapabilities(
-                current.capabilities ?? capabilitiesRef.current,
+                viewer.capabilities ?? capabilitiesRef.current,
               ),
             };
           }

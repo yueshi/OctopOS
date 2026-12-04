@@ -198,6 +198,13 @@ async def test_guest_mints_link_code_with_app_token(
     redeemed = await _guest_join(client, alice_auth, app_id)
     app_headers = {"Authorization": f"Bearer {redeemed['app_token']}"}
 
+    r = await client.get(f"/api/apps/{app_id}/viewer", headers=app_headers)
+    assert r.status_code == 200, r.text
+    viewer = r.json()
+    assert viewer["viewer"]["kind"] == "guest"
+    assert viewer["permission"] == "participate"
+    assert viewer["is_owner"] is False
+
     r = await client.post(f"/api/apps/{app_id}/link-code", headers=app_headers)
     assert r.status_code == 200, r.text
     body = r.json()

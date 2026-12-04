@@ -30,6 +30,7 @@ APP_ROUTE_ACTIONS: dict[str, Action | None] = {
     "restore_app": None,
     # App metadata / read-only surfaces.
     "get_app": Action.VIEW_APP,
+    "get_app_viewer": Action.VIEW_APP,
     "list_app_tables": Action.VIEW_APP,
     "get_app_data_version": Action.VIEW_APP,
     "get_app_html": Action.VIEW_APP,
@@ -118,6 +119,14 @@ APP_ROUTE_ACTIONS: dict[str, Action | None] = {
     "create_app_task": Action.AI,
     "list_app_tasks": Action.VIEW_APP,
     "get_app_task": Action.VIEW_APP,
+    # WebView -> IM handshake code: any principal with app access may mint one.
+    "create_app_link_code": Action.VIEW_APP,
+    # Access requests are intentionally pre-ACL: a user with no app access
+    # must still be able to ask the owner for it.
+    "create_access_request": None,
+    "list_access_requests": None,
+    "approve_access_request": None,
+    "reject_access_request": None,
     "cancel_app_task": Action.VIEW_APP,
     # Assistant / generation / games.
     "get_app_assistant_history": Action.AI,

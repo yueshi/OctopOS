@@ -26,6 +26,7 @@ from octop.infra.apps.models import (
     MAX_GUESTS,
     validate_collaborator_permission,
 )
+from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.app_join_codes import AppJoinCodeRepo, AppJoinCodeRow
 from octop.infra.db.repos.app_member_invites import AppMemberInviteRepo, AppMemberInviteRow
 from octop.infra.db.repos.apps import LightAppCollaboratorRow, LightAppRepo
@@ -176,6 +177,7 @@ class AppMemberService:
         invite_repo: AppMemberInviteRepo | None = None,
         join_code_repo: AppJoinCodeRepo | None = None,
         host_policy: HostPolicyService | None = None,
+        agent_repo: AgentRepo | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._app_repo = app_repo
@@ -183,9 +185,30 @@ class AppMemberService:
         self._invite_repo = invite_repo
         self._join_code_repo = join_code_repo
         self._host_policy = host_policy
+        self._agent_repo = agent_repo
         self._clock = clock
 
     # ----- members ---------------------------------------------------------
+
+    def _is_agent_owner(self, app: MemberApp, user_id: int) -> bool:
+        if self._agent_repo is None:
+            return False
+        agent = self._agent_repo.get(app.agent_id)
+        return agent is not None and agent.user_id == user_id
+
+    def _reject_agent_owner_participate(
+        self, app: MemberApp, user_id: int, permission: str | None
+    ) -> None:
+        """An agent owner's implicit view must not be recorded as participate."""
+        if (
+            permission is not None
+            and permission.strip() == "participate"
+            and self._is_agent_owner(app, user_id)
+        ):
+            raise OctopError(
+                ErrorCode.APP_SHARE_INVALID,
+                "the agent owner always has at least view access",
+            )
 
     def list_members(self, app: MemberApp, *, include_removed: bool = False) -> list[MemberView]:
         views: list[MemberView] = []
@@ -213,6 +236,7 @@ class AppMemberService:
                 ErrorCode.APP_SHARE_INVALID,
                 "the owner always has full access",
             )
+        self._reject_agent_owner_participate(app, account.id, permission)
         self._ensure_member_capacity(app, account.id)
         gate = self._host_gate(app, user_id=account.id)
         status = STATUS_ACTIVE
@@ -283,6 +307,7 @@ class AppMemberService:
         account = self._user_repo.get(user_id)
         if account is None:
             raise OctopError(ErrorCode.APP_SHARE_INVALID, "member not found")
+        self._reject_agent_owner_participate(app, user_id, permission)
         if permission is not None:
             if account.kind == "guest":
                 if permission != "participate":

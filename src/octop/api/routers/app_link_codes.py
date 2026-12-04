@@ -6,12 +6,14 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from octop.api.deps import current_user, get_server
+from octop.infra.apps.access import Action
 from octop.infra.apps.service import AppService
 from octop.infra.apps.wiring import build_app_service
 from octop.infra.auth.channel_binding import LINK_CODE_TTL_SECONDS, issue_link_code
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.server import OctopServer
 from octop.infra.users.identity import User
+from octop.infra.users.principals import principal_of
 
 router = APIRouter(prefix="/apps")
 
@@ -48,12 +50,8 @@ async def create_app_link_code(
 ) -> LinkCodeOut:
     service = _service(server)
     row = service.get(app_id)
-    permission = service.permission_for(
-        row,
-        user.id,
-        is_admin=service.is_admin(user.id),
-    )
-    if permission is None:
+    decision = service.authorize(principal_of(user), row, Action.VIEW_APP)
+    if not decision.allowed:
         raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
     assert server.services is not None
     code, expires_at = issue_link_code(

@@ -733,6 +733,33 @@ class AppDetail(AppSummary):
     )
 
 
+class AppViewerIdentity(BaseModel):
+    user_id: int = Field(description="Stable user id for app-local display mapping.")
+    username: str = Field(description="Login name; guest names are generated and not for display.")
+    display_name: str = Field(default="", description="User-chosen display name, when set.")
+    label: str = Field(description="Server-computed display label: display name or username.")
+    kind: str = Field(description="Principal kind: member or guest.")
+
+
+class AppViewerOut(BaseModel):
+    authenticated: bool = Field(description="Whether the caller is a signed-in app participant.")
+    viewer: AppViewerIdentity | None = Field(
+        default=None,
+        description="Current viewer identity; null for anonymous public links.",
+    )
+    permission: str = Field(
+        description=(
+            "Effective app role. Owner/admin fold to edit_structure; guests and "
+            "participants may be participate; the agent-owner fallback is view."
+        )
+    )
+    is_owner: bool = Field(description="Whether the caller owns this MiniApp.")
+    capabilities: list[str] = Field(
+        default_factory=list,
+        description="App-level page capabilities; not a per-user permission list.",
+    )
+
+
 class FailedRowOut(BaseModel):
     row: int = Field(description="1-based row number in the source file.")
     values: dict[str, str] = Field(description="Mapped values that failed validation.")
@@ -1043,13 +1070,17 @@ def _parse_row_filters(raw: list[str]) -> dict[str, str]:
     return filters
 
 
-def _summary(service: AppService, row: AppRecord, permission: str) -> AppSummary:
+def _public_permission(role: str | None) -> str:
     # The access kernel distinguishes ``owner`` from ``edit_structure`` so it
     # can gate owner-only actions; the public contract exposes owner/admin as
     # ``edit_structure`` and the dashboard keys its management UI off that.
-    if permission == ROLE_OWNER:
-        permission = "edit_structure"
-    view = service.view(row, permission)
+    if role == ROLE_OWNER:
+        return "edit_structure"
+    return role or "view"
+
+
+def _summary(service: AppService, row: AppRecord, permission: str) -> AppSummary:
+    view = service.view(row, _public_permission(permission))
     return AppSummary(**asdict(view), has_html=view.has_html)
 
 
@@ -2298,6 +2329,40 @@ async def get_app(
         has_preview=await service.has_preview(row),
         tables=[await _table_out(service, row, table) for table in tables],
         media_paths=service.media_paths(row),
+    )
+
+
+@router.get(
+    "/{app_id}/viewer",
+    response_model=AppViewerOut,
+    summary="Get the current MiniApp viewer",
+    description=(
+        "Returns the signed-in viewer's stable identity and effective app role. "
+        "The page uses it for display only; every write is still checked by the "
+        "server-side authorization kernel. Public links use the anonymous local "
+        "`me()` shape and never call this endpoint."
+    ),
+)
+async def get_app_viewer(
+    app_id: str,
+    response: Response,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> AppViewerOut:
+    service, row, decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    response.headers["Cache-Control"] = "no-store"
+    return AppViewerOut(
+        authenticated=True,
+        viewer=AppViewerIdentity(
+            user_id=user.id,
+            username=user.username,
+            display_name=user.display_name or "",
+            label=user.display_name or user.username,
+            kind=user.kind or "member",
+        ),
+        permission=_public_permission(decision.role),
+        is_owner=row.owner_user_id == user.id,
+        capabilities=service.capability_list(row),
     )
 
 

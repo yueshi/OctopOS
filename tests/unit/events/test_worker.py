@@ -83,6 +83,9 @@ class FakeAppService:
     def permission_for(self, row: Any, user_id: int, *, is_admin: bool) -> str:
         return "edit_structure"
 
+    def authorize_actor(self, user_id: int, row: Any, action: Any) -> Any:
+        return SimpleNamespace(allowed=True)
+
     async def import_rows(
         self,
         row: Any,
