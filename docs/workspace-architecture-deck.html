@@ -1,0 +1,1289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OctopOS · Workspace 架构与功能</title>
+<style>
+  :root {
+    --paper: #fbfdfc;
+    --ink: #0b1f1c;
+    --muted: #5b6f6b;
+    --soft: #eef6f3;
+    --line: #d7e5e1;
+    --accent: #0f766e;
+    --accent-2: #14b8a6;
+    --accent-soft: #e3f5f0;
+    --gold: #a16207;
+    --gold-soft: #fdf3d8;
+    --red: #b42318;
+    --red-soft: #fee4e2;
+    --blue: #1d4ed8;
+    --blue-soft: #e7efff;
+    --mono: "SF Mono", "Cascadia Code", Consolas, Menlo, monospace;
+    --sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+            "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: #dfece8;
+    color: var(--ink);
+    font-family: var(--sans);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage-wrap {
+    width: 100vw;
+    height: 100vh;
+    display: grid;
+    place-items: center;
+  }
+
+  .stage {
+    width: 1280px;
+    height: 720px;
+    position: relative;
+    transform-origin: center center;
+    filter: drop-shadow(0 24px 60px rgba(4, 44, 39, 0.16));
+  }
+
+  .slide {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 52px 64px 50px;
+    background:
+      radial-gradient(1100px 500px at 105% -10%, rgba(20, 184, 166, 0.06), transparent 55%),
+      var(--paper);
+    border: 1px solid rgba(13, 85, 76, 0.08);
+    border-radius: 22px;
+    overflow: hidden;
+    opacity: 0;
+    transform: translateY(14px) scale(0.988);
+    transition: opacity .32s ease, transform .32s ease;
+    pointer-events: none;
+  }
+  .slide.active {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+    z-index: 2;
+  }
+  .slide.dark {
+    background:
+      radial-gradient(900px 600px at 90% 0%, rgba(45, 212, 191, 0.16), transparent 58%),
+      linear-gradient(135deg, #042e2a 0%, #073b36 56%, #0a4a43 100%);
+    color: #f2fffc;
+    border-color: rgba(255,255,255,.08);
+  }
+
+  /* ---------- type ---------- */
+  .eyebrow {
+    font-size: 11px;
+    line-height: 1.4;
+    font-weight: 700;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  .dark .eyebrow { color: #5eead4; }
+  h1, h2, h3, p { margin: 0; }
+  h1 {
+    margin-top: 16px;
+    font-size: 64px;
+    line-height: 1.04;
+    letter-spacing: -.045em;
+    font-weight: 750;
+  }
+  h2 {
+    margin-top: 8px;
+    font-size: 38px;
+    line-height: 1.14;
+    letter-spacing: -.035em;
+    font-weight: 720;
+  }
+  h3 { font-size: 17px; line-height: 1.3; font-weight: 700; }
+  .lead {
+    margin-top: 12px;
+    max-width: 840px;
+    color: var(--muted);
+    font-size: 17px;
+    line-height: 1.6;
+  }
+  .dark .lead { color: rgba(235,255,251,.72); }
+  .small { font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+  .dim { color: var(--muted); }
+  .mono { font-family: var(--mono); }
+  .accent { color: var(--accent); }
+  .dark .accent { color: #5eead4; }
+  .strong { font-weight: 700; color: var(--ink); }
+
+  .slide-head { flex: 0 0 auto; }
+  .slide-body { flex: 1 1 auto; min-height: 0; margin-top: 22px; }
+  .slide-foot {
+    flex: 0 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 12px;
+    color: #8aa09b;
+    font-size: 11px;
+    letter-spacing: .04em;
+  }
+  .slide-foot .dot { color: var(--accent-2); }
+
+  /* ---------- shared blocks ---------- */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .stack { display: grid; gap: 12px; }
+  .card {
+    background: rgba(255,255,255,.78);
+    border: 1px solid var(--line);
+    border-radius: 15px;
+    padding: 16px 18px;
+    box-shadow: 0 8px 24px rgba(7, 59, 54, 0.035);
+  }
+  .card.tint { background: var(--soft); }
+  .card h3 { margin-bottom: 6px; }
+  .card p, .card li { color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+  .card ul { margin: 6px 0 0; padding-left: 18px; }
+  .card li + li { margin-top: 2px; }
+  .card .tagline { margin-top: 10px; color: var(--accent); font-size: 12px; font-weight: 650; }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 11.5px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .pill.gold { background: var(--gold-soft); color: var(--gold); }
+  .pill.red { background: var(--red-soft); color: var(--red); }
+  .pill.blue { background: var(--blue-soft); color: var(--blue); }
+  .pill.ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  .rule { height: 1px; background: var(--line); margin: 14px 0; }
+  .kbd {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    color: var(--muted);
+    background: #fff;
+  }
+
+  /* ---------- cover ---------- */
+  .cover { justify-content: center; }
+  .cover .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    letter-spacing: .22em;
+    font-weight: 800;
+    color: #5eead4;
+  }
+  .brand-mark {
+    width: 28px; height: 28px;
+    border-radius: 9px;
+    display: grid; place-items: center;
+    background: linear-gradient(140deg, #5eead4, #14b8a6);
+    color: #042e2a;
+    font-size: 16px;
+    font-weight: 900;
+    letter-spacing: 0;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.12), 0 10px 24px rgba(20,184,166,.25);
+  }
+  .cover h1 { max-width: 760px; }
+  .cover .lead { max-width: 720px; }
+  .cover-meta {
+    display: flex;
+    gap: 10px;
+    margin-top: 26px;
+    color: rgba(235,255,251,.66);
+    font-size: 12px;
+  }
+  .cover-meta span {
+    border: 1px solid rgba(255,255,255,.15);
+    border-radius: 999px;
+    padding: 5px 10px;
+  }
+  .cover-note {
+    position: absolute;
+    left: 64px;
+    bottom: 34px;
+    color: rgba(235,255,251,.55);
+    font-size: 12px;
+    letter-spacing: .03em;
+  }
+  .cover-art {
+    position: absolute;
+    right: 56px;
+    top: 86px;
+    width: 330px;
+    height: 520px;
+  }
+  .orbit {
+    position: absolute;
+    border: 1px solid rgba(94,234,212,.18);
+    border-radius: 50%;
+  }
+  .orbit.one { width: 300px; height: 300px; right: 16px; top: 56px; }
+  .orbit.two { width: 220px; height: 220px; right: 56px; top: 96px; border-color: rgba(94,234,212,.12); }
+  .stack-card {
+    position: absolute;
+    width: 250px;
+    border-radius: 15px;
+    padding: 14px 16px;
+    border: 1px solid rgba(255,255,255,.14);
+    background: rgba(255,255,255,.065);
+    backdrop-filter: blur(5px);
+    box-shadow: 0 18px 38px rgba(0,0,0,.12);
+  }
+  .stack-card b { display: block; font-size: 13px; color: #eafffb; }
+  .stack-card span { display: block; margin-top: 3px; font-size: 11px; color: rgba(235,255,251,.58); }
+  .stack-card.a { right: 20px; top: 126px; transform: rotate(3deg); }
+  .stack-card.b { right: 48px; top: 230px; transform: rotate(-2deg); background: rgba(94,234,212,.1); }
+  .stack-card.c { right: 12px; top: 334px; transform: rotate(1deg); }
+  .cover-mark {
+    position: absolute;
+    right: 116px;
+    top: 420px;
+    color: rgba(94,234,212,.45);
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: .2em;
+    writing-mode: vertical-rl;
+  }
+
+  /* ---------- diagram helpers ---------- */
+  .arch {
+    display: grid;
+    grid-template-columns: 1fr 24px 1.12fr 24px 1.18fr 24px 1.1fr;
+    align-items: stretch;
+    height: auto;
+  }
+  .arch-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .arch-label {
+    font-size: 11px;
+    font-weight: 750;
+    letter-spacing: .13em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 2px;
+  }
+  .arch-box {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--ink);
+  }
+  .arch-box span { display: block; margin-top: 2px; color: var(--muted); font-size: 10.5px; }
+  .arch-box b { font-size: 12px; }
+  .arch-arrow { align-self: center; color: #73aaa2; font-size: 18px; text-align: center; }
+
+  .flow { display: flex; align-items: stretch; gap: 9px; }
+  .flow-box {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--line);
+    background: #fff;
+    border-radius: 12px;
+    padding: 12px 13px;
+  }
+  .flow-box b { display: block; font-size: 13px; }
+  .flow-box span { display: block; margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
+  .flow-arrow { display: flex; align-items: center; color: var(--accent-2); font-size: 18px; }
+
+  .note {
+    border-left: 3px solid var(--accent-2);
+    background: var(--accent-soft);
+    border-radius: 0 10px 10px 0;
+    padding: 10px 14px;
+    color: #1d5b53;
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .note.warn { border-left-color: #e3a008; background: var(--gold-soft); color: #7a4b06; }
+  .note.red { border-left-color: #e14b3e; background: var(--red-soft); color: #7a271a; }
+
+  /* ---------- roles ---------- */
+  .ladder { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .role {
+    border-radius: 12px;
+    padding: 12px 13px;
+    border: 1px solid var(--line);
+    background: #fff;
+  }
+  .role .name { font-size: 15px; font-weight: 750; }
+  .role .desc { margin-top: 4px; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+  .role.owner { border-color: #a7d9cf; background: #eefbf7; }
+  .role.admin { border-color: #c6e1dc; background: #f5fbf9; }
+  .role.member { border-color: #d7e5e1; }
+  .role.viewer { border-color: #e2e8e6; background: #fafcfb; }
+  .caps { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cap {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    background: #f2f7f5;
+    border: 1px solid #e1ebe8;
+    color: #3e5c56;
+  }
+
+  /* ---------- status ---------- */
+  .timeline {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 10px;
+    padding-top: 22px;
+  }
+  .timeline::before {
+    content: "";
+    position: absolute;
+    left: 3%;
+    right: 3%;
+    top: 31px;
+    height: 2px;
+    background: linear-gradient(90deg, var(--accent-2), #c9e8e1);
+    border-radius: 2px;
+  }
+  .step { position: relative; z-index: 1; text-align: center; }
+  .step .dot {
+    width: 20px; height: 20px;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    margin: 0 auto 8px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    box-shadow: 0 0 0 5px var(--paper);
+  }
+  .step.done .dot { background: var(--accent); }
+  .step.pending .dot { background: #b9cbc6; }
+  .step b { display: block; font-size: 13px; }
+  .step span { display: block; margin-top: 3px; color: var(--muted); font-size: 10.5px; line-height: 1.35; }
+
+  .metric-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .metric {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 13px;
+  }
+  .metric .num { font-size: 25px; font-weight: 760; letter-spacing: -.04em; color: var(--accent); }
+  .metric .label { margin-top: 2px; color: var(--muted); font-size: 10.5px; line-height: 1.35; }
+
+  .risk { border-top: 3px solid #e1a008; }
+  .risk.red { border-top-color: #d95d4e; }
+  .risk.blue { border-top-color: #3d6ce0; }
+
+  .next-list { display: grid; gap: 9px; }
+  .next-item {
+    display: grid;
+    grid-template-columns: 26px 1fr;
+    gap: 10px;
+    align-items: start;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #fff;
+  }
+  .next-item .n {
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .next-item b { display: block; font-size: 12.5px; }
+  .next-item span { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+
+  /* ---------- closing ---------- */
+  .closing { justify-content: center; }
+  .closing h2 { max-width: 900px; font-size: 48px; }
+  .closing .lead { max-width: 760px; }
+  .takeaways { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 26px; }
+  .takeaway {
+    border: 1px solid rgba(255,255,255,.15);
+    background: rgba(255,255,255,.055);
+    border-radius: 13px;
+    padding: 14px 15px;
+  }
+  .takeaway b { display: block; color: #eafffb; font-size: 13px; }
+  .takeaway span { display: block; margin-top: 4px; color: rgba(235,255,251,.62); font-size: 11.5px; line-height: 1.45; }
+  .closing .links { margin-top: 24px; color: rgba(235,255,251,.6); font-size: 12px; }
+  .closing .links a { color: #5eead4; text-decoration: none; }
+
+  /* ---------- HUD ---------- */
+  .hud {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    z-index: 20;
+    padding: 7px;
+    border: 1px solid rgba(255,255,255,.55);
+    border-radius: 999px;
+    background: rgba(8, 46, 41, .82);
+    color: #eafffb;
+    box-shadow: 0 10px 34px rgba(0,0,0,.2);
+    backdrop-filter: blur(12px);
+  }
+  .hud button {
+    width: 30px; height: 30px;
+    border: 0;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    background: rgba(255,255,255,.1);
+    color: #eafffb;
+    cursor: pointer;
+    font-size: 15px;
+    transition: background .15s;
+  }
+  .hud button:hover { background: rgba(94,234,212,.24); }
+  .hud button svg { width: 14px; height: 14px; display: block; }
+  .hud .counter {
+    min-width: 64px;
+    text-align: center;
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: .06em;
+    color: rgba(234,255,251,.8);
+  }
+  .progress { position: fixed; left: 0; right: 0; top: 0; height: 3px; z-index: 30; background: rgba(8,46,41,.08); }
+  .progress span { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), #5eead4); transition: width .3s ease; }
+  .hint {
+    position: fixed;
+    left: 18px;
+    bottom: 22px;
+    z-index: 20;
+    color: rgba(8,46,41,.48);
+    font-size: 10.5px;
+    letter-spacing: .02em;
+  }
+
+  @media (max-width: 720px) {
+    .hud { bottom: 10px; }
+    .hint { display: none; }
+  }
+
+  @media print {
+    @page { size: 13.333in 7.5in; margin: 0; }
+    html, body {
+      background: #fff;
+      overflow: visible;
+      height: auto;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .stage-wrap { display: block; width: auto; height: auto; }
+    .stage { width: 1280px; height: auto; transform: none !important; filter: none !important; }
+    .slide {
+      position: relative;
+      display: flex !important;
+      opacity: 1 !important;
+      transform: none !important;
+      width: 1280px;
+      height: 720px;
+      border-radius: 0;
+      border: 0;
+      page-break-after: always;
+      break-after: page;
+    }
+    .hud, .progress, .hint { display: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="progress"><span id="bar"></span></div>
+
+<div class="stage-wrap">
+  <div class="stage" id="stage">
+
+    <!-- 1 -->
+    <section class="slide dark cover active" data-title="封面">
+      <div class="cover-art" aria-hidden="true">
+        <div class="orbit one"></div>
+        <div class="orbit two"></div>
+        <div class="stack-card a"><b>Personal space</b><span>ws_u&lt;user_id&gt; · 个人边界</span></div>
+        <div class="stack-card b"><b>Team workspace</b><span>ws_&lt;ulid&gt; · 成员与共享资源</span></div>
+        <div class="stack-card c"><b>Agent private dir</b><span>~/.octop/agents/&lt;agent_id&gt;</span></div>
+        <div class="cover-mark">SHARED ROOT / MEMBERS / ENTITIES</div>
+      </div>
+      <div class="brand"><span class="brand-mark">◈</span> OCTOPOS · WORKSPACE</div>
+      <div class="eyebrow" style="margin-top:28px">多用户协作边界 · 数据基座 · 共享会话</div>
+      <h1>Workspace<br>架构与功能</h1>
+      <p class="lead">从个人空间到团队协作：空间、角色、文件、会话、记忆、实体与用量归因。</p>
+      <div class="cover-meta">
+        <span>schema v58</span>
+        <span>2026.12</span>
+        <span>内部技术分享</span>
+      </div>
+      <div class="cover-note">Workspace ≠ tenant · Agent workspace ≠ shared root</div>
+    </section>
+
+    <!-- 2 -->
+    <section class="slide" data-title="三个概念">
+      <div class="slide-head">
+        <div class="eyebrow">01 · 概念边界</div>
+        <h2>三个 workspace 概念，先分清</h2>
+        <p class="lead">Workspace 是协作边界，不是 Agent 私有目录，也不是租户隔离。</p>
+      </div>
+      <div class="slide-body">
+        <div class="grid-3">
+          <div class="card tint">
+            <span class="pill">个人空间</span>
+            <h3 style="margin-top:12px"><span class="mono">ws_u&lt;user_id&gt;</span></h3>
+            <p>系统维护的真实 workspaces 行，随用户存在。</p>
+            <ul>
+              <li>不可邀请、转让、单独删除</li>
+              <li>协作能力隐藏，只保留个人使用</li>
+              <li>启动 repair 补齐缺失记录</li>
+            </ul>
+          </div>
+          <div class="card tint" style="background:#eefaf7;border-color:#b9ded6">
+            <span class="pill blue">团队空间</span>
+            <h3 style="margin-top:12px"><span class="mono">ws_&lt;ulid&gt;</span></h3>
+            <p>多用户共享边界，承载团队协作资源。</p>
+            <ul>
+              <li>成员 + 角色（owner/admin/member/viewer）</li>
+              <li>共享文件、会话、记忆、看板、实体</li>
+              <li>可归档、恢复、邀请</li>
+            </ul>
+          </div>
+          <div class="card">
+            <span class="pill ghost">Agent 私有工作区</span>
+            <h3 style="margin-top:12px"><span class="mono">~/.octop/agents/&lt;id&gt;</span></h3>
+            <p>Agent 自己的运行时目录，不属于 Workspace。</p>
+            <ul>
+              <li>通过 <span class="mono">HarnessAgent.workspace</span> 读写</li>
+              <li>SOUL / skills / .octop 留在私有根</li>
+              <li>共享根与它物理分离</li>
+            </ul>
+          </div>
+        </div>
+        <div class="note" style="margin-top:16px">
+          <b>共享内容根：</b><span class="mono">~/.octop/shared_workspaces/&lt;workspace_id&gt;/shared/</span>
+          —— 文件字节在这里，数据库只存索引。Workspace 不是租户，平台管理员可以进入团队空间做支持/审计。
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>02 / 14</span></div>
+    </section>
+
+    <!-- 3 -->
+    <section class="slide" data-title="总体架构">
+      <div class="slide-head">
+        <div class="eyebrow">02 · 总体架构</div>
+        <h2>分层清晰，权限集中</h2>
+        <p class="lead">Dashboard 只负责交互；路由保持薄；领域规则集中在 infra；存储同时支持 SQLite 与 PostgreSQL。</p>
+      </div>
+      <div class="slide-body">
+        <div class="arch">
+          <div class="arch-col">
+            <div class="arch-label">Dashboard</div>
+            <div class="arch-box"><b>WorkspaceSwitcher</b><span>个人 / 团队空间切换</span></div>
+            <div class="arch-box"><b>Workspaces</b><span>成员、邀请、Boards、Memory</span></div>
+            <div class="arch-box"><b>WorkspaceFiles</b><span>共享文件树与版本</span></div>
+            <div class="arch-box"><b>DataCenter</b><span>本体、实体、质量、Pack</span></div>
+            <div class="arch-box"><b>Chat</b><span>共享会话 / 未读 / 协作</span></div>
+          </div>
+          <div class="arch-arrow">→</div>
+          <div class="arch-col">
+            <div class="arch-label">API layer</div>
+            <div class="arch-box"><b>workspaces.py</b><span>空间 / 成员 / 归档</span></div>
+            <div class="arch-box"><b>workspace_files.py</b><span>文件 / If-Match / 索引</span></div>
+            <div class="arch-box"><b>workspace_memory.py</b><span>记忆搜索 / 导出 / 清理</span></div>
+            <div class="arch-box"><b>ontology / entities</b><span>本体、实体、绑定、质量</span></div>
+            <div class="arch-box"><b>boards / chat</b><span>共享看板 / 共享 thread</span></div>
+          </div>
+          <div class="arch-arrow">→</div>
+          <div class="arch-col">
+            <div class="arch-label">Domain</div>
+            <div class="arch-box"><b>infra/workspaces</b><span>service · members · access</span></div>
+            <div class="arch-box"><b>files · invites</b><span>索引 / 版本 / token hash</span></div>
+            <div class="arch-box"><b>memory · quotas · pack</b><span>FTS / 配额 / 导入导出</span></div>
+            <div class="arch-box"><b>infra/ontology</b><span>schema · validator · service</span></div>
+            <div class="arch-box"><b>AgentAccess</b><span>202 条 Agent 路由能力登记</span></div>
+          </div>
+          <div class="arch-arrow">→</div>
+          <div class="arch-col">
+            <div class="arch-label">Storage</div>
+            <div class="arch-box"><b>SQLite / PostgreSQL</b><span>schema v58，迁移成对</span></div>
+            <div class="arch-box"><b>workspace_files</b><span>路径 / sha256 / version</span></div>
+            <div class="arch-box"><b>shared_workspaces/</b><span>共享文件字节</span></div>
+            <div class="arch-box"><b>workspace_memory_entries</b><span>主表 + FTS</span></div>
+            <div class="arch-box"><b>usage_log / audit_log</b><span>workspace_id 归因</span></div>
+          </div>
+        </div>
+        <div class="pills" style="margin-top:16px">
+          <span class="pill">transport thin</span>
+          <span class="pill">domain in infra</span>
+          <span class="pill">bytes ≠ index</span>
+          <span class="pill">capability registry</span>
+          <span class="pill gold">workspace ≠ tenant</span>
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>03 / 14</span></div>
+    </section>
+
+    <!-- 4 -->
+    <section class="slide" data-title="数据模型">
+      <div class="slide-head">
+        <div class="eyebrow">03 · 数据模型</div>
+        <h2>一个空间，六组数据</h2>
+        <p class="lead">资源表内部用整数 PK，对外统一使用字符串 workspace_id；子表 FK 指向字符串 id。</p>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2" style="grid-template-columns: 1.25fr 1fr; height:100%">
+          <div class="grid-3" style="align-content:start">
+            <div class="card tint">
+              <span class="pill">核心</span>
+              <h3 style="margin-top:10px">workspaces</h3>
+              <p>kind · status · created_by_user_id</p>
+              <p style="margin-top:4px"><span class="mono">workspace_members</span>：role / status</p>
+            </div>
+            <div class="card">
+              <span class="pill blue">资源挂载</span>
+              <h3 style="margin-top:10px">workspace_id</h3>
+              <p><span class="mono">agents</span> + workspace_shared</p>
+              <p><span class="mono">threads</span> + visibility</p>
+              <p><span class="mono">light_apps</span> · boards</p>
+            </div>
+            <div class="card">
+              <span class="pill">文件</span>
+              <h3 style="margin-top:10px">files / invites</h3>
+              <p><span class="mono">workspace_files</span>：path · sha256 · version</p>
+              <p><span class="mono">workspace_invites</span>：token hash</p>
+            </div>
+            <div class="card">
+              <span class="pill">记忆</span>
+              <h3 style="margin-top:10px">workspace_memory</h3>
+              <p>控制面主表 + FTS；atom_id 可空；PII 按角色呈现。</p>
+            </div>
+            <div class="card">
+              <span class="pill">实体</span>
+              <h3 style="margin-top:10px">ontology / entities</h3>
+              <p>ontology / entities / aliases / links / bindings；light_app_tables.entity_*。</p>
+            </div>
+            <div class="card">
+              <span class="pill gold">协作 / 账本</span>
+              <h3 style="margin-top:10px">thread_members</h3>
+              <p>role · last_read_seq · joined_at</p>
+              <p><span class="mono">usage / audit</span>：workspace_id 归因</p>
+            </div>
+          </div>
+          <div class="card" style="height:100%; background:#f7fbfa">
+            <div class="eyebrow">Migrations</div>
+            <h3 style="margin-top:10px">053 → 058</h3>
+            <div class="stack" style="margin-top:12px; gap:8px">
+              <div><span class="pill">053</span> <span class="small">workspaces + 资源 workspace_id 列</span></div>
+              <div><span class="pill">054</span> <span class="small">workspace_files / invites</span></div>
+              <div><span class="pill">055</span> <span class="small">workspace_memory_entries + FTS</span></div>
+              <div><span class="pill">056</span> <span class="small">ontology / entities / bindings</span></div>
+              <div><span class="pill">057</span> <span class="small">miniapp_boards 共享字段</span></div>
+              <div><span class="pill">058</span> <span class="small">thread_members + read marker</span></div>
+            </div>
+            <div class="rule"></div>
+            <div class="small">
+              <b class="strong">字符串 id 约定</b><br>
+              资源表：整数 id 内部 PK；对外 <span class="mono">workspace_id</span> / <span class="mono">agent_id</span> /
+              <span class="mono">thread_id</span>。子表 FK 指向字符串 id。
+            </div>
+            <div class="note" style="margin-top:14px">
+              schema v58；SQLite 与 PostgreSQL 共用同一套表结构，迁移必须成对出现。
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>04 / 14</span></div>
+    </section>
+
+    <!-- 5 -->
+    <section class="slide" data-title="权限模型">
+      <div class="slide-head">
+        <div class="eyebrow">04 · 权限模型</div>
+        <h2>一个 AgentAccess 内核</h2>
+        <p class="lead">路由不再散落角色判断：先解析能力，再决定是否放行。</p>
+      </div>
+      <div class="slide-body">
+        <div class="ladder">
+          <div class="role owner">
+            <div class="name">owner</div>
+            <div class="desc">空间最高权限；不能移除最后 owner</div>
+          </div>
+          <div class="role admin">
+            <div class="name">admin</div>
+            <div class="desc">管理成员与内容；不能添加 admin</div>
+          </div>
+          <div class="role member">
+            <div class="name">member</div>
+            <div class="desc">使用共享 Agent、发帖、写共享内容</div>
+          </div>
+          <div class="role viewer">
+            <div class="name">viewer</div>
+            <div class="desc">只读；PII 不返回；不能发帖/建 Agent</div>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-top:16px">
+          <div class="card">
+            <div class="eyebrow">AgentCapability</div>
+            <div class="caps" style="margin-top:9px">
+              <span class="cap">use</span>
+              <span class="cap">read_content</span>
+              <span class="cap">write_content</span>
+              <span class="cap">write_role_files</span>
+              <span class="cap">read_system</span>
+              <span class="cap">write_system</span>
+              <span class="cap">read_user_memory</span>
+              <span class="cap">write_user_memory</span>
+              <span class="cap">terminal</span>
+              <span class="cap">manage</span>
+            </div>
+            <div class="rule"></div>
+            <p><b class="strong">owner / admin</b>：manage + 普通内容；<b class="strong">member</b>：use + 内容；<b class="strong">viewer</b>：read only；<b class="strong">创建者 / 平台管理员</b>：全部能力。</p>
+          </div>
+          <div class="card">
+            <div class="eyebrow">私有路径分类</div>
+            <div class="stack" style="margin-top:9px; gap:6px">
+              <div><span class="pill ghost">content</span> <span class="small">普通文件 / AGENTS.md</span></div>
+              <div><span class="pill ghost">role</span> <span class="small">skills/ · SOUL.md</span></div>
+              <div><span class="pill red">system</span> <span class="small">.octop/ · memory.sqlite</span></div>
+              <div><span class="pill red">user_memory</span> <span class="small">MEMORY.md · USER.md</span></div>
+            </div>
+            <div class="note" style="margin-top:12px">
+              工作区角色不自动获得 system / terminal；这些能力保留给创建者与平台管理员。
+            </div>
+          </div>
+        </div>
+        <div class="note warn" style="margin-top:14px">
+          设计目标：平台层 <b>is_shared + group grant</b> 与工作区层 <b>workspace_shared</b> 正交；
+          工作区角色不能放宽平台组限制。当前分支尚未合入上游用户组，PR-00.5 后完整生效。
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>05 / 14</span></div>
+    </section>
+
+    <!-- 6 -->
+    <section class="slide" data-title="Agent 归属">
+      <div class="slide-head">
+        <div class="eyebrow">05 · Agent 归属与共享</div>
+        <h2>两个正交维度，不要混用</h2>
+        <p class="lead">workspace_shared 决定团队可用性；is_shared 决定平台受众。</p>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card tint">
+            <span class="pill">Workspace layer</span>
+            <h3 style="margin-top:10px"><span class="mono">agents.workspace_id</span> + <span class="mono">workspace_shared</span></h3>
+            <p>Agent 归属哪个空间，以及是否对空间成员开放。</p>
+            <ul>
+              <li>只能在团队空间开启</li>
+              <li>owner/admin 才能开启</li>
+              <li>团队 host 属于创建者个人空间，不开放</li>
+            </ul>
+          </div>
+          <div class="card">
+            <span class="pill blue">Platform layer</span>
+            <h3 style="margin-top:10px"><span class="mono">is_shared</span> + <span class="mono">resource_group_grant</span></h3>
+            <p>平台共享受众；设计上由 group grant 收窄，待 PR-00.5 对齐。</p>
+            <ul>
+              <li>团队空间禁止平台分享</li>
+              <li>访问申请不再自动 set_shared</li>
+              <li>workspace 角色不能放大平台组</li>
+            </ul>
+          </div>
+        </div>
+        <div class="flow" style="margin-top:14px">
+          <div class="flow-box"><b>创建请求</b><span>workspace_id（可选）</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box"><b>resolve_agent_creation_workspace</b><span>未传 → 个人空间</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box"><b>owner / admin / member</b><span>允许创建</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box" style="background:#fff1ef; border-color:#f1c9c3"><b>viewer / 非成员 / 归档</b><span>拒绝</span></div>
+        </div>
+        <div class="note" style="margin-top:14px">
+          <b>近期修复：</b>团队空间创建专家时透传 workspace_id；owner/admin/member 可建，viewer、outsider、归档空间、他人个人空间均拒绝。
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>06 / 14</span></div>
+    </section>
+
+    <!-- 7 -->
+    <section class="slide" data-title="共享文件">
+      <div class="slide-head">
+        <div class="eyebrow">06 · 共享文件与邀请</div>
+        <h2>索引是元数据，字节在 backend</h2>
+        <p class="lead">共享文件不是数据库 BLOB；version 是唯一的乐观并发令牌。</p>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2" style="grid-template-columns: 1.15fr 1fr">
+          <div class="stack">
+            <div class="flow">
+              <div class="flow-box"><b>workspace_files</b><span>路径 / sha256 / version</span></div>
+              <div class="flow-arrow">↔</div>
+              <div class="flow-box"><b>shared_workspaces/</b><span>实际文件字节</span></div>
+            </div>
+            <div class="card">
+              <div class="eyebrow">If-Match</div>
+              <div class="stack" style="margin-top:8px; gap:6px">
+                <div><span class="pill">创建</span> <span class="small">不需要 If-Match</span></div>
+                <div><span class="pill gold">缺失</span> <span class="small">428 precondition required</span></div>
+                <div><span class="pill red">过期</span> <span class="small">409 conflict</span></div>
+                <div><span class="pill blue">版本</span> <span class="small">ETag 与 workspace_files.version 一致</span></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="eyebrow">Agent tools</div>
+              <div class="pills" style="margin-top:8px">
+                <span class="cap">workspace_files_list</span>
+                <span class="cap">workspace_files_read</span>
+                <span class="cap">workspace_files_write</span>
+                <span class="cap">workspace_files_delete</span>
+              </div>
+              <p style="margin-top:8px">仅在团队空间 Agent 上挂载，并按每轮人类调用者解析权限。</p>
+            </div>
+          </div>
+          <div class="stack">
+            <div class="card tint">
+              <div class="eyebrow">Quotas</div>
+              <h3 style="margin-top:8px">共享文件的硬护栏</h3>
+              <div class="grid-2" style="margin-top:8px; gap:8px">
+                <div><span class="strong">50 MB</span><div class="small">单文件</div></div>
+                <div><span class="strong">2 GiB</span><div class="small">总字节</div></div>
+                <div><span class="strong">20,000</span><div class="small">文件数</div></div>
+                <div><span class="strong">WORKSPACE_QUOTA_EXCEEDED</span><div class="small">统一错误码</div></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="eyebrow">Invites</div>
+              <h3 style="margin-top:8px">链接只展示一次</h3>
+              <p>明文 token 创建时返回一次，数据库只存 SHA-256 hash；支持有效期与最大使用次数。</p>
+              <p style="margin-top:4px">角色不能是 owner；只有 owner 能邀请 admin；归档空间、disabled 用户、guest 拒绝兑换。</p>
+            </div>
+            <div class="note">运行时文件（.octop、sessions、memory.sqlite、host 绝对路径）不会通过共享文件 API 暴露。</div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>07 / 14</span></div>
+    </section>
+
+    <!-- 8 -->
+    <section class="slide" data-title="共享会话">
+      <div class="slide-head">
+        <div class="eyebrow">07 · 共享会话 / P3b</div>
+        <h2>从只读分享，到多用户同帖</h2>
+        <p class="lead">私有 thread 默认不可见；显式分享后，活动成员可以绑定自己的会话并发起 turn。</p>
+      </div>
+      <div class="slide-body">
+        <div class="flow">
+          <div class="flow-box"><b>Private thread</b><span>仅创建者</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box"><b>Share</b><span>创建者 + 空间成员</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box"><b>Bind session</b><span>member+ 加入协作</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box"><b>Post</b><span>author / unread / participants</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box" style="background:#f2f7f5"><b>Viewer</b><span>只读 / 可订阅不可发</span></div>
+        </div>
+        <div class="grid-4" style="margin-top:16px">
+          <div class="card">
+            <span class="pill">参与者</span>
+            <h3 style="margin-top:9px">thread_members</h3>
+            <p>role · last_read_seq · joined_at · last_active；未读按用户读标记计算。</p>
+          </div>
+          <div class="card">
+            <span class="pill">作者</span>
+            <h3 style="margin-top:9px">author stamps</h3>
+            <p>消息 additional_kwargs 持久化 octop_author_*；共享历史返回作者标签。</p>
+          </div>
+          <div class="card">
+            <span class="pill gold">HITL</span>
+            <h3 style="margin-top:9px">发起者 / 管理员</h3>
+            <p>默认只给发起者恢复；owner/admin 或平台管理员可 override，写审计。</p>
+          </div>
+          <div class="card">
+            <span class="pill red">只读</span>
+            <h3 style="margin-top:9px">viewer</h3>
+            <p>可订阅、可读历史，但不能发帖、不能 fork、不能写共享内容。</p>
+          </div>
+        </div>
+        <div class="note" style="margin-top:16px">
+          共享历史会去掉 thinking、tool 原始参数/结果、附件、HITL 元数据，只保留文本、工具显示名与作者；
+          rename / delete / share / export / trajectory 仍只给创建者。共享发帖按用户限流。
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>08 / 14</span></div>
+    </section>
+
+    <!-- 9 -->
+    <section class="slide" data-title="记忆与实体">
+      <div class="slide-head">
+        <div class="eyebrow">08 · 空间知识</div>
+        <h2>记忆与数据基座</h2>
+        <p class="lead">记忆是团队事实；实体是跨应用共享的身份与属性。</p>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card">
+            <span class="pill">Workspace memory</span>
+            <h3 style="margin-top:10px">控制面主表是真相</h3>
+            <ul>
+              <li><span class="mono">workspace_memory_entries</span> + FTS；octop-memory 只是可选索引</li>
+              <li>状态：active / needs_review / deprecated；去重、软删</li>
+              <li>PII：viewer 不返回，member 脱敏，owner/admin 完整</li>
+              <li>导出 <span class="mono">octop-workspace-memory-v1</span>；owner/admin 可清理</li>
+            </ul>
+            <div class="pills" style="margin-top:10px">
+              <span class="cap">workspace_memory_search</span>
+              <span class="cap">workspace_memory_add</span>
+              <span class="cap">workspace_memory_delete</span>
+            </div>
+          </div>
+          <div class="card tint">
+            <span class="pill blue">Entity Center</span>
+            <h3 style="margin-top:10px">应用行是字段权威，实体拥有身份</h3>
+            <ul>
+              <li>空间级、版本化本体；member 可 draft，发布需 owner/admin</li>
+              <li>实体 key 只对 active 唯一；merge 后读解析到 winner</li>
+              <li>source 行写入与实体/binding 共事务；projection 只读</li>
+              <li>别名、关系、邻接、PII、数据质量、Pack</li>
+            </ul>
+            <div class="pills" style="margin-top:10px">
+              <span class="cap">entity_search / get / links</span>
+              <span class="cap">entity_create / update / link</span>
+              <span class="cap">entity_merge / delete</span>
+              <span class="cap">ontology_get / propose</span>
+            </div>
+          </div>
+        </div>
+        <div class="grid-3" style="margin-top:14px">
+          <div class="card"><span class="pill ghost">事务</span><p style="margin-top:8px">MiniApp <span class="mono">entity_mode=source</span> 的行写入与实体 upsert 共用同一个 DB 事务。</p></div>
+          <div class="card"><span class="pill ghost">引用</span><p style="margin-top:8px"><span class="mono">entity_ref</span> 校验同空间 / 类型 / active；公开链接不展开标签。</p></div>
+          <div class="card"><span class="pill ghost">Pack</span><p style="margin-top:8px">导出本体、实体、别名、关系、记忆、文件清单；<b>不含文件字节</b>。</p></div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>09 / 14</span></div>
+    </section>
+
+    <!-- 10 -->
+    <section class="slide" data-title="看板与 MiniApp">
+      <div class="slide-head">
+        <div class="eyebrow">09 · 看板与 MiniApp</div>
+        <h2>共享展示，按空间收紧</h2>
+        <p class="lead">看板是只读展示面；MiniApp 权限是工作区天花板与协作者权限的交集。</p>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card">
+            <span class="pill">Shared boards</span>
+            <h3 style="margin-top:10px">owner 编辑，成员只读</h3>
+            <ul>
+              <li><span class="mono">miniapp_boards.visibility='workspace'</span> + workspace_id</li>
+              <li>团队空间、active 成员、非归档才能分享</li>
+              <li>每个 tile 按读者的 MiniApp 访问权过滤</li>
+              <li>owner 保持布局编辑权</li>
+            </ul>
+            <div class="note" style="margin-top:10px">看板共享不是把应用复制到空间，而是把展示面指向空间成员可访问的 tile。</div>
+          </div>
+          <div class="card tint">
+            <span class="pill blue">MiniApp ACL</span>
+            <h3 style="margin-top:10px">权限 = 天花板 ∩ 协作者权限</h3>
+            <ul>
+              <li>默认 <span class="mono">workspace_default_role=view</span></li>
+              <li>可设 view / edit_data；显式协作者不能超过天花板</li>
+              <li>edit_structure 只给 app owner / 空间 owner-admin</li>
+              <li>宿主 Agent 跨空间创建 → WORKSPACE_RESOURCE_CONFLICT</li>
+            </ul>
+            <div class="pills" style="margin-top:10px">
+              <span class="cap">workspace.read</span>
+              <span class="cap">entity.read</span>
+              <span class="cap">entity.write</span>
+            </div>
+            <div class="note" style="margin-top:10px">页面桥能力需要页面显式 opt-in + 空间成员身份；公开链接/外部协作者不展开实体标签。</div>
+          </div>
+        </div>
+        <div class="flow" style="margin-top:14px">
+          <div class="flow-box"><b>Workspace role ceiling</b><span>viewer / member / admin</span></div>
+          <div class="flow-arrow">∩</div>
+          <div class="flow-box"><b>Explicit collaborator</b><span>或 workspace_default_role</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box"><b>Effective app permission</b><span>view / edit_data / edit_structure</span></div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>10 / 14</span></div>
+    </section>
+
+    <!-- 11 -->
+    <section class="slide" data-title="用量归因">
+      <div class="slide-head">
+        <div class="eyebrow">10 · Token 用量归因</div>
+        <h2>谁消费，记到哪个空间</h2>
+        <p class="lead">写入 workspace_id 与 billing_subject；管理员获得只读的空间汇总。</p>
+      </div>
+      <div class="slide-body">
+        <div class="flow">
+          <div class="flow-box"><b>Chat / IM</b><span>GlobalProcessor</span></div>
+          <div class="flow-box"><b>Cron</b><span>CronDeliveryService</span></div>
+          <div class="flow-box"><b>Team</b><span>TeamManager / runtime</span></div>
+          <div class="flow-box"><b>MiniApp</b><span>assistant / generator / tasks</span></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box" style="background:#eefaf7;border-color:#b9ded6"><b>usage_attribution</b><span>workspace_id + billing_subject</span></div>
+        </div>
+        <div class="grid-3" style="margin-top:16px">
+          <div class="card">
+            <span class="pill">共享 Agent</span>
+            <h3 style="margin-top:9px">workspace 计费</h3>
+            <p>workspace_shared 或 is_shared → billing_subject=workspace。</p>
+          </div>
+          <div class="card">
+            <span class="pill ghost">私有 Agent</span>
+            <h3 style="margin-top:9px">user 计费</h3>
+            <p>默认归到调用者账号；legacy/无 workspace 也保持 user。</p>
+          </div>
+          <div class="card">
+            <span class="pill gold">历史数据</span>
+            <h3 style="margin-top:9px">未归属</h3>
+            <p>旧 usage_log 不回填；管理员按工作区汇总显示“未归属”。</p>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-top:16px">
+          <div class="note">
+            <b>管理员 API：</b><span class="mono">GET /api/admin/usage/summary?granularity=by_workspace</span><br>
+            支持 <span class="mono">workspace_id=</span> 过滤；普通用户请求空间汇总返回 403。
+          </div>
+          <div class="note warn">
+            <b>Dashboard：</b>Token 统计页新增管理员“按工作区”视图；切换时自动回到全实例用户范围，之后仍可指定单个用户。
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>11 / 14</span></div>
+    </section>
+
+    <!-- 12 -->
+    <section class="slide" data-title="开发状态">
+      <div class="slide-head">
+        <div class="eyebrow">11 · 开发状态</div>
+        <h2>核心闭环已跑通</h2>
+        <p class="lead">P1–P5 选定范围已经落地；下一阶段的重点从“加功能”转向“收敛与验证”。</p>
+      </div>
+      <div class="slide-body">
+        <div class="timeline">
+          <div class="step done"><div class="dot">✓</div><b>P1</b><span>空间内核 / 权限</span></div>
+          <div class="step done"><div class="dot">✓</div><b>P2</b><span>文件 / 邀请</span></div>
+          <div class="step done"><div class="dot">✓</div><b>P3</b><span>会话 / 记忆</span></div>
+          <div class="step done"><div class="dot">✓</div><b>P3b</b><span>多用户同帖</span></div>
+          <div class="step done"><div class="dot">✓</div><b>P4–P5</b><span>实体 / 看板 / Pack</span></div>
+        </div>
+        <div class="metric-grid" style="margin-top:24px">
+          <div class="metric"><div class="num">v58</div><div class="label">schema / SQLite + PG</div></div>
+          <div class="metric"><div class="num">202</div><div class="label">Agent 路由能力登记</div></div>
+          <div class="metric"><div class="num">10 + 10</div><div class="label">workspace/ontology 单测 + 集成测试文件</div></div>
+          <div class="metric"><div class="num">✓</div><div class="label">真实浏览器工作区切换冒烟</div></div>
+        </div>
+        <div class="grid-2" style="margin-top:16px">
+          <div class="card">
+            <span class="pill">已上线</span>
+            <p style="margin-top:8px">共享空间、共享文件、共享会话、Entity Center、共享看板已线上运行；团队空间创建专家与 Token 归因已提交，待部署验证。</p>
+          </div>
+          <div class="card" style="background:#fffaf0;border-color:#f2dfb8">
+            <span class="pill gold">下一步</span>
+            <p style="margin-top:8px">PR-00 / 00.5 上游合并、迁移编号收敛、全量 CI；Workspace CLI 与 P5 其余治理项后置。</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>12 / 14</span></div>
+    </section>
+
+    <!-- 13 -->
+    <section class="slide" data-title="风险与下一步">
+      <div class="slide-head">
+        <div class="eyebrow">12 · 风险与下一步</div>
+        <h2>先收敛，再加功能</h2>
+        <p class="lead">架构方向正确；真正的风险在 base 收敛、迁移编号和全量验证。</p>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2" style="grid-template-columns: 0.95fr 1.05fr">
+          <div class="grid-2" style="align-content:start">
+            <div class="card risk red">
+              <span class="pill red">Upstream</span>
+              <h3 style="margin-top:8px">分支尚未收敛</h3>
+              <p>领先 87 / 落后 upstream develop 23；dry-run 约 36 个冲突文件。</p>
+            </div>
+            <div class="card risk">
+              <span class="pill gold">Migration</span>
+              <h3 style="margin-top:8px">025 编号撞号</h3>
+              <p>分支 025_light_apps 与 1.0.3b2 的 025_user_mfa 冲突；合稳定版前必须处理。</p>
+            </div>
+            <div class="card risk blue">
+              <span class="pill blue">CI</span>
+              <h3 style="margin-top:8px">全量门禁未跑</h3>
+              <p>缺 dashboard CI job；全量 make all、Windows CI 尚未作为当前分支的门禁。</p>
+            </div>
+            <div class="card risk red">
+              <span class="pill red">Usage</span>
+              <h3 style="margin-top:8px">历史用量未归属</h3>
+              <p>旧 usage_log 仍为 NULL；管理员按工作区汇总会看到“未归属”。</p>
+            </div>
+          </div>
+          <div class="card" style="height:100%; background:#f7fbfa">
+            <div class="eyebrow">推荐顺序</div>
+            <div class="next-list" style="margin-top:12px">
+              <div class="next-item"><div class="n">1</div><div><b>部署最新提交并验证</b><span>团队空间创建专家 + Token 归因。</span></div></div>
+              <div class="next-item"><div class="n">2</div><div><b>全量 gate</b><span>make all + Linux/Windows CI + dashboard job。</span></div></div>
+              <div class="next-item"><div class="n">3</div><div><b>同步 upstream/develop</b><span>单独同步分支，解决冲突，用线上库副本验证 v58 迁移。</span></div></div>
+              <div class="next-item"><div class="n">4</div><div><b>处理 025 迁移编号</b><span>再评估 1.0.3 稳定版合并。</span></div></div>
+              <div class="next-item"><div class="n">5</div><div><b>后置增强</b><span>Workspace CLI、文件历史/目录 ACL、预算治理、实时协作。</span></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>OCTOP · WORKSPACE</span><span>13 / 14</span></div>
+    </section>
+
+    <!-- 14 -->
+    <section class="slide dark closing" data-title="结语">
+      <div class="eyebrow">13 · 结语</div>
+      <h2>Workspace 是协作边界，<br>不是租户。</h2>
+      <p class="lead">把边界分清，把权限收口，把共享资源当成产品能力来运营。</p>
+      <div class="takeaways">
+        <div class="takeaway"><b>根要分离</b><span>Agent 私有根 / Workspace 共享根 / 数据库索引，三者各有真相。</span></div>
+        <div class="takeaway"><b>权限要收口</b><span>AgentAccess + capability registry；不要在路由里散落角色判断。</span></div>
+        <div class="takeaway"><b>先收敛再扩张</b><span>upstream、迁移编号与 CI 是下一阶段的前提。</span></div>
+      </div>
+      <div class="links">
+        详细文档：docs/workspace-architecture.md · docs/api.md · docs/shared-workspace-data-foundation-design.md
+      </div>
+      <div class="slide-foot" style="color:rgba(235,255,251,.45); margin-top:24px"><span>OCTOP · WORKSPACE</span><span>14 / 14</span></div>
+    </section>
+
+  </div>
+</div>
+
+<div class="hud" role="navigation" aria-label="幻灯片导航">
+  <button id="prev" aria-label="上一页" title="上一页">←</button>
+  <span class="counter" id="counter">01 / 14</span>
+  <button id="next" aria-label="下一页" title="下一页">→</button>
+  <button id="print" aria-label="打印 / PDF" title="打印 / PDF">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+  </button>
+  <button id="fullscreen" aria-label="全屏" title="全屏">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+  </button>
+</div>
+<div class="hint">← → 翻页 · F 全屏 · P 打印 / PDF</div>
+
+<script>
+  (() => {
+    const stage = document.getElementById("stage");
+    const slides = Array.from(document.querySelectorAll(".slide"));
+    const counter = document.getElementById("counter");
+    const bar = document.getElementById("bar");
+    let current = 0;
+
+    const pad = (n) => String(n).padStart(2, "0");
+
+    function fitStage() {
+      const margin = window.innerWidth < 720 ? 12 : 42;
+      const scale = Math.min(
+        (window.innerWidth - margin * 2) / 1280,
+        (window.innerHeight - margin * 2) / 720,
+        1
+      );
+      stage.style.transform = `scale(${scale})`;
+    }
+
+    function go(index, { replace = true } = {}) {
+      current = Math.max(0, Math.min(slides.length - 1, index));
+      slides.forEach((slide, i) => slide.classList.toggle("active", i === current));
+      counter.textContent = `${pad(current + 1)} / ${pad(slides.length)}`;
+      bar.style.width = `${((current + 1) / slides.length) * 100}%`;
+      if (replace) {
+        try { history.replaceState(null, "", `#${current + 1}`); } catch (_) { /* file:// restriction */ }
+      }
+    }
+
+    function next() { go(current + 1); }
+    function prev() { go(current - 1); }
+
+    document.getElementById("next").addEventListener("click", next);
+    document.getElementById("prev").addEventListener("click", prev);
+    document.getElementById("print").addEventListener("click", () => window.print());
+    document.getElementById("fullscreen").addEventListener("click", () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.();
+      } else {
+        document.exitFullscreen?.();
+      }
+    });
+
+    window.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const key = event.key;
+      if (["ArrowRight", "ArrowDown", "PageDown", " "].includes(key)) {
+        event.preventDefault();
+        next();
+      } else if (["ArrowLeft", "ArrowUp", "PageUp"].includes(key)) {
+        event.preventDefault();
+        prev();
+      } else if (key === "Home") {
+        event.preventDefault();
+        go(0);
+      } else if (key === "End") {
+        event.preventDefault();
+        go(slides.length - 1);
+      } else if (key.toLowerCase() === "f") {
+        document.getElementById("fullscreen").click();
+      } else if (key.toLowerCase() === "p") {
+        window.print();
+      }
+    });
+
+    let touchStartX = null;
+    window.addEventListener("touchstart", (event) => {
+      touchStartX = event.touches[0]?.clientX ?? null;
+    }, { passive: true });
+    window.addEventListener("touchend", (event) => {
+      if (touchStartX == null) return;
+      const endX = event.changedTouches[0]?.clientX ?? touchStartX;
+      const delta = endX - touchStartX;
+      if (Math.abs(delta) > 48) {
+        if (delta < 0) next(); else prev();
+      }
+      touchStartX = null;
+    }, { passive: true });
+
+    const fromHash = Number.parseInt(location.hash.slice(1), 10);
+    go(Number.isFinite(fromHash) && fromHash > 0 ? fromHash - 1 : 0, { replace: false });
+    fitStage();
+    window.addEventListener("resize", fitStage);
+  })();
+</script>
+</body>
+</html>
