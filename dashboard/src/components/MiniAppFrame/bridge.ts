@@ -13,6 +13,10 @@ export interface BridgeParams {
   limit?: number;
   offset?: number;
   table?: string | null;
+  tableKey?: string;
+  kind?: string;
+  visibility?: string;
+  artifactId?: string;
   row?: Record<string, unknown>;
   rowId?: string;
   rows?: BridgeRowUpdate[];
@@ -131,6 +135,10 @@ export const KNOWN_METHODS: ReadonlySet<string> = new Set([
   "launchGame",
   "openExternal",
   "asset",
+  "artifacts",
+  "artifactMeta",
+  "artifact",
+  "scene",
   "service",
   "serviceDetailed",
   "serviceImage",

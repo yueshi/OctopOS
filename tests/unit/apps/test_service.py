@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.app_access import AppAccessRequestRepo, AppAccessRequestRow
+from octop.infra.db.repos.app_artifacts import LightAppArtifactRepo
 from octop.infra.db.repos.app_bindings import LightAppBindingRepo
 from octop.infra.db.repos.app_events import AppEventRepo
 from octop.infra.db.repos.app_schedules import (
@@ -50,6 +52,7 @@ from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.identity import User
 from octop.infra.users.principals import principal_of
 from octop.infra.utils.ulid import new_ulid
+from tests.support.glb import minimal_glb
 
 COLUMNS: list[dict[str, object]] = [
     {"name": "title", "type": "string", "required": True},
@@ -159,6 +162,7 @@ def world(tmp_path: Path) -> World:
             access_repo=access_repo,
             audit_repo=audit_repo,
             binding_repo=binding_repo,
+            artifact_repo=LightAppArtifactRepo(db),
             service_repo=service_repo,
             service_operation_repo=operation_repo,
             event_repo=event_repo,
@@ -238,6 +242,46 @@ async def test_create_writes_schema_and_manifest(world: World) -> None:
     assert manifest["app_id"] == row.app_id
     assert manifest["owner_user_id"] == world.alice_id
     assert await world.workspace.aexists(app_dir(row.app_id))
+
+
+async def test_create_and_update_render_profile(world: World) -> None:
+    profile = {
+        "default": "svg2.5d",
+        "tiers": ["html2d", "svg2.5d"],
+        "fallback": "html2d",
+    }
+    row = await world.service.create(
+        agent_id=world.agent_id,
+        owner_user_id=world.alice_id,
+        name="Render",
+        columns=COLUMNS,
+        render=profile,
+    )
+    assert json.loads(row.render_json) == profile
+    assert world.service.view(row, "view").render == profile
+    manifest = json.loads(await world.workspace.aread_text(app_path(row.app_id, "manifest.json")))
+    assert manifest["render"] == profile
+
+    updated = await world.service.update_metadata(
+        row,
+        render={"default": "html2d", "tiers": ["html2d"], "fallback": "html2d"},
+    )
+    assert json.loads(updated.render_json)["default"] == "html2d"
+
+    cleared = await world.service.update_metadata(row, render={})
+    assert cleared.render_json == ""
+
+
+async def test_create_rejects_invalid_render_profile(world: World) -> None:
+    with pytest.raises(OctopError) as exc:
+        await world.service.create(
+            agent_id=world.agent_id,
+            owner_user_id=world.alice_id,
+            name="Bad render",
+            columns=COLUMNS,
+            render={"default": "native3d", "tiers": ["html2d"]},
+        )
+    _assert_code(exc, ErrorCode.APP_RENDER_INVALID)
 
 
 async def test_create_rejects_invalid_name_or_schema(world: World) -> None:
@@ -1945,6 +1989,248 @@ async def test_asset_accepts_webp_and_gif(world: World) -> None:
     assert (await world.service.read_asset(row, "b.gif"))[0] == "image/gif"
 
 
+async def test_artifact_round_trip(world: World) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+
+    artifact = await world.service.upload_artifact(
+        row,
+        name="cover.png",
+        data=png,
+        created_by=world.alice_id,
+        kind="image",
+    )
+    assert artifact.artifact_id.startswith("art_")
+    assert artifact.mime == "image/png"
+    assert artifact.bytes == len(png)
+    assert artifact.sha256
+    assert artifact.storage_path.endswith(f"artifacts/{artifact.artifact_id}/cover.png")
+
+    listed = world.service.list_artifacts(row)
+    assert [item.artifact_id for item in listed] == [artifact.artifact_id]
+    assert world.service.get_artifact(row, artifact.artifact_id).name == "cover.png"
+    stored = await world.workspace.adownload_bytes(artifact.storage_path)
+    assert stored == png
+
+    read_row, data = await world.service.read_artifact(row, artifact.artifact_id)
+    assert read_row.artifact_id == artifact.artifact_id
+    assert data == png
+
+    assert await world.service.delete_artifact(row, artifact.artifact_id) is True
+    assert world.service.list_artifacts(row) == []
+    with pytest.raises(OctopError) as exc:
+        world.service.get_artifact(row, artifact.artifact_id)
+    _assert_code(exc, ErrorCode.APP_ASSET_NOT_FOUND)
+
+
+async def test_artifact_accepts_glb_and_attaches_to_row(world: World) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    _index, data_row = await world.service.append_row_record(row, {"title": "A", "status": "new"})
+    glb = minimal_glb()
+
+    artifact = await world.service.upload_artifact(
+        row,
+        name="scene.glb",
+        data=glb,
+        created_by=world.alice_id,
+        kind="model",
+        table_key="main",
+        row_id=data_row.row_id,
+        visibility="app",
+        source="agent_generated",
+        metadata={"triangles": 12},
+    )
+    assert artifact.mime == "model/gltf-binary"
+    assert artifact.table_key == "main"
+    assert artifact.row_id == data_row.row_id
+    assert artifact.visibility == "app"
+    assert artifact.source == "agent_generated"
+    assert artifact.metadata["triangles"] == 12
+    assert artifact.metadata["vertices"] == 3
+
+    updated = world.service.set_artifact_visibility(row, artifact.artifact_id, "public_link")
+    assert updated.visibility == "public_link"
+    assert [item.artifact_id for item in world.service.list_artifacts(row, table_key="main")] == [
+        artifact.artifact_id
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "kind"),
+    [
+        ("../escape.glb", minimal_glb(), "model"),
+        (".hidden.glb", minimal_glb(), "model"),
+        ("scene.glb", b"not-a-glb", "model"),
+        ("cover.png", b"not-an-image", "image"),
+        ("note.txt", b"hello", "unknown"),
+    ],
+)
+async def test_artifact_rejects_bad_input(
+    world: World,
+    name: str,
+    data: bytes,
+    kind: str,
+) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    with pytest.raises(OctopError) as exc:
+        await world.service.upload_artifact(
+            row,
+            name=name,
+            data=data,
+            created_by=world.alice_id,
+            kind=kind,
+        )
+    _assert_code(exc, ErrorCode.APP_ASSET_INVALID)
+
+
+async def test_artifact_rejects_missing_row_and_quota(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    with pytest.raises(OctopError) as exc:
+        await world.service.upload_artifact(
+            row,
+            name="scene.glb",
+            data=minimal_glb(),
+            created_by=world.alice_id,
+            kind="model",
+            table_key="main",
+            row_id="row_missing",
+        )
+    _assert_code(exc, ErrorCode.APP_ROW_NOT_FOUND)
+
+    monkeypatch.setattr("octop.infra.apps.service.MAX_APP_ARTIFACT_BYTES", 7)
+    await world.service.upload_artifact(
+        row,
+        name="a.bin",
+        data=b"1234",
+        created_by=world.alice_id,
+    )
+    with pytest.raises(OctopError) as exc:
+        await world.service.upload_artifact(
+            row,
+            name="b.bin",
+            data=b"5678",
+            created_by=world.alice_id,
+        )
+    _assert_code(exc, ErrorCode.APP_LIMIT_EXCEEDED)
+
+
+async def test_artifact_retention_purges_expired_bytes(world: World) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    expires = int(time.time()) + 3600
+    artifact = await world.service.upload_artifact(
+        row,
+        name="temp.bin",
+        data=b"temp",
+        created_by=world.alice_id,
+        expires_at=expires,
+        retention_days=1,
+    )
+    assert artifact.expires_at == expires
+    assert world.service.list_artifacts(row)
+    removed = await world.service.purge_expired_artifacts(
+        app_id=app_id,
+        now=expires + 1,
+    )
+    assert removed == 1
+    assert world.service.list_artifacts(row) == []
+
+
+async def test_scene_round_trip(world: World) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    scene = {
+        "version": 1,
+        "camera": {"type": "orbit", "target": [0, 0, 0], "distance": 8000},
+        "lights": [{"type": "ambient", "intensity": 0.6}],
+        "nodes": [
+            {
+                "id": "box-1",
+                "type": "mesh",
+                "geometry": {"kind": "box", "size": [100, 200, 300]},
+            }
+        ],
+    }
+    size = await world.service.write_scene(row, scene)
+    assert size > 0
+    stored = await world.service.read_scene(row)
+    assert stored is not None
+    assert stored["nodes"][0]["geometry"]["size"] == [100.0, 200.0, 300.0]
+    assert await world.workspace.aexists(app_path(app_id, "scene.json")) is True
+
+    with pytest.raises(OctopError) as exc:
+        await world.service.write_scene(row, {"version": 2, "nodes": []})
+    _assert_code(exc, ErrorCode.APP_ASSET_INVALID)
+
+
+async def test_scene_preview_embeds_model_artifacts(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    from tests.support.glb import minimal_glb
+
+    glb = minimal_glb()
+    artifact = await world.service.upload_artifact(
+        row,
+        name="scene.glb",
+        data=glb,
+        created_by=world.alice_id,
+        kind="model",
+    )
+
+    async def fake_render(
+        scene: object,
+        *,
+        width: int = 1200,
+        height: int = 800,
+        assets: object = None,
+    ) -> bytes:
+        assert width == 640 and height == 480
+        assert assets[artifact.artifact_id] == glb
+        return b"\x89PNG\r\n\x1a\n"
+
+    monkeypatch.setattr(
+        "octop.infra.apps.scene_preview.render_scene_png",
+        fake_render,
+    )
+    png = await world.service.render_scene_preview(
+        row,
+        {
+            "version": 1,
+            "nodes": [
+                {
+                    "id": "box-1",
+                    "type": "mesh",
+                    "geometry": {"kind": "box", "size": [100, 100, 100]},
+                },
+                {"id": "model-1", "type": "model", "asset": artifact.artifact_id},
+            ],
+        },
+        width=640,
+        height=480,
+    )
+    assert png.startswith(b"\x89PNG")
+
+    with pytest.raises(OctopError) as exc:
+        await world.service.render_scene_preview(
+            row,
+            {
+                "version": 1,
+                "nodes": [{"id": "m", "type": "model", "asset": "art_missing"}],
+            },
+        )
+    _assert_code(exc, ErrorCode.APP_ASSET_NOT_FOUND)
+
+
 async def test_append_is_idempotent_with_client_request_id(world: World) -> None:
     app_id = await _create(world)
     row = world.service.get(app_id)
@@ -2235,7 +2521,17 @@ async def test_app_templates_list_and_create(world: World) -> None:
 async def test_backup_and_restore_round_trip(world: World) -> None:
     app_id = await _create(world, name="读书清单")
     row = world.service.get(app_id)
-    await world.service.append_row(row, {"title": "A", "qty": "2", "status": "new"})
+    row = await world.service.update_metadata(
+        row,
+        render={
+            "default": "svg2.5d",
+            "tiers": ["html2d", "svg2.5d"],
+            "fallback": "html2d",
+        },
+    )
+    _row_index, main_row = await world.service.append_row_record(
+        row, {"title": "A", "qty": "2", "status": "new"}
+    )
     await world.service.create_table(
         row,
         table_key="notes",
@@ -2249,6 +2545,27 @@ async def test_backup_and_restore_round_trip(world: World) -> None:
     await world.service.save_asset(row, "cover.png", png)
     svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630"></svg>'
     await world.service.write_preview(row, svg)
+    artifact = await world.service.upload_artifact(
+        row,
+        name="note.txt",
+        data=b"hello artifact",
+        created_by=world.alice_id,
+        table_key="main",
+        row_id=main_row.row_id,
+    )
+    await world.service.write_scene(
+        row,
+        {
+            "version": 1,
+            "nodes": [
+                {
+                    "id": "box-1",
+                    "type": "mesh",
+                    "geometry": {"kind": "box", "size": [100, 100, 100]},
+                }
+            ],
+        },
+    )
 
     filename, archive = await world.service.backup_archive(world.service.get(app_id))
     assert filename == f"miniapp-{app_id}.zip"
@@ -2265,6 +2582,7 @@ async def test_backup_and_restore_round_trip(world: World) -> None:
     assert restored.name == "读书清单"
     assert restored.description == "things"
     assert restored.storage_version == 2
+    assert json.loads(restored.render_json)["default"] == "svg2.5d"
 
     schema, rows, total = await world.service.read_rows(restored)
     assert total == 1
@@ -2280,6 +2598,18 @@ async def test_backup_and_restore_round_trip(world: World) -> None:
     assert await world.service.read_preview(restored) == svg
     assert await world.service.list_assets(restored) == ["cover.png"]
     assert (await world.service.read_asset(restored, "cover.png"))[1] == png
+
+    restored_artifacts = world.service.list_artifacts(restored)
+    assert len(restored_artifacts) == 1
+    assert restored_artifacts[0].artifact_id != artifact.artifact_id
+    restored_main_rows = world.repo.list_all_data_rows(restored.app_id, "main")
+    assert restored_artifacts[0].row_id == restored_main_rows[0].row_id
+    assert (await world.service.read_artifact(restored, restored_artifacts[0].artifact_id))[
+        1
+    ] == b"hello artifact"
+    restored_scene = await world.service.read_scene(restored)
+    assert restored_scene is not None
+    assert restored_scene["nodes"][0]["id"] == "box-1"
 
     # The source app is untouched.
     _schema, source_rows, source_total = await world.service.read_rows(world.service.get(app_id))

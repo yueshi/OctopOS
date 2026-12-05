@@ -24,5 +24,18 @@
   ],
   "schema": "schema.json",
   "html": "app.html",
-  "auto_grant_capabilities": true
+  "auto_grant_capabilities": true,
+  "render": {
+    "default": "svg2.5d",
+    "tiers": [
+      "html2d",
+      "svg2.5d",
+      "webgl2"
+    ],
+    "fallback": "svg2.5d",
+    "quality": {
+      "mobile": "medium",
+      "desktop": "high"
+    }
+  }
 }

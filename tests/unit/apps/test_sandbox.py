@@ -14,7 +14,8 @@ from octop.infra.apps.sandbox import (
     sanitize_blocked_uri,
 )
 
-_DASHBOARD_HOST = Path(__file__).resolve().parents[3] / "dashboard/src/components/MiniAppFrame"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_DASHBOARD_HOST = _REPO_ROOT / "dashboard/src/components/MiniAppFrame"
 
 
 def test_wrapper_denies_the_app_frame_any_navigation() -> None:
@@ -192,3 +193,27 @@ def test_dashboard_freeze_covers_the_same_apis() -> None:
     ):
         assert needle in text
         assert needle in WEBRTC_FREEZE
+
+
+def test_public_and_dashboard_share_one_sdk_source() -> None:
+    """Both hosts inject the same JavaScript; public mode only gates methods."""
+    dashboard = (_DASHBOARD_HOST / "sdk.ts").read_text(encoding="utf-8")
+    shared = (_REPO_ROOT / "src/octop/infra/apps/app_sdk.js").read_text(encoding="utf-8")
+    public = (_REPO_ROOT / "src/octop/api/routers/public_apps.py").read_text(encoding="utf-8")
+
+    assert "app_sdk.js?raw" in dashboard
+    assert "app_sdk_source" in public
+    assert "__OCTOP_PUBLIC__" in shared
+    assert "__OCTOP_PUBLIC__" in public
+    for needle in (
+        "device: device",
+        "viewport: {",
+        "onResize: function",
+        "onVisibility: function",
+        "input: {",
+        "render: {",
+        "requestTier: function",
+        "onTierChange: function",
+        "__OCTOP_RENDER__",
+    ):
+        assert needle in shared

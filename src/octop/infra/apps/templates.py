@@ -159,6 +159,15 @@ def read_system_template_capabilities(template_id: str) -> list[str] | None:
     return [str(item).strip() for item in raw if isinstance(item, str) and item.strip()]
 
 
+def read_system_template_render(template_id: str) -> object | None:
+    """Return the optional render profile declared by a system template."""
+    clean = clean_template_id(template_id)
+    directory = SYSTEM_TEMPLATE_ROOT / clean
+    if not (directory / MANIFEST_NAME).is_file():
+        raise OctopError(ErrorCode.APP_NOT_FOUND, f"unknown app template: {template_id!r}")
+    return _read_manifest(directory).get("render")
+
+
 def read_system_template_services(template_id: str) -> str | None:
     """Return the optional ``services.json`` declaration for a system template."""
     clean = clean_template_id(template_id)

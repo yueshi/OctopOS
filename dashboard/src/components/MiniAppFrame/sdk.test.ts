@@ -1,8 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { APP_SDK, WEBRTC_FREEZE, buildSrcDoc, hasEmbeddedFrame } from "./sdk";
 
+beforeAll(() => {
+  // jsdom has no canvas implementation; the host probe must not log an
+  // "Not implemented" error for every buildSrcDoc call.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+});
+
 describe("APP_SDK", () => {
+  it("parses as JavaScript", () => {
+    expect(() => new Function(APP_SDK)).not.toThrow();
+  });
+
   it("reports CSP violations to the host", () => {
     expect(APP_SDK).toContain("securitypolicyviolation");
     expect(APP_SDK).toContain('type: "violation"');
@@ -61,9 +71,41 @@ describe("APP_SDK", () => {
     expect(APP_SDK).toContain('call("emitEvent"');
     expect(APP_SDK).toContain("client_event_id");
   });
+
+  it("exposes artifact list, metadata and load helpers", () => {
+    expect(APP_SDK).toContain("artifacts: {");
+    expect(APP_SDK).toContain('call("artifacts"');
+    expect(APP_SDK).toContain('call("artifactMeta"');
+    expect(APP_SDK).toContain('call("artifact"');
+    expect(APP_SDK).toContain("artifactId");
+  });
+
+  it("exposes assets, scene and engine helpers", () => {
+    expect(APP_SDK).toContain("assets: {");
+    expect(APP_SDK).toContain('call("scene"');
+    expect(APP_SDK).toContain("engine: {");
+    expect(APP_SDK).toContain("__OCTOP_ENGINE__");
+    expect(APP_SDK).toContain("mount: function");
+  });
+
+  it("exposes device, viewport, input and render tier helpers", () => {
+    expect(APP_SDK).toContain("device: device");
+    expect(APP_SDK).toContain("viewport: {");
+    expect(APP_SDK).toContain("onResize: function");
+    expect(APP_SDK).toContain("onVisibility: function");
+    expect(APP_SDK).toContain("input: {");
+    expect(APP_SDK).toContain("render: {");
+    expect(APP_SDK).toContain("requestTier: function");
+    expect(APP_SDK).toContain("onTierChange: function");
+    expect(APP_SDK).toContain("__OCTOP_RENDER__");
+  });
 });
 
 describe("WEBRTC_FREEZE", () => {
+  it("parses as JavaScript", () => {
+    expect(() => new Function(WEBRTC_FREEZE)).not.toThrow();
+  });
+
   it("blocks WebRTC and the frame constructors", () => {
     expect(WEBRTC_FREEZE).toContain("RTCPeerConnection");
     expect(WEBRTC_FREEZE).toContain("webkitRTCPeerConnection");
@@ -114,6 +156,54 @@ describe("buildSrcDoc", () => {
     expect(doc.indexOf("RTCPeerConnection")).toBeLessThan(
       doc.indexOf('<script id="early">'),
     );
+  });
+
+  it("injects the render profile and device before the app script", () => {
+    const doc = buildSrcDoc(
+      `<html><head><script id="app">1</script></head><body></body></html>`,
+      {
+        render: {
+          default: "svg2.5d",
+          tiers: ["html2d", "svg2.5d"],
+          fallback: "html2d",
+        },
+      },
+    );
+    expect(doc).toContain("window.__OCTOP_RENDER__=");
+    expect(doc).toContain('"svg2.5d"');
+    expect(doc).toContain("window.__OCTOP_DEVICE__=");
+    expect(doc.indexOf("__OCTOP_RENDER__")).toBeLessThan(
+      doc.indexOf('<script id="app">'),
+    );
+  });
+
+  it("injects the host 3D runtime only for 3D render tiers", () => {
+    const plain = buildSrcDoc("<html><head></head><body></body></html>", {
+      render: { default: "html2d", tiers: ["html2d"], fallback: "html2d" },
+    });
+    expect(plain).not.toContain("GLB loader is unavailable");
+    const scene = buildSrcDoc("<html><head></head><body></body></html>", {
+      render: {
+        default: "webgl2",
+        tiers: ["html2d", "webgl2"],
+        fallback: "html2d",
+      },
+    });
+    expect(scene).toContain("GLB loader is unavailable");
+    expect(scene).toContain("THREE");
+  });
+
+  it("escapes angle brackets in injected JSON", () => {
+    const doc = buildSrcDoc("<html><head></head><body></body></html>", {
+      render: {
+        default: "html2d",
+        tiers: ["html2d"],
+        fallback: "html2d",
+        assets: ["</script><script>alert(1)</script>"],
+      },
+    });
+    expect(doc).not.toContain("</script><script>alert(1)</script>");
+    expect(doc).toContain("\\u003c/script");
   });
 
   it("normalizes app scrollbars and overscroll", () => {

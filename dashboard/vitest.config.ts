@@ -12,6 +12,12 @@ import path from "path";
  */
 export default defineConfig({
   plugins: [react()],
+  server: {
+    fs: {
+      // The MiniApp SDK is single-sourced from ../src/octop/infra/apps.
+      allow: [path.resolve(__dirname), path.resolve(__dirname, "..")],
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

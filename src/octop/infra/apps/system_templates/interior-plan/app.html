@@ -109,6 +109,8 @@
   }
   .plan-wrap svg { display: block; width: 100%; height: auto; }
   .plan-wrap svg.hidden { display: none; }
+  .plan-wrap canvas { display: block; width: 100%; height: auto; }
+  .plan-wrap canvas.hidden { display: none; }
   .plan-note { margin-top: 6px; font-size: 11px; }
   .legend { margin-top: 8px; gap: 5px; }
   .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 3px; }
@@ -256,6 +258,7 @@
       <div class="plan-tools">
         <button id="btnPlanView" class="active" type="button">平面</button>
         <button id="btnIsoView" type="button">2.5D</button>
+        <button id="btn3dView" type="button">3D</button>
         <span id="isoControls" class="iso-controls hidden">
           <button id="isoRotate" type="button">旋转</button>
           <button id="isoZoomIn" type="button">放大</button>
@@ -267,6 +270,7 @@
     <div class="plan-wrap">
       <svg id="plan" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 620" role="img" aria-label="装修平面图"></svg>
       <svg id="iso" class="hidden" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 660" role="img" aria-label="装修 2.5D 轴测图"></svg>
+      <canvas id="three" class="hidden" width="1200" height="800" aria-label="装修 3D 视图"></canvas>
     </div>
     <p class="muted plan-note" id="planNote"></p>
     <div class="row legend" id="legend"></div>
@@ -319,6 +323,9 @@
     needConfirm: "该操作需要确认。",
     serviceMissing: "未配置几何内核服务（geometry）。请在应用详情 → 服务 中添加 provider=extension、mode=write 的服务（base_url 指向内核 REST 服务），并在能力清单中开启 external.write。",
     missingTables: "缺少 rooms / diagnostics / bom 表。请让装修设计专家用 app_add_table 创建这三张表后再校验。",
+    threeUnavailable: "当前环境不支持 3D，已回退 2.5D。",
+    threeFailed: "3D 渲染失败，已回退 2.5D。",
+    threeSelected: "已选中元素：",
     confirm: "确认执行"
   };
 
@@ -355,6 +362,7 @@
   var state = {
     elements: [], rooms: [], diagnostics: [], bom: [],
     view: "plan", isoYaw: 0, isoZoom: 1,
+    engineCanvas: null, engineMounted: null, engineToken: 0,
     activeTab: "diagnostics", diagFilter: "all"
   };
   var tableKeys = {};
@@ -438,6 +446,7 @@
       if (kind === "wall") {
         walls.push({
           id: id,
+          rowId: String(row.row_id || ""),
           name: String(v.name || ""),
           x1: num(payload.x1), y1: num(payload.y1),
           x2: num(payload.x2), y2: num(payload.y2),
@@ -446,6 +455,7 @@
       } else if (kind === "opening") {
         openings.push({
           id: id,
+          rowId: String(row.row_id || ""),
           name: String(v.name || ""),
           type: String(payload.type || "door"),
           x: num(payload.x), y: num(payload.y),
@@ -458,7 +468,10 @@
       } else if (kind === "furniture") {
         furniture.push({
           id: id,
+          rowId: String(row.row_id || ""),
           name: String(v.name || payload.kind || ""),
+          asset: String(payload.asset || payload.glb || ""),
+          modelScale: payload.scale == null ? null : num(payload.scale, 0),
           x: num(payload.x), y: num(payload.y),
           w: num(payload.w, 600), d: num(payload.d, 400),
           rot: num(payload.rot, 0),
@@ -1238,6 +1251,240 @@
       ISO_WINDOW_SILL + "mm 估算；尺寸与合规以平面图和内核诊断为准。");
   }
 
+  // ---- 3D view -------------------------------------------------------------
+  function dispose3d() {
+    if (state.engineMounted && state.engineMounted.dispose) {
+      try { state.engineMounted.dispose(); } catch (e) {}
+    } else if (state.engineCanvas && APP.engine) {
+      try { APP.engine.dispose(state.engineCanvas); } catch (e) {}
+    }
+    state.engineCanvas = null;
+    state.engineMounted = null;
+  }
+
+  function buildScene(geo, severity) {
+    var wallHeight = Math.min(2800, Number(geo.ceiling) || 2800);
+    var nodes = [];
+    var bindings = [];
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    function extend(x, y) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    function addWallSegment(wall, wallIndex, segmentIndex, from, to, z0, z1, color) {
+      var dx = wall.x2 - wall.x1;
+      var dy = wall.y2 - wall.y1;
+      var length = Math.hypot(dx, dy);
+      if (length <= 1 || to - from <= 1 || z1 <= z0) return;
+      var ux = dx / length;
+      var uy = dy / length;
+      var mid = (from + to) / 2;
+      var angle = Math.atan2(dy, dx) * 180 / Math.PI;
+      var nodeId = "wall_" + wallIndex + "_" + segmentIndex;
+      nodes.push({
+        id: nodeId,
+        type: "mesh",
+        geometry: {
+          kind: "box",
+          size: [to - from, z1 - z0, Math.max(wall.t, 40)]
+        },
+        material: { color: color, roughness: 0.92 },
+        transform: {
+          position: [wall.x1 + ux * mid, (z0 + z1) / 2, wall.y1 + uy * mid],
+          rotation: [0, -angle, 0]
+        }
+      });
+      if (wall.rowId) {
+        bindings.push({ node: nodeId, table_key: "main", row_id: wall.rowId });
+      }
+    }
+
+    function addOpeningPanel(wall, opening, from, to, z0, z1, color) {
+      var dx = wall.x2 - wall.x1;
+      var dy = wall.y2 - wall.y1;
+      var length = Math.hypot(dx, dy);
+      if (length <= 1 || to - from <= 1 || z1 <= z0) return;
+      var ux = dx / length;
+      var uy = dy / length;
+      var mid = (from + to) / 2;
+      var angle = Math.atan2(dy, dx) * 180 / Math.PI;
+      var nodeId = "opening_" + String(opening.id || from).replace(/[^A-Za-z0-9_.-]/g, "_");
+      nodes.push({
+        id: nodeId,
+        type: "mesh",
+        geometry: { kind: "box", size: [to - from, z1 - z0, 30] },
+        material: { color: color, opacity: 0.5, roughness: 0.2, metalness: 0.1 },
+        transform: {
+          position: [wall.x1 + ux * mid, (z0 + z1) / 2, wall.y1 + uy * mid],
+          rotation: [0, -angle, 0]
+        }
+      });
+      if (opening.rowId) {
+        bindings.push({ node: nodeId, table_key: "main", row_id: opening.rowId });
+      }
+    }
+
+    geo.walls.forEach(function (wall, wallIndex) {
+      var length = Math.hypot(wall.x2 - wall.x1, wall.y2 - wall.y1);
+      if (length <= 1) return;
+      extend(wall.x1, wall.y1);
+      extend(wall.x2, wall.y2);
+      var color = SEV_COLOR[severity[wall.id]] || "#94a3b8";
+      var spans = [];
+      geo.openings.forEach(function (opening, openingIndex) {
+        var host = isoHostWall(geo, opening);
+        if (!host || host.id !== wall.id) return;
+        var span = isoOpeningSpan(opening, wall);
+        if (!span) return;
+        span.type = opening.type;
+        span.height = Number(opening.h) || (opening.type === "window" ? 1800 : 2100);
+        span.opening = opening;
+        span.order = openingIndex;
+        spans.push(span);
+      });
+      spans.sort(function (a, b) { return a.start - b.start; });
+      var cursor = 0;
+      var segment = 0;
+      spans.forEach(function (span) {
+        if (span.start > cursor) {
+          addWallSegment(wall, wallIndex, segment++, cursor, span.start, 0, wallHeight, color);
+        }
+        var height = Math.min(Math.max(span.height, 300), wallHeight);
+        var sill = span.type === "window" ? Math.min(ISO_WINDOW_SILL, wallHeight) : 0;
+        var top = span.type === "window" ? Math.min(sill + height, wallHeight) : height;
+        if (sill > 0) {
+          addWallSegment(wall, wallIndex, segment++, span.start, span.end, 0, sill, color);
+        }
+        if (top < wallHeight) {
+          addWallSegment(wall, wallIndex, segment++, span.start, span.end, top, wallHeight, color);
+        }
+        var panelColor = span.type === "window" ? "#7dd3fc" : "#cbd5e1";
+        addOpeningPanel(wall, span.opening, span.start, span.end, sill, Math.max(top, sill + 1), panelColor);
+        cursor = Math.max(cursor, span.end);
+      });
+      if (cursor < length) {
+        addWallSegment(wall, wallIndex, segment++, cursor, length, 0, wallHeight, color);
+      }
+    });
+    geo.furniture.forEach(function (item, index) {
+      if (item.host) return;
+      var height = Number(item.h) || KIND_HEIGHT[item.kind] || 800;
+      if (height <= 0) return;
+      extend(item.x, item.y);
+      extend(item.x + item.w, item.y + item.d);
+      var category = KIND_CATEGORY[item.kind] || "";
+      var color = SEV_COLOR[severity[item.id]] || CATEGORY_COLOR[category] || FURNITURE_COLOR;
+      if (item.asset && item.asset.indexOf("art_") === 0) {
+        var scale = Number(item.modelScale);
+        if (!isFinite(scale) || scale <= 0) scale = 1;
+        nodes.push({
+          id: "furniture_" + index,
+          type: "model",
+          asset: item.asset,
+          transform: {
+            position: [item.x + item.w / 2, 0, item.y + item.d / 2],
+            rotation: [0, -(item.rot || 0), 0],
+            scale: [scale, scale, scale]
+          }
+        });
+      } else {
+        nodes.push({
+          id: "furniture_" + index,
+          type: "mesh",
+          geometry: { kind: "box", size: [Math.max(item.w, 60), height, Math.max(item.d, 60)] },
+          material: { color: color, roughness: 0.8 },
+          transform: {
+            position: [item.x + item.w / 2, height / 2, item.y + item.d / 2],
+            rotation: [0, -(item.rot || 0), 0]
+          }
+        });
+      }
+      if (item.rowId) {
+        bindings.push({ node: "furniture_" + index, table_key: "main", row_id: item.rowId });
+      }
+    });
+    if (!nodes.length) return null;
+    if (!isFinite(minX) || !isFinite(maxX)) {
+      minX = -2000; maxX = 2000; minY = -2000; maxY = 2000;
+    }
+    var spanX = Math.max(maxX - minX, 2000);
+    var spanY = Math.max(maxY - minY, 2000);
+    var centerX = (minX + maxX) / 2;
+    var centerY = (minY + maxY) / 2;
+    nodes.unshift({
+      id: "ground",
+      type: "mesh",
+      geometry: { kind: "box", size: [spanX + 2400, 40, spanY + 2400] },
+      material: { color: "#e2e8f0", roughness: 1 },
+      transform: { position: [centerX, -20, centerY] }
+    });
+    return {
+      version: 1,
+      camera: {
+        type: "orbit",
+        target: [centerX, 0, centerY],
+        distance: Math.max(spanX, spanY) * 1.15 + 2400
+      },
+      lights: [
+        { type: "ambient", intensity: 0.72, color: "#ffffff" },
+        { type: "directional", intensity: 1.1, color: "#ffffff",
+          position: [centerX + spanX, Math.max(spanY, wallHeight * 2), centerY + spanY] }
+      ],
+      nodes: nodes,
+      bindings: bindings
+    };
+  }
+
+  async function render3d() {
+    var canvas = $("three");
+    if (!canvas) return;
+    if (!APP.engine || !APP.engine.THREE) {
+      state.view = "iso";
+      showNotice(T.threeUnavailable);
+      render();
+      return;
+    }
+    var token = ++state.engineToken;
+    dispose3d();
+    var geo = geometry();
+    if (!geo.walls.length && !geo.furniture.length) {
+      setText($("planNote"), T.noGeometry);
+      return;
+    }
+    var scene = buildScene(geo, severityMap());
+    if (!scene) {
+      setText($("planNote"), T.noGeometry);
+      return;
+    }
+    try {
+      var mounted = await APP.engine.mount(canvas, scene, {
+        quality: APP.device && APP.device.quality
+      });
+      if (token !== state.engineToken || state.view !== "3d") {
+        if (mounted && mounted.dispose) mounted.dispose();
+        return;
+      }
+      state.engineCanvas = canvas;
+      state.engineMounted = mounted;
+      setText($("planNote"), "鼠标左键旋转，滚轮缩放；点击元素可定位。单位：毫米（mm）。");
+    } catch (error) {
+      if (token !== state.engineToken) return;
+      state.view = "iso";
+      showNotice(T.threeFailed + "（" + String((error && error.message) || error) + "）");
+      render();
+    }
+  }
+
+  window.addEventListener("octop:scene-select", function (event) {
+    var detail = event && event.detail ? event.detail : {};
+    var binding = detail.binding || {};
+    var node = String(detail.node || "");
+    var suffix = binding.row_id ? " · 行 " + String(binding.row_id) : "";
+    setText($("planNote"), T.threeSelected + (node || "元素") + suffix);
+  });
+
   function render() {
     var geo = geometry();
     var appliances = geo.furniture.filter(function (item) {
@@ -1251,13 +1498,21 @@
     setText($("tabRoomCount"), state.rooms.length);
     setText($("tabBomCount"), state.bom.length);
     var iso = state.view === "iso";
-    $("btnPlanView").classList.toggle("active", !iso);
+    var three = state.view === "3d";
+    $("btnPlanView").classList.toggle("active", !iso && !three);
     $("btnIsoView").classList.toggle("active", iso);
+    $("btn3dView").classList.toggle("active", three);
     $("isoControls").classList.toggle("hidden", !iso);
-    setText($("planTitle"), iso ? "2.5D 视图" : "平面图");
-    $("plan").classList.toggle("hidden", iso);
+    setText($("planTitle"), three ? "3D 视图" : (iso ? "2.5D 视图" : "平面图"));
+    $("plan").classList.toggle("hidden", iso || three);
     $("iso").classList.toggle("hidden", !iso);
-    if (iso) renderIso(); else renderPlan();
+    $("three").classList.toggle("hidden", !three);
+    if (three) {
+      render3d();
+    } else {
+      dispose3d();
+      if (iso) renderIso(); else renderPlan();
+    }
     renderLegend();
     renderDiagnostics();
     renderTable($("roomWrap"), state.rooms, [
@@ -1373,6 +1628,7 @@
   });
   $("btnPlanView").addEventListener("click", function () { state.view = "plan"; render(); });
   $("btnIsoView").addEventListener("click", function () { state.view = "iso"; render(); });
+  $("btn3dView").addEventListener("click", function () { state.view = "3d"; render(); });
   $("isoRotate").addEventListener("click", function () {
     state.isoYaw = ((state.isoYaw || 0) + 90) % 360;
     render();

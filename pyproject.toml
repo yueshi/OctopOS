@@ -104,6 +104,7 @@ packages = ["src/octop"]
 [tool.hatch.build]
 include = [
     "src/octop/**/*.py",
+    "src/octop/**/*.js",
     "src/octop/**/*.json",
     "src/octop/**/*.md",
     "src/octop/**/*.sql",

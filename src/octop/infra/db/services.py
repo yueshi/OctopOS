@@ -9,6 +9,7 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.app_access import AppAccessRequestRepo
 from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo
+from octop.infra.db.repos.app_artifacts import LightAppArtifactRepo
 from octop.infra.db.repos.app_bindings import LightAppBindingRepo
 from octop.infra.db.repos.app_events import AppEventRepo
 from octop.infra.db.repos.app_ingress import LightAppIngressRepo
@@ -108,6 +109,7 @@ class RepoBundle:
     app_join_code_repo: AppJoinCodeRepo
     app_session_repo: AppSessionRepo
     app_binding_repo: LightAppBindingRepo
+    app_artifact_repo: LightAppArtifactRepo
     app_service_repo: LightAppServiceRepo
     app_service_operation_repo: LightAppServiceOperationRepo
     app_event_repo: AppEventRepo
@@ -173,6 +175,7 @@ class RepoBundle:
             app_join_code_repo=AppJoinCodeRepo(db),
             app_session_repo=AppSessionRepo(db),
             app_binding_repo=LightAppBindingRepo(db),
+            app_artifact_repo=LightAppArtifactRepo(db),
             app_service_repo=LightAppServiceRepo(db),
             app_service_operation_repo=LightAppServiceOperationRepo(db),
             app_event_repo=AppEventRepo(db),
@@ -344,6 +347,10 @@ class SharedServices:
     @property
     def app_binding_repo(self) -> LightAppBindingRepo:
         return self.repos.app_binding_repo
+
+    @property
+    def app_artifact_repo(self) -> LightAppArtifactRepo:
+        return self.repos.app_artifact_repo
 
     @property
     def app_service_repo(self) -> LightAppServiceRepo:

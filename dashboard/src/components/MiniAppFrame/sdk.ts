@@ -1,297 +1,20 @@
+import type { RenderProfile } from "../../api/modules/apps";
+import appSdkSource from "../../../../src/octop/infra/apps/app_sdk.js?raw";
+import engineRuntimeSource from "../../../../src/octop/infra/apps/engine_runtime.js?raw";
+import threeBundleSource from "../../../../src/octop/infra/apps/three_bundle.js?raw";
 import { APP_CSP } from "./appCsp";
+import {
+  buildDeviceInfo,
+  normalizeRenderProfile,
+  type DeviceInfo,
+} from "./renderTier";
 
 /**
  * Bridge exposed to app HTML as `window.octopApp`. Every call goes through the
  * parent dashboard over postMessage so the iframe never sees a JWT and never
  * needs `allow-same-origin`.
  */
-export const APP_SDK = `(function () {
-  var pending = new Map();
-  var seq = 0;
-  var TIMEOUT_MS = 30000;
-  var dataListeners = [];
-  // Captured before any app script runs; the freeze installs first.
-  var find = Document.prototype.querySelector;
-  function intact() {
-    try {
-      if (typeof window.RTCPeerConnection !== "undefined") return false;
-      if (typeof window.webkitRTCPeerConnection !== "undefined") return false;
-      if (typeof window.mozRTCPeerConnection !== "undefined") return false;
-      return !find.call(document, "iframe,frame,object,embed,portal");
-    } catch (e) {
-      return false;
-    }
-  }
-  function reportIntegrity() {
-    try {
-      parent.postMessage(
-        {
-          source: "octop-app",
-          type: "violation",
-          kind: "sandbox_integrity",
-          directive: "sandbox-integrity",
-          blockedURI: "",
-          disposition: "enforce"
-        },
-        "*"
-      );
-    } catch (e) {}
-  }
-  function call(method, params, timeoutMs) {
-    if (!intact()) {
-      reportIntegrity();
-      return Promise.reject(new Error("Sandbox integrity check failed"));
-    }
-    return new Promise(function (resolve, reject) {
-      var id = ++seq;
-      var entry = { resolve: resolve, reject: reject, timer: null };
-      pending.set(id, entry);
-      // The host may go away mid-request (the frame was remounted); reject
-      // instead of leaving the caller's promise pending forever.
-      entry.timer = setTimeout(function () {
-        pending.delete(id);
-        reject(new Error("Request timed out"));
-      }, timeoutMs || TIMEOUT_MS);
-      parent.postMessage(
-        { source: "octop-app", type: "request", id: id, method: method, params: params || {} },
-        "*"
-      );
-    });
-  }
-  function emitDataChange(detail) {
-    for (var i = 0; i < dataListeners.length; i++) {
-      try { dataListeners[i](detail); } catch (e) {}
-    }
-    try {
-      window.dispatchEvent(new CustomEvent("octop:data-changed", { detail: detail }));
-    } catch (e) {}
-  }
-  window.addEventListener("message", function (event) {
-    var data = event.data;
-    if (!data || data.source !== "octop-app-host") return;
-    if (data.type === "data-changed") {
-      emitDataChange(data.data || {});
-      return;
-    }
-    var entry = pending.get(data.id);
-    if (!entry) return;
-    pending.delete(data.id);
-    if (entry.timer) clearTimeout(entry.timer);
-    if (data.ok) entry.resolve(data.data);
-    else entry.reject(new Error(data.error || "Request failed"));
-  });
-  // Report what the browser blocked. A page that tries to reach a remote
-  // origin after the fact is worth seeing in the audit log even though the
-  // CSP already stopped it.
-  window.addEventListener("securitypolicyviolation", function (event) {
-    parent.postMessage(
-      {
-        source: "octop-app",
-        type: "violation",
-        directive: event.violatedDirective || "",
-        blockedURI: event.blockedURI || "",
-        disposition: event.disposition || ""
-      },
-      "*"
-    );
-  });
-  window.octopApp = {
-    me: function () { return call("me"); },
-    schema: function (table) { return call("schema", { table: table || null }); },
-    tables: function () { return call("tables"); },
-    listRows: function (options) {
-      var opts = options || {};
-      return call("rows", {
-        limit: opts.limit,
-        offset: opts.offset,
-        table: opts.table || null,
-        filters: opts.filters,
-        sort: opts.sort,
-        expandRefs: opts.expandRefs === true
-      });
-    },
-    aggregate: function (options) { return call("aggregate", options || {}); },
-    appendRow: function (row, options) {
-      return call("append", { row: row, table: (options || {}).table || null });
-    },
-    updateRow: function (rowId, values, options) {
-      var opts = options || {};
-      return call("update", {
-        rowId: rowId || "",
-        row: values || {},
-        table: opts.table || null,
-        expectedVersion: opts.expectedVersion
-      });
-    },
-    updateRows: function (rows, options) {
-      var opts = options || {};
-      return call("updateMany", {
-        rows: rows || [],
-        table: opts.table || null
-      });
-    },
-    deleteRow: function (rowId, options) {
-      var opts = options || {};
-      return call("remove", {
-        rowId: rowId || "",
-        table: opts.table || null,
-        expectedVersion: opts.expectedVersion
-      });
-    },
-    generate: function (prompt, options) {
-      return call("generate", {
-        prompt: prompt || "",
-        system: (options || {}).system || ""
-      });
-    },
-    upload: function (file) {
-      if (!file || typeof file.arrayBuffer !== "function") {
-        return Promise.reject(new Error("upload requires a File"));
-      }
-      return file.arrayBuffer().then(function (buffer) {
-        return call("upload", {
-          fileName: file.name || "upload.png",
-          fileType: file.type || "",
-          bytes: buffer
-        }, 120000);
-      });
-    },
-    runTask: function (options) {
-      var opts = options || {};
-      return call("runTask", {
-        taskType: opts.taskType || "",
-        table: opts.table || null,
-        rowId: opts.rowId || "",
-        input: opts.input || {},
-        idempotencyKey: opts.idempotencyKey || ""
-      });
-    },
-    getTask: function (taskId) {
-      return call("getTask", { taskId: taskId || "" });
-    },
-    cancelTask: function (taskId) {
-      return call("cancelTask", { taskId: taskId || "" });
-    },
-    launchGame: function (gameId) {
-      return call("launchGame", { gameId: gameId || "" });
-    },
-    composeMessage: function (text) {
-      return call("composeMessage", { text: text || "" });
-    },
-    onDataChange: function (callback) {
-      if (typeof callback !== "function") return function () {};
-      dataListeners.push(callback);
-      return function () {
-        var index = dataListeners.indexOf(callback);
-        if (index >= 0) dataListeners.splice(index, 1);
-      };
-    },
-    openExternal: function (url) { return call("openExternal", { url: url || "" }); },
-    asset: function (name) { return call("asset", { name: name || "" }); },
-    events: function (options) { return call("events", options || {}); },
-    ackEvents: function (eventIds) {
-      return call("ackEvents", { event_ids: eventIds || [] });
-    },
-    emitEvent: function (eventType, payload, options) {
-      var opts = options || {};
-      return call("emitEvent", {
-        event_type: eventType || "",
-        payload: payload || {},
-        summary: opts.summary || "",
-        client_event_id: opts.clientEventId || ""
-      });
-    },
-    service: function (name) {
-      return {
-        call: function (tool, args) {
-          return call("service", { name: name || "", tool: tool || "", args: args || {} });
-        },
-        callDetailed: function (tool, args) {
-          return call("serviceDetailed", {
-            name: name || "",
-            tool: tool || "",
-            args: args || {}
-          });
-        },
-        image: function (url) {
-          return call("serviceImage", { name: name || "", url: url || "" });
-        },
-        invoke: function (tool, args, options) {
-          var opts = options || {};
-          var key = opts.idempotencyKey || (
-            "k_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
-          );
-          return call("serviceInvoke", {
-            name: name || "",
-            tool: tool || "",
-            args: args || {},
-            idempotencyKey: key,
-            confirmationToken: opts.confirmationToken || ""
-          });
-        },
-        operation: function (opId) {
-          return call("serviceOperation", { name: name || "", opId: opId || "" });
-        },
-        resolveOperation: function (opId, status, options) {
-          var opts = options || {};
-          return call("serviceResolveOperation", {
-            name: name || "",
-            opId: opId || "",
-            status: status || "failed",
-            result: opts.result === undefined ? null : opts.result,
-            errorMessage: opts.errorMessage || ""
-          });
-        },
-        upload: function (file, options) {
-          if (!file || typeof file.slice !== "function") {
-            return Promise.reject(new Error("upload requires a File"));
-          }
-          var opts = options || {};
-          return call("serviceUploadStart", {
-            name: name || "",
-            fileName: file.name || "upload",
-            fileType: file.type || "",
-            size: file.size,
-            purpose: opts.purpose || ""
-          }).then(function (start) {
-            var uploadId = String((start && start.upload_id) || "");
-            var chunkBytes = Number((start && start.max_chunk_bytes) || 4194304);
-            var index = 0;
-            function send(offset) {
-              if (offset >= file.size) {
-                return call("serviceUploadFinish", {
-                  name: name || "",
-                  uploadId: uploadId
-                }, 300000);
-              }
-              var end = Math.min(offset + chunkBytes, file.size);
-              return file.slice(offset, end).arrayBuffer().then(function (buffer) {
-                return call("serviceUploadChunk", {
-                  name: name || "",
-                  uploadId: uploadId,
-                  index: index,
-                  bytes: buffer
-                }, 120000).then(function () {
-                  index += 1;
-                  return send(end);
-                });
-              });
-            }
-            return send(0);
-          });
-        },
-        mediaUrl: function (assetId) {
-          return call("serviceMediaToken", {
-            name: name || "",
-            assetId: assetId || ""
-          }).then(function (result) {
-            return result && result.url ? result.url : "";
-          });
-        }
-      };
-    }
-  };
-})();`;
+export const APP_SDK = appSdkSource;
 
 /**
  * Run before any app script.
@@ -483,6 +206,17 @@ export interface BuildSrcDocOptions {
   locale?: string;
   /** CSP for this app; defaults to the static APP_CSP. */
   csp?: string;
+  /** Render profile declared by the app. */
+  render?: RenderProfile | null;
+  /** Host-detected device info; defaults to a fresh probe. */
+  device?: DeviceInfo;
+}
+
+function jsonForScript(value: unknown): string {
+  return JSON.stringify(value ?? null)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 export function buildSrcDoc(
@@ -501,9 +235,22 @@ export function buildSrcDoc(
         options.locale,
       )};</script>`
     : "";
+  const profile = normalizeRenderProfile(options.render);
+  const device = options.device ?? buildDeviceInfo(options.render);
+  const renderScript = `<script>window.__OCTOP_RENDER__=${jsonForScript(
+    profile,
+  )};</script>`;
+  const deviceScript = `<script>window.__OCTOP_DEVICE__=${jsonForScript(
+    device,
+  )};</script>`;
+  const wants3d =
+    profile.tiers.includes("webgl2") || profile.tiers.includes("webgpu");
+  const engineScripts = wants3d
+    ? `<script>${threeBundleSource}</script><script>${engineRuntimeSource}</script>`
+    : "";
   const head = `<meta http-equiv="Content-Security-Policy" content="${
     options.csp ?? APP_CSP
-  }">${localeScript}<script>${
+  }">${localeScript}${renderScript}${deviceScript}${engineScripts}<script>${
     options.sdk ?? APP_SDK
   }</script>${APP_HOST_STYLE}`;
   // Pull the first <html ...> tag out so the freeze script can precede every

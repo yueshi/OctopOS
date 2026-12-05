@@ -2217,6 +2217,60 @@ def _ensure_light_app_services_schema(db: DatabasePool) -> None:
     )
 
 
+def _ensure_light_app_render_schema(db: DatabasePool) -> None:
+    """Add the v53 render profile column idempotently."""
+    if not _table_exists(db, "light_apps"):
+        return
+    _ensure_column(db, "light_apps", "render_json", "TEXT NOT NULL DEFAULT ''")
+
+
+def _ensure_light_app_artifacts_schema(db: DatabasePool) -> None:
+    """Create the v54 artifact metadata table idempotently."""
+    if not _table_exists(db, "light_apps"):
+        return
+    pk = _integer_pk_sql(db)
+    with db.connect() as conn:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS light_app_artifacts (
+              id              {pk},
+              artifact_id     TEXT NOT NULL UNIQUE,
+              app_id          TEXT NOT NULL REFERENCES light_apps(app_id) ON DELETE CASCADE,
+              table_key       TEXT NOT NULL DEFAULT '',
+              row_id          TEXT NOT NULL DEFAULT '',
+              kind            TEXT NOT NULL DEFAULT 'file',
+              name            TEXT NOT NULL,
+              mime            TEXT NOT NULL DEFAULT 'application/octet-stream',
+              bytes           INTEGER NOT NULL DEFAULT 0,
+              sha256          TEXT NOT NULL DEFAULT '',
+              storage_path    TEXT NOT NULL,
+              visibility      TEXT NOT NULL DEFAULT 'private',
+              source          TEXT NOT NULL DEFAULT 'human_upload',
+              metadata_json   TEXT NOT NULL DEFAULT '{{}}',
+              created_by      INTEGER NOT NULL,
+              agent_id        TEXT NOT NULL DEFAULT '',
+              task_id         TEXT NOT NULL DEFAULT '',
+              expires_at      INTEGER,
+              retention_days  INTEGER NOT NULL DEFAULT 0,
+              created_at      INTEGER NOT NULL,
+              updated_at      INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_light_app_artifacts_app "
+            "ON light_app_artifacts(app_id, created_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_light_app_artifacts_row "
+            "ON light_app_artifacts(app_id, table_key, row_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_light_app_artifacts_expiry "
+            "ON light_app_artifacts(expires_at)"
+        )
+
+
 def _ensure_light_app_external_write_schema(db: DatabasePool) -> None:
     """Add v52 extension columns and the operation ledger idempotently."""
     if not _table_exists(db, "light_app_services"):
@@ -3646,6 +3700,16 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
         with db.connect() as conn:
             conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
+    if version == 53:
+        _ensure_light_app_render_schema(db)
+        with db.connect() as conn:
+            conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
+    if version == 54:
+        _ensure_light_app_artifacts_schema(db)
+        with db.connect() as conn:
+            conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
     sql = path.read_text(encoding="utf-8")
     with db.connect() as conn:
         conn.executescript(sql)
@@ -3958,6 +4022,22 @@ def run_migrations(db: DatabasePool) -> None:
             continue
         if version == 52:
             _ensure_light_app_external_write_schema(db)
+            with db.connect() as conn:
+                if db.dialect == "postgresql":
+                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
+                else:
+                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
+            continue
+        if version == 53:
+            _ensure_light_app_render_schema(db)
+            with db.connect() as conn:
+                if db.dialect == "postgresql":
+                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
+                else:
+                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
+            continue
+        if version == 54:
+            _ensure_light_app_artifacts_schema(db)
             with db.connect() as conn:
                 if db.dialect == "postgresql":
                     conn.execute("UPDATE _schema_version SET version = %s", (version,))

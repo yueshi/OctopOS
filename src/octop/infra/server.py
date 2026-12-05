@@ -802,6 +802,19 @@ class OctopServer:
         )
         external_event_worker.start()
 
+        from octop.infra.apps.artifact_sweeper import (  # noqa: PLC0415
+            ArtifactSweeper,
+            install_artifact_sweeper,
+        )
+
+        install_artifact_sweeper(
+            cron_mgr,
+            ArtifactSweeper(
+                services=lambda: self.services,
+                workspaces=registry,
+            ),
+        )
+
         self.app_runtime = AppRuntime(
             agent_registry=registry,
             gateway=gateway,

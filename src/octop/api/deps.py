@@ -50,7 +50,10 @@ _JWT_EXEMPT_PREFIXES = (
     "/api/hooks/",
 )
 # Same-origin media proxies: the short-lived scoped token is the credential.
-_JWT_EXEMPT_PATTERNS = (re.compile(r"^/api/apps/[^/]+/services/[^/]+/media/[^/]+$"),)
+_JWT_EXEMPT_PATTERNS = (
+    re.compile(r"^/api/apps/[^/]+/services/[^/]+/media/[^/]+$"),
+    re.compile(r"^/api/apps/[^/]+/artifacts/[^/]+/download/[^/]+$"),
+)
 _JWT_EXEMPT_EXACT = (
     "/api/health",
     "/api/auth/login",

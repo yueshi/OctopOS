@@ -17,6 +17,20 @@ export interface AppColumn {
   ref_label?: string | null;
 }
 
+export type RenderTier = "html2d" | "css3d" | "svg2.5d" | "webgl2" | "webgpu";
+
+export interface RenderProfile {
+  default?: RenderTier;
+  tiers?: RenderTier[];
+  fallback?: RenderTier;
+  engine?: { name: string; version: string };
+  quality?: Partial<
+    Record<"mobile" | "tablet" | "desktop", "low" | "medium" | "high">
+  >;
+  scene?: string;
+  assets?: string[];
+}
+
 export interface AppSummary {
   app_id: string;
   name: string;
@@ -35,6 +49,8 @@ export interface AppSummary {
   has_preview: boolean;
   /** Page capabilities; absent in older payloads (legacy all-on). */
   capabilities?: string[];
+  /** Render tier declaration; absent/empty means legacy html2d. */
+  render?: RenderProfile;
   previous_html_at?: number | null;
   created_at: number;
   updated_at: number;
@@ -517,6 +533,45 @@ export interface AppFile {
   name: string;
   path: string;
   size: number | null;
+}
+
+export interface AppArtifact {
+  artifact_id: string;
+  app_id: string;
+  table_key: string;
+  row_id: string;
+  kind: string;
+  name: string;
+  mime: string;
+  bytes: number;
+  sha256: string;
+  visibility: "private" | "app" | "public_link" | string;
+  source: string;
+  metadata: Record<string, unknown>;
+  created_by: number;
+  agent_id: string;
+  task_id: string;
+  expires_at: number | null;
+  retention_days: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AppArtifactUploadOptions {
+  kind?: string;
+  visibility?: "private" | "app" | "public_link";
+  tableKey?: string;
+  rowId?: string;
+  metadata?: Record<string, unknown>;
+  page?: boolean;
+}
+
+export interface AppArtifactListOptions {
+  kind?: string;
+  tableKey?: string;
+  rowId?: string;
+  visibility?: string;
+  limit?: number;
 }
 
 export interface AppRowMeta {
@@ -1011,7 +1066,8 @@ export const appsApi = {
   get: (appId: string) => request<AppDetail>(`/apps/${encodeId(appId)}`),
 
   /** Current viewer identity and effective app role (display snapshot only). */
-  viewer: (appId: string) => request<AppViewer>(`/apps/${encodeId(appId)}/viewer`),
+  viewer: (appId: string) =>
+    request<AppViewer>(`/apps/${encodeId(appId)}/viewer`),
 
   setCapabilities: (appId: string, capabilities: string[]) =>
     request<AppDetail>(`/apps/${encodeId(appId)}/capabilities`, {
@@ -1198,6 +1254,87 @@ export const appsApi = {
       form,
     );
   },
+
+  artifacts: (appId: string, options: AppArtifactListOptions = {}) => {
+    const params = new URLSearchParams();
+    if (options.kind) params.set("kind", options.kind);
+    if (options.tableKey) params.set("table_key", options.tableKey);
+    if (options.rowId) params.set("row_id", options.rowId);
+    if (options.visibility) params.set("visibility", options.visibility);
+    if (options.limit) params.set("limit", String(options.limit));
+    const query = params.toString();
+    return request<{ artifacts: AppArtifact[] }>(
+      `/apps/${encodeId(appId)}/artifacts${query ? `?${query}` : ""}`,
+    );
+  },
+
+  artifact: (appId: string, artifactId: string) =>
+    request<AppArtifact>(
+      `/apps/${encodeId(appId)}/artifacts/${encodeURIComponent(artifactId)}`,
+    ),
+
+  artifactDownload: (appId: string, artifactId: string) =>
+    requestBlob(
+      `/apps/${encodeId(appId)}/artifacts/${encodeURIComponent(
+        artifactId,
+      )}/download`,
+    ),
+
+  uploadArtifact: (
+    appId: string,
+    file: File,
+    options: AppArtifactUploadOptions = {},
+  ) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("kind", options.kind ?? "file");
+    form.append("visibility", options.visibility ?? "private");
+    if (options.tableKey) form.append("table_key", options.tableKey);
+    if (options.rowId) form.append("row_id", options.rowId);
+    if (options.metadata) {
+      form.append("metadata", JSON.stringify(options.metadata));
+    }
+    const page = options.page === true ? "?page=true" : "";
+    return requestUpload<AppArtifact>(
+      `/apps/${encodeId(appId)}/artifacts${page}`,
+      form,
+    );
+  },
+
+  deleteArtifact: (appId: string, artifactId: string) =>
+    request<{ deleted: string }>(
+      `/apps/${encodeId(appId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      { method: "DELETE" },
+    ),
+
+  scene: (appId: string) =>
+    request<{ scene: Record<string, unknown> | null; bytes: number }>(
+      `/apps/${encodeId(appId)}/scene`,
+    ),
+
+  saveScene: (appId: string, scene: Record<string, unknown>) =>
+    request<{ scene: Record<string, unknown> | null; bytes: number }>(
+      `/apps/${encodeId(appId)}/scene`,
+      { method: "PUT", body: JSON.stringify({ scene }) },
+    ),
+
+  previewScene: (
+    appId: string,
+    options: {
+      scene?: Record<string, unknown>;
+      width?: number;
+      height?: number;
+    } = {},
+  ) =>
+    requestBlob(`/apps/${encodeId(appId)}/scene/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scene: options.scene ?? null,
+        width: options.width ?? 1200,
+        height: options.height ?? 800,
+      }),
+    }),
 
   files: (appId: string) =>
     request<{ files: AppFile[] }>(`/apps/${encodeId(appId)}/files`),

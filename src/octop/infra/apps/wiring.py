@@ -33,6 +33,7 @@ def build_app_service(
         access_repo=repos.app_access_repo,
         access_code_repo=repos.app_access_code_repo,
         binding_repo=repos.app_binding_repo,
+        artifact_repo=repos.app_artifact_repo,
         service_repo=repos.app_service_repo,
         service_operation_repo=repos.app_service_operation_repo,
         extension_http_transport=extension_http_transport,

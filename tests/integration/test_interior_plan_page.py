@@ -250,6 +250,55 @@ def test_iso_view_renders_walls_furniture_and_rotates(browser: Any) -> None:
     assert back_to_plan
 
 
+def test_3d_view_mounts_scene_and_disposes_on_exit(browser: Any) -> None:
+    html = TEMPLATE.read_text(encoding="utf-8")
+    page_html = html.replace("<script>", STUB_SDK + "<script>", 1)
+
+    page = browser.new_page()
+    try:
+        page.set_content(page_html)
+        page.wait_for_function("document.querySelectorAll('#plan line').length > 0")
+        page.evaluate(
+            """
+            window.__scene = null;
+            window.__disposed = false;
+            octopApp.engine = {
+              THREE: {},
+              mount: function (canvas, scene) {
+                window.__scene = scene;
+                return Promise.resolve({});
+              },
+              dispose: function () { window.__disposed = true; }
+            };
+            """
+        )
+        page.click("#btn3dView")
+        page.wait_for_function("window.__scene !== null")
+        title = page.inner_text("#planTitle")
+        visible = page.evaluate(
+            "!document.getElementById('three').classList.contains('hidden')"
+            " && document.getElementById('plan').classList.contains('hidden')"
+            " && document.getElementById('iso').classList.contains('hidden')"
+        )
+        nodes = page.evaluate("window.__scene.nodes.length")
+        bindings = page.evaluate("window.__scene.bindings.length")
+
+        page.click("#btnPlanView")
+        disposed = page.evaluate("window.__disposed")
+        back_to_plan = page.evaluate(
+            "!document.getElementById('plan').classList.contains('hidden')"
+        )
+    finally:
+        page.close()
+
+    assert title == "3D 视图"
+    assert visible
+    assert nodes >= 3
+    assert bindings >= 2
+    assert disposed
+    assert back_to_plan
+
+
 def test_mobile_layout_uses_tabs_without_page_overflow(browser: Any) -> None:
     """The workbench must stay usable on a 390px phone without sideways scroll."""
     html = TEMPLATE.read_text(encoding="utf-8")

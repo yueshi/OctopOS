@@ -1,9 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { webcrypto } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 import path from "path";
+
+// The MiniApp SDK is single-sourced from the Python package; the dev server
+// must be allowed to read `../src/octop/infra/apps/app_sdk.js`.
+const REPO_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
 
 // serialize-javascript@7 (pulled in by vite-plugin-pwa → @rollup/plugin-terser)
 // expects Web Crypto globals during `vite build`. Node <19 does not define them.
@@ -335,6 +343,9 @@ export default defineConfig(({ mode }) => {
       host: "0.0.0.0",
       port: devServerPort,
       allowedHosts: true,
+      fs: {
+        allow: [path.resolve(REPO_ROOT, "dashboard"), REPO_ROOT],
+      },
       // NEVER default to `hmr: false` — Vite still injects @vite/client and a
       // failed WS then triggers location.reload() loops. Pin clientPort so
       // Safari on privileged ports (e.g. :80 via VITE_DEV_PORT) does not build

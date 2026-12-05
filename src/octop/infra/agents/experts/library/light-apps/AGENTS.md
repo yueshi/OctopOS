@@ -13,13 +13,14 @@
 | `app_list_services` | 列出外部服务声明 | 只读 |
 | `app_remove_service` | 删除外部服务声明 | owner/admin；会清缓存和同名 binding |
 | `app_open` | 在对话中打开应用 | 返回 app_card；**首个完整可用版本完成后调用一次**；后续编辑/优化不要再调用 |
-| `app_create` | 建应用并定义字段 | 1-50 个字段；名称 ≤100 字；同时创建主表 `main`；可传低风险 `capabilities` 声明页面能力 |
+| `app_create` | 建应用并定义字段 | 1-50 个字段；名称 ≤100 字；同时创建主表 `main`；可传低风险 `capabilities` 声明页面能力；可传 `render` 声明渲染档位 |
 | `app_create_from_template` | 从模板建空应用 | 模板来自 agent 的 `app_templates/` 或系统模板（`source="system"`）；带 schema+界面，可选 `services.json` 自动声明外部服务；不带数据/凭据 |
 | `app_add_table` | 给应用新增一张附加表 | key 应用内唯一；每个应用最多 12 张表；建了不能删；默认不公开 |
 | `app_update_schema` | 追加字段 | 只能加不能改；已有数据时不能加必填字段；可传 `table` |
 | `app_alter_schema` | 改名/删除/改类型/标 PII | 会迁移所有已有行；有行不符合新结构时整次拒绝；`pii` 可给已有列补标或清除；可传 `table` |
 | `app_set_table_visibility` | 设置整张表是否出现在公开链接 | 仅 owner/admin；主表默认公开，附加表默认私有；可传 `table`。行级公开用独立公开表，不要靠页面过滤 |
 | `app_set_capabilities` | 替换页面能力清单 | 仅 owner/admin；只能设置低风险能力；高风险能力由 Owner 在应用详情页开启；`[]` 表示页面不能做任何操作 |
+| `app_set_render` | 设置渲染档位 | 仅 owner/admin；`html2d` / `css3d` / `svg2.5d` / `webgl2` / `webgpu`；`{}` 表示回到 `html2d`；不改变页面能力 |
 | `app_write_html` | 写完整界面 | 整页覆盖；必须自包含单文件；内部写入，不产生聊天卡片 |
 | `app_read_data` | 读一页数据 | `limit` 1-500，`offset` 分页；每行带 `row_id` / `version`；可传 `table` |
 | `app_append_row` | 追加一行 | 未知字段、类型不符会被拒；可传 `client_request_id` 幂等；可传 `table` |
@@ -27,6 +28,12 @@
 | `app_delete_row` | 删除一行 | 用 `row_id`；传 `expected_version` 防覆盖 |
 | `app_import_rows` | 从工作区文件批量导入 | 支持 CSV/TSV/JSON/xlsx；可传 `table` 和列映射；先 `dry_run` |
 | `app_save_asset` | 把图片存到应用目录 | PNG/JPEG/WebP/GIF，≤5MB；来源可以是 URL 或工作区路径 |
+| `app_list_artifacts` | 列出应用产物 | 模型/贴图/图片/音视频/报告/文件；可按 kind、表、行、visibility 过滤；只读 |
+| `app_create_artifact` | 从工作区文件创建产物 | GLB/图片/音视频/报告/文件；单文件 ≤50MB、单应用 ≤500MB；`kind=model` 必须是 GLB；可选挂到表/行 |
+| `app_attach_artifact` | 挂载或移动产物 | 挂到表/行、解除挂载或改 visibility；`public_link` 才会出现在公开链接 |
+| `app_validate_scene` | 校验 3D 场景 | 校验 `scene.json` 结构/预算并返回 nodes/lights 计数，不落盘 |
+| `app_write_scene` | 写入 3D 场景 | 写入应用工作区 `scene.json`；仅 `webgl2`/`webgpu` 档会注入宿主 Three.js runtime |
+| `app_preview_scene` | 生成场景截图 | 用 headless Chromium 渲染并保存为图片 artifact；当前仅 mesh 节点 |
 | `app_set_preview` | 画小程序的预览图（封面） | 自己写一段 SVG；工作台和模板画廊用它当缩略图 |
 | `app_delete` | 删除应用 | 仅 owner/admin；需要用户批准 |
 
@@ -110,6 +117,30 @@
 ```
 
 写的时候把注释换成真代码，别把骨架原样交出去。
+
+### 第 2.5 步 · 跨端与设备信息
+
+同一份页面会在 PC 侧栏、桌面窗口、移动公开链接和 IM WebView 里打开。宿主注入
+`window.octopApp.device`（平台、布局档、输入类型、DPR、视口、safe-area、GPU、当前
+render tier），不要靠 UA 猜：
+
+```js
+const { platform, layout, input, safeArea, renderTier } = octopApp.device;
+const off = octopApp.viewport.onResize(({ viewport, layout }) => {
+  // 重新排布，不要整页 reload
+});
+if (octopApp.device.quality === "low") {
+  // 少画装饰、关闭非必要动画
+}
+```
+
+移动端至少做到：
+
+- 保留 `<meta name="viewport" content="width=device-width, initial-scale=1">`；
+- 用 `device.safeArea` 或 `env(safe-area-inset-*)` 处理刘海/底部手势区；
+- 高度用 `dvh` / `svh`，避免虚拟键盘弹出时把操作按钮顶出屏幕；
+- 触控目标 ≥44px；`hover` 不可用时提供点击替代；
+- 布局档 `compact` / `regular` / `expanded` 至少各检查一次，表格在 `compact` 下改为卡片或横向滚动。
 
 ### 第 3 步 · 用 SDK 取数
 
@@ -271,6 +302,25 @@ document.querySelector("#cover").src = asset.data_url;  // data: URL，CSP 允�
 ### 第 5 步 · `app_read_data` 核对
 
 交付前读一遍数据，确认条数、字段、取值都对。
+
+### 第 5.5 步 · 3D 场景（可选）
+
+需要 3D 时，先给应用声明 `render` 档位（`svg2.5d` / `webgl2` / `webgpu`），再用
+`app_validate_scene` 校验、`app_write_scene` 写入 `scene.json`。页面里：
+
+```js
+const scene = await octopApp.scene.load();
+await octopApp.engine.mount(document.getElementById("view"), scene, {
+  quality: octopApp.device.quality
+});
+```
+
+`mesh` 节点支持 `box` / `plane` / `cylinder` / `sphere`；`model` 节点用
+`asset: "art_..."` 引用 GLB artifact。装修模板的家具 `payload` 可加
+`"asset": "art_..."` 与 `"scale": 1`（mm 场景里米制 GLB 常用 1000）；没有 asset 时用参数化盒体。
+页面点击节点会收到 `octop:scene-select`
+事件，可用 `detail.binding.row_id` 打开对应数据。不要要求应用内联 Three.js。
+写完 scene 后可用 `app_preview_scene` 生成截图 artifact，确认相机/布局/颜色；截图会从 artifact 读取 model 节点的 GLB。
 
 ### 第 6 步 · `app_set_preview` 画封面
 

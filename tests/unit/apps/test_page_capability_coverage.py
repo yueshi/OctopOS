@@ -15,6 +15,7 @@ from octop.infra.apps import capabilities as caps
 
 _ROOT = Path(__file__).resolve().parents[3]
 _FRAME = _ROOT / "dashboard" / "src" / "components" / "MiniAppFrame"
+_SDK_SOURCE = _ROOT / "src" / "octop" / "infra" / "apps" / "app_sdk.js"
 
 _SYSTEM_METHODS = {"systemQuery", "systemAction", "openManager"}
 _ALWAYS_ALLOWED = {"me"}
@@ -22,6 +23,10 @@ _ALWAYS_ALLOWED = {"me"}
 
 def _read(name: str) -> str:
     return (_FRAME / name).read_text(encoding="utf-8")
+
+
+def _sdk_source() -> str:
+    return _SDK_SOURCE.read_text(encoding="utf-8")
 
 
 def _cap_block(source: str) -> str:
@@ -52,7 +57,7 @@ def test_frontend_legacy_capabilities_match_backend() -> None:
 
 def test_every_sdk_bridge_call_has_a_capability() -> None:
     capabilities_source = _read("capabilities.ts")
-    sdk_source = _read("sdk.ts")
+    sdk_source = _sdk_source()
     mapped = set(
         re.findall(r"^\s+([A-Za-z]+):", _method_map_block(capabilities_source), re.MULTILINE)
     )
@@ -63,7 +68,7 @@ def test_every_sdk_bridge_call_has_a_capability() -> None:
 
 def test_capability_map_has_no_stale_entries() -> None:
     capabilities_source = _read("capabilities.ts")
-    sdk_source = _read("sdk.ts")
+    sdk_source = _sdk_source()
     mapped = set(
         re.findall(r"^\s+([A-Za-z]+):", _method_map_block(capabilities_source), re.MULTILINE)
     )

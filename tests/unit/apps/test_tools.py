@@ -20,12 +20,14 @@ from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo
+from octop.infra.db.repos.app_artifacts import LightAppArtifactRepo
 from octop.infra.db.repos.apps import LightAppRepo
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.services import RepoBundle
 from octop.infra.utils.ulid import new_ulid
+from tests.support.glb import minimal_glb
 
 COLUMNS: list[dict[str, object]] = [
     {"name": "title", "type": "string", "required": True},
@@ -87,6 +89,7 @@ def world(tmp_path: Path) -> World:
             secret_repo=SecretRepo(db),
             audit_repo=audit_repo,
             access_code_repo=AppAccessCodeRepo(db),
+            artifact_repo=LightAppArtifactRepo(db),
         ),
         agent_repo=agent_repo,
         agent_id=agent_id,
@@ -126,6 +129,7 @@ def test_build_app_tools_names(world: World) -> None:
         "app_alter_schema",
         "app_set_table_visibility",
         "app_set_capabilities",
+        "app_set_render",
         "app_write_html",
         "app_read_data",
         "app_append_row",
@@ -133,6 +137,12 @@ def test_build_app_tools_names(world: World) -> None:
         "app_delete_row",
         "app_import_rows",
         "app_save_asset",
+        "app_list_artifacts",
+        "app_create_artifact",
+        "app_attach_artifact",
+        "app_validate_scene",
+        "app_write_scene",
+        "app_preview_scene",
         "app_set_preview",
         "app_integration_list",
         "app_integration_health",
@@ -218,6 +228,7 @@ async def test_tool_capabilities(world: World) -> None:
     tools = build_app_tools(world.service)
     create = _tool_by_name(tools, "app_create")
     set_capabilities = _tool_by_name(tools, "app_set_capabilities")
+    set_render = _tool_by_name(tools, "app_set_render")
 
     with _configurable(agent_id=world.agent_id, user=str(world.alice_id)):
         created = json.loads(
@@ -231,6 +242,35 @@ async def test_tool_capabilities(world: World) -> None:
         )
         app_id = created["app_id"]
         assert created["capabilities"] == ["chat.compose", "data.read"]
+
+        rendered = json.loads(
+            await create.ainvoke(
+                {
+                    "name": "3D app",
+                    "columns": COLUMNS,
+                    "render": {
+                        "default": "svg2.5d",
+                        "tiers": ["html2d", "svg2.5d"],
+                        "fallback": "html2d",
+                    },
+                }
+            )
+        )
+        assert rendered["render"]["default"] == "svg2.5d"
+
+        updated_render = json.loads(
+            await set_render.ainvoke(
+                {
+                    "app_id": app_id,
+                    "render": {
+                        "default": "html2d",
+                        "tiers": ["html2d", "svg2.5d"],
+                        "fallback": "html2d",
+                    },
+                }
+            )
+        )
+        assert updated_render["render"]["default"] == "html2d"
 
         updated = json.loads(
             await set_capabilities.ainvoke({"app_id": app_id, "capabilities": ["data.read"]})
@@ -663,6 +703,99 @@ async def test_tool_save_asset_from_workspace_file(world: World) -> None:
     assert out["name"] == "cover.png"
     assert out["size"] == len(png)
     assert out["usage"] == 'octopApp.asset("cover.png")'
+
+
+async def test_tool_artifact_create_list_and_attach(world: World) -> None:
+    tools = build_app_tools(world.service)
+    create = _tool_by_name(tools, "app_create")
+    append = _tool_by_name(tools, "app_append_row")
+    create_artifact = _tool_by_name(tools, "app_create_artifact")
+    list_artifacts = _tool_by_name(tools, "app_list_artifacts")
+    attach_artifact = _tool_by_name(tools, "app_attach_artifact")
+
+    workspace = world.service._workspaces.workspace_for_agent(world.agent_id)
+    assert workspace is not None
+    glb = minimal_glb()
+    await workspace.aupload_bytes("inbound/scene.glb", glb)
+
+    with _configurable(agent_id=world.agent_id, user=str(world.alice_id)):
+        app_id = json.loads(await create.ainvoke({"name": "Tracker", "columns": COLUMNS}))["app_id"]
+        row = json.loads(
+            await append.ainvoke({"app_id": app_id, "row": {"title": "A", "status": "new"}})
+        )
+        created = json.loads(
+            await create_artifact.ainvoke(
+                {
+                    "app_id": app_id,
+                    "source": "inbound/scene.glb",
+                    "kind": "model",
+                    "table": "main",
+                    "row_id": row["row_id"],
+                    "metadata": {"triangles": 12},
+                }
+            )
+        )
+        assert created["artifact_id"].startswith("art_")
+        assert created["mime"] == "model/gltf-binary"
+        assert created["table_key"] == "main"
+        assert created["row_id"] == row["row_id"]
+        assert created["metadata"]["triangles"] == 12
+        assert created["metadata"]["vertices"] == 3
+
+        listed = json.loads(await list_artifacts.ainvoke({"app_id": app_id, "kind": "model"}))
+        assert [item["artifact_id"] for item in listed["artifacts"]] == [created["artifact_id"]]
+
+        attached = json.loads(
+            await attach_artifact.ainvoke(
+                {
+                    "app_id": app_id,
+                    "artifact_id": created["artifact_id"],
+                    "visibility": "public_link",
+                }
+            )
+        )
+    assert attached["visibility"] == "public_link"
+    assert attached["table_key"] == ""
+    assert attached["row_id"] == ""
+
+
+async def test_tool_preview_scene_stores_png_artifact(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_preview(
+        row: object,
+        scene: object,
+        *,
+        width: int = 1200,
+        height: int = 800,
+        assets: object = None,
+    ) -> bytes:
+        assert width == 640 and height == 480
+        return b"\x89PNG\r\n\x1a\n"
+
+    monkeypatch.setattr(world.service, "render_scene_preview", fake_preview)
+    tools = build_app_tools(world.service)
+    create = _tool_by_name(tools, "app_create")
+    preview = _tool_by_name(tools, "app_preview_scene")
+    scene = {
+        "version": 1,
+        "nodes": [
+            {
+                "id": "box-1",
+                "type": "mesh",
+                "geometry": {"kind": "box", "size": [100, 100, 100]},
+            }
+        ],
+    }
+    with _configurable(agent_id=world.agent_id, user=str(world.alice_id)):
+        app_id = json.loads(await create.ainvoke({"name": "3D", "columns": COLUMNS}))["app_id"]
+        out = json.loads(
+            await preview.ainvoke({"app_id": app_id, "scene": scene, "width": 640, "height": 480})
+        )
+    assert out["artifact_id"].startswith("art_")
+    assert out["width"] == 640
+    assert out["height"] == 480
 
 
 async def test_tool_save_asset_rejects_hidden_paths(world: World) -> None:

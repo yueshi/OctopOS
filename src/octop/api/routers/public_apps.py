@@ -20,12 +20,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from PIL import Image, ImageDraw, ImageOps
 from pydantic import BaseModel, Field
 
+from octop.api.common.byte_range import artifact_response
 from octop.api.common.client_ip import resolve_client_ip
 from octop.api.deps import get_server
 from octop.api.routers.apps import _columns, _service
+from octop.infra.apps import render as app_render
 from octop.infra.apps.limits import public_slot
 from octop.infra.apps.models import MAIN_TABLE_KEY, PII_MASK, validate_html
 from octop.infra.apps.sandbox import APP_CSP, build_app_doc, build_wrapper_doc
+from octop.infra.apps.sdk import app_sdk_source, engine_assets_source
 from octop.infra.errors import ErrorCode, OctopError
 
 router = APIRouter(prefix="/public/apps")
@@ -70,6 +73,10 @@ class PublicAppOut(BaseModel):
     description: str
     html: str
     tables: list[dict[str, Any]]
+    render: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Render profile declared by the app; empty means legacy html2d.",
+    )
 
 
 class PublicServiceCallBody(BaseModel):
@@ -162,6 +169,7 @@ async def get_public_app(
         description=row.description,
         html=html,
         tables=tables,
+        render=app_render.parse_render_profile(row.render_json),
     )
     return JSONResponse(payload.model_dump(), headers=_NO_STORE)
 
@@ -290,6 +298,127 @@ async def get_public_asset(
     return Response(content=data, media_type=media_type, headers=_NO_STORE)
 
 
+class PublicSceneOut(BaseModel):
+    scene: dict[str, Any] | None = None
+
+
+@router.get(
+    "/{token}/scene",
+    response_model=PublicSceneOut,
+    summary="Read the public app 3D scene",
+    description="Returns the validated scene.json for a public link, if present.",
+)
+async def get_public_scene(
+    token: str,
+    _limit: None = Depends(_public_limit),
+    server: Any = Depends(get_server),
+) -> PublicSceneOut:
+    service, row = _public_app(server, token)
+    return PublicSceneOut(scene=await service.read_scene(row))
+
+
+class PublicArtifactOut(BaseModel):
+    artifact_id: str
+    app_id: str
+    table_key: str = ""
+    row_id: str = ""
+    kind: str
+    name: str
+    mime: str
+    bytes: int
+    sha256: str
+    visibility: str
+    source: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: int
+    updated_at: int
+
+
+class PublicArtifactListResponse(BaseModel):
+    artifacts: list[PublicArtifactOut]
+
+
+def _public_artifact_out(row: Any) -> PublicArtifactOut:
+    return PublicArtifactOut(
+        artifact_id=row.artifact_id,
+        app_id=row.app_id,
+        table_key=row.table_key,
+        row_id=row.row_id,
+        kind=row.kind,
+        name=row.name,
+        mime=row.mime,
+        bytes=row.bytes,
+        sha256=row.sha256,
+        visibility=row.visibility,
+        source=row.source,
+        metadata=row.metadata,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get(
+    "/{token}/artifacts",
+    response_model=PublicArtifactListResponse,
+    summary="List public app artifacts",
+    description=(
+        "Lists artifacts explicitly marked public_link and, when attached, only "
+        "those on tables exposed by the public link."
+    ),
+)
+async def list_public_artifacts(
+    token: str,
+    _limit: None = Depends(_public_limit),
+    server: Any = Depends(get_server),
+) -> PublicArtifactListResponse:
+    service, row = _public_app(server, token)
+    artifacts = service.list_public_artifacts(row)
+    return PublicArtifactListResponse(artifacts=[_public_artifact_out(item) for item in artifacts])
+
+
+@router.get(
+    "/{token}/artifacts/{artifact_id}",
+    response_model=PublicArtifactOut,
+    summary="Get public app artifact metadata",
+)
+async def get_public_artifact(
+    token: str,
+    artifact_id: str,
+    _limit: None = Depends(_public_limit),
+    server: Any = Depends(get_server),
+) -> PublicArtifactOut:
+    service, row = _public_app(server, token)
+    return _public_artifact_out(service.get_public_artifact(row, artifact_id))
+
+
+@router.get(
+    "/{token}/artifacts/{artifact_id}/download",
+    summary="Download a public app artifact",
+    description=(
+        "Streams an artifact explicitly marked public_link. The publication token "
+        "is the credential; attached artifacts must also be on a public table."
+    ),
+)
+async def download_public_artifact(
+    token: str,
+    artifact_id: str,
+    request: Request,
+    _limit: None = Depends(_public_limit),
+    server: Any = Depends(get_server),
+) -> Response:
+    service, row = _public_app(server, token)
+    artifact, data = await service.read_public_artifact(row, artifact_id)
+    return artifact_response(
+        data,
+        media_type=artifact.mime,
+        range_header=request.headers.get("range", ""),
+        headers={
+            **_NO_STORE,
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(artifact.name)}",
+        },
+    )
+
+
 @router.get(
     "/{token}/share.png",
     include_in_schema=False,
@@ -305,77 +434,35 @@ async def get_public_share_image(
     return Response(content=data, media_type="image/png", headers=_SHARE_HEADERS)
 
 
-_SDK = """
-(function () {
-  var pending = new Map();
-  var seq = 0;
-  function call(method, params) {
-    return new Promise(function (resolve, reject) {
-      var id = ++seq;
-      pending.set(id, { resolve: resolve, reject: reject });
-      parent.postMessage(
-        { source: "octop-app", type: "request", id: id, method: method, params: params || {} },
-        "*"
-      );
-    });
-  }
-  window.addEventListener("message", function (event) {
-    var data = event.data;
-    if (!data || data.source !== "octop-app-host") return;
-    var entry = pending.get(data.id);
-    if (!entry) return;
-    pending.delete(data.id);
-    if (data.ok) entry.resolve(data.data);
-    else entry.reject(new Error(data.error || "Request failed"));
-  });
-  window.octopApp = {
-    schema: function (table) { return call("schema", { table: table || null }); },
-    tables: function () { return call("tables"); },
-    listRows: function (options) { return call("rows", options || {}); },
-    me: function () {
-      return Promise.resolve({
-        permission: "view",
-        authenticated: false,
-        viewer: null,
-        is_owner: false
-      });
-    },
-    asset: function (name) { return call("asset", { name: name || "" }); },
-    service: function (name) {
-      return {
-        call: function (tool, args) {
-          return call("service", { name: name || "", tool: tool || "", args: args || {} });
-        }
-      };
-    },
-    appendRow: function () {
-      return Promise.reject(new Error("This is a read-only public link"));
-    },
-    updateRow: function () {
-      return Promise.reject(new Error("This is a read-only public link"));
-    },
-    updateRows: function () {
-      return Promise.reject(new Error("This is a read-only public link"));
-    },
-    deleteRow: function () {
-      return Promise.reject(new Error("This is a read-only public link"));
-    },
-    generate: function () {
-      return Promise.reject(new Error("This is a read-only public link"));
-    },
-    launchGame: function () {
-      return Promise.reject(new Error("This is a read-only public link"));
-    }
-  };
-})();
-"""
-
+# Keep the device/viewport/input/render surface in sync with
+# dashboard/src/components/MiniAppFrame/sdk.ts. The parity test in
+# tests/unit/apps/test_sandbox.py guards the shared subset until the SDK is
+# generated from one source.
 _CSP = APP_CSP
 
 
-def _with_head(html: str) -> str:
-    """Inject the app CSP, SDK and pre-script freeze into the app document."""
-    head = f'<meta http-equiv="Content-Security-Policy" content="{_CSP}"><script>{_SDK}</script>'
+def _with_head(html: str, render: dict[str, Any] | None = None) -> str:
+    """Inject the app CSP, render profile, single-source SDK and freeze."""
+    render_json = json.dumps(render or {}, ensure_ascii=False).replace("</", "<\\/")
+    sdk = app_sdk_source().replace("</script", "<\\/script")
+    profile = render or {}
+    tiers = profile.get("tiers") or [profile.get("default", "html2d")]
+    wants_3d = isinstance(tiers, list) and bool(
+        {"webgl2", "webgpu"}.intersection(str(item) for item in tiers)
+    )
+    engine = ""
+    if wants_3d:
+        three, runtime = engine_assets_source()
+        engine = (
+            f"<script>{three.replace('</script', '<\\/script')}</script>"
+            f"<script>{runtime.replace('</script', '<\\/script')}</script>"
+        )
+    head = (
+        f'<meta http-equiv="Content-Security-Policy" content="{_CSP}">'
+        f"<script>window.__OCTOP_PUBLIC__=true;"
+        f"window.__OCTOP_RENDER__={render_json};</script>"
+        f"{engine}<script>{sdk}</script>"
+    )
     return build_app_doc(html, head)
 
 
@@ -486,7 +573,7 @@ def _host_page(
     # The app runs inside the wrapper's own frame. The wrapper declares
     # `frame-src 'none'`, which is what stops the app from navigating itself
     # away and taking the bridge with it.
-    wrapper_doc = build_wrapper_doc(_with_head(app.html))
+    wrapper_doc = build_wrapper_doc(_with_head(app.html, app.render))
     # Escape "</" so a script tag inside the app cannot close the host script.
     wrapper_json = json.dumps(wrapper_doc).replace("</", "<\\/")
     token_json = json.dumps(token)
@@ -581,6 +668,41 @@ window.addEventListener("message", async function (event) {{
       if (!res.ok) throw new Error("HTTP " + res.status);
       const body = await res.json();
       reply({{ok: true, data: body.value}});
+    }} else if (data.method === "scene") {{
+      const res = await fetch("/api/public/apps/" + encodeURIComponent(token) + "/scene", {{cache: "no-store"}});
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const body = await res.json();
+      reply({{ok: true, data: body.scene}});
+    }} else if (data.method === "artifacts") {{
+      const params = new URLSearchParams();
+      const mapping = {{
+        kind: "kind",
+        table_key: "tableKey",
+        row_id: "rowId",
+        visibility: "visibility",
+        limit: "limit"
+      }};
+      for (const [queryKey, paramKey] of Object.entries(mapping)) {{
+        const value = data.params?.[paramKey];
+        if (value !== undefined && value !== null && value !== "") {{
+          params.set(queryKey, String(value));
+        }}
+      }}
+      const url = "/api/public/apps/" + encodeURIComponent(token) + "/artifacts" +
+        (params.toString() ? "?" + params.toString() : "");
+      const res = await fetch(url, {{cache: "no-store"}});
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      reply({{ok: true, data: await res.json()}});
+    }} else if (data.method === "artifactMeta") {{
+      const id = String(data.params?.artifactId || "");
+      const res = await fetch("/api/public/apps/" + encodeURIComponent(token) + "/artifacts/" + encodeURIComponent(id), {{cache: "no-store"}});
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      reply({{ok: true, data: await res.json()}});
+    }} else if (data.method === "artifact") {{
+      const id = String(data.params?.artifactId || "");
+      const res = await fetch("/api/public/apps/" + encodeURIComponent(token) + "/artifacts/" + encodeURIComponent(id) + "/download", {{cache: "no-store"}});
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      reply({{ok: true, data: await res.arrayBuffer()}});
     }} else if (data.method === "asset") {{
       const name = String(data.params?.name || "");
       const res = await fetch("/api/public/apps/" + encodeURIComponent(token) + "/assets/" + encodeURIComponent(name), {{cache: "no-store"}});
@@ -631,6 +753,7 @@ async def public_app_page(
         description=row.description,
         html=html,
         tables=tables,
+        render=app_render.parse_render_profile(row.render_json),
     )
     return HTMLResponse(
         _host_page(

@@ -34,6 +34,7 @@ class LightAppRow:
     data_bytes: int
     storage_version: int
     capabilities_json: str
+    render_json: str
     previous_html: str
     previous_html_at: int | None
     setup_plan_id: str | None
@@ -54,6 +55,7 @@ class LightAppRow:
             data_bytes=int(r["data_bytes"] or 0),
             storage_version=int(r["storage_version"] or 1),
             capabilities_json=str(r["capabilities_json"] or ""),
+            render_json=str(r["render_json"] or ""),
             previous_html=str(r["previous_html"] or ""),
             previous_html_at=(
                 int(r["previous_html_at"]) if r["previous_html_at"] is not None else None
@@ -338,6 +340,7 @@ class LightAppRepo:
         app_id: str | None = None,
         storage_version: int = 1,
         capabilities_json: str = "",
+        render_json: str = "",
         setup_plan_id: str | None = None,
     ) -> LightAppRow:
         if setup_plan_id:
@@ -350,8 +353,9 @@ class LightAppRepo:
             conn.execute(
                 "INSERT INTO light_apps("
                 "app_id, agent_id, owner_user_id, name, description, row_count, "
-                "storage_version, capabilities_json, setup_plan_id, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
+                "storage_version, capabilities_json, render_json, setup_plan_id, "
+                "created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
                 (
                     app_id,
                     agent_id,
@@ -360,6 +364,7 @@ class LightAppRepo:
                     description,
                     storage_version,
                     capabilities_json,
+                    render_json,
                     setup_plan_id,
                     ts,
                     ts,
@@ -1171,6 +1176,13 @@ class LightAppRepo:
             conn.execute(
                 "UPDATE light_apps SET capabilities_json = ?, updated_at = ? WHERE app_id = ?",
                 (capabilities_json, now_ts(), app_id),
+            )
+
+    def set_render(self, app_id: str, render_json: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE light_apps SET render_json = ?, updated_at = ? WHERE app_id = ?",
+                (render_json, now_ts(), app_id),
             )
 
     def set_previous_html(self, app_id: str, html: str, saved_at: int) -> None:

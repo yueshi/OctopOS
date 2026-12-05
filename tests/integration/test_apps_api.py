@@ -18,6 +18,7 @@ from octop.infra.apps.service import AppService, ServiceMediaStream
 from octop.infra.apps.wiring import build_app_service
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.server import OctopServer
+from tests.support.glb import minimal_glb
 
 COLUMNS: list[dict[str, object]] = [
     {"name": "title", "type": "string", "required": True},
@@ -41,6 +42,7 @@ async def _create_app(
     *,
     capabilities: list[str] | None = None,
     columns: list[dict[str, object]] | None = None,
+    render: dict[str, object] | None = None,
 ) -> str:
     assert srv.services is not None
     owner = srv.services.user_repo.get_by_username(username)
@@ -52,6 +54,7 @@ async def _create_app(
         description="things",
         columns=columns or COLUMNS,
         capabilities=capabilities,
+        render=render,
     )
     return row.app_id
 
@@ -155,6 +158,245 @@ async def test_owner_app_flow(
     r = await client.get(f"/api/apps/{app_id}", headers=alice_auth)
     assert r.status_code == 404
     assert r.json()["error"]["code"] == "APP_NOT_FOUND"
+
+
+async def test_render_profile_api(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    profile = {
+        "default": "svg2.5d",
+        "tiers": ["html2d", "svg2.5d"],
+        "fallback": "html2d",
+    }
+    app_id = await _create_app(srv, agent_id, "alice", render=profile)
+
+    r = await client.get("/api/apps", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["apps"][0]["render"] == profile
+
+    r = await client.get(f"/api/apps/{app_id}", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["render"] == profile
+
+    updated = {
+        "default": "webgl2",
+        "tiers": ["html2d", "webgl2"],
+        "fallback": "html2d",
+        "engine": {"name": "three", "version": "0.180.0"},
+    }
+    r = await client.patch(
+        f"/api/apps/{app_id}",
+        headers=alice_auth,
+        json={"render": updated},
+    )
+    assert r.status_code == 200
+    assert r.json()["render"] == updated
+
+    r = await client.patch(
+        f"/api/apps/{app_id}",
+        headers=alice_auth,
+        json={"render": {"default": "native3d", "tiers": ["html2d"]}},
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "APP_RENDER_INVALID"
+
+    r = await client.patch(
+        f"/api/apps/{app_id}",
+        headers=alice_auth,
+        json={"render": {}},
+    )
+    assert r.status_code == 200
+    assert r.json()["render"] == {}
+
+
+async def test_artifact_api_upload_list_download_delete(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    service = _service(srv)
+    _index, data_row = await service.append_row_record(
+        service.get(app_id), {"title": "A", "status": "new"}
+    )
+    glb = minimal_glb()
+
+    r = await client.post(
+        f"/api/apps/{app_id}/artifacts",
+        headers=alice_auth,
+        files={"file": ("scene.glb", glb, "model/gltf-binary")},
+        data={
+            "kind": "model",
+            "visibility": "app",
+            "table_key": "main",
+            "row_id": data_row.row_id,
+            "metadata": '{"triangles": 12}',
+        },
+    )
+    assert r.status_code == 201, r.text
+    artifact = r.json()
+    artifact_id = artifact["artifact_id"]
+    assert artifact["kind"] == "model"
+    assert artifact["mime"] == "model/gltf-binary"
+    assert artifact["metadata"]["triangles"] == 12
+    assert artifact["metadata"]["vertices"] == 3
+    assert artifact["table_key"] == "main"
+    assert artifact["row_id"] == data_row.row_id
+
+    r = await client.get(f"/api/apps/{app_id}/artifacts", headers=alice_auth)
+    assert r.status_code == 200
+    assert [item["artifact_id"] for item in r.json()["artifacts"]] == [artifact_id]
+
+    r = await client.get(f"/api/apps/{app_id}/artifacts/{artifact_id}", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["name"] == "scene.glb"
+
+    r = await client.get(
+        f"/api/apps/{app_id}/artifacts/{artifact_id}/download",
+        headers=alice_auth,
+    )
+    assert r.status_code == 200
+    assert r.content == glb
+    assert r.headers["content-type"].startswith("model/gltf-binary")
+    assert "scene.glb" in r.headers["content-disposition"]
+
+    r = await client.get(
+        f"/api/apps/{app_id}/artifacts/{artifact_id}/download",
+        headers={**alice_auth, "Range": "bytes=0-3"},
+    )
+    assert r.status_code == 206
+    assert r.content == glb[:4]
+    assert r.headers["content-range"] == f"bytes 0-3/{len(glb)}"
+
+    r = await client.post(
+        f"/api/apps/{app_id}/artifacts/{artifact_id}/download-token",
+        headers=alice_auth,
+    )
+    assert r.status_code == 200, r.text
+    token_url = r.json()["url"]
+    r = await client.get(token_url)
+    assert r.status_code == 200
+    assert r.content == glb
+    r = await client.get(token_url, headers={"Range": "bytes=1-3"})
+    assert r.status_code == 206
+    assert r.content == glb[1:4]
+
+    r = await client.post(
+        f"/api/apps/{app_id}/artifacts",
+        headers=alice_auth,
+        files={"file": ("bad.txt", b"hello", "text/plain")},
+        data={"kind": "unknown"},
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "APP_ASSET_INVALID"
+
+    # A page upload needs asset.write; the safe default capabilities omit it.
+    r = await client.post(
+        f"/api/apps/{app_id}/artifacts?page=true",
+        headers=alice_auth,
+        files={"file": ("page.bin", b"page", "application/octet-stream")},
+    )
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_CAPABILITY_DENIED"
+
+    r = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "view"}]},
+    )
+    assert r.status_code == 200
+    r = await client.get(
+        f"/api/apps/{app_id}/artifacts/{artifact_id}/download",
+        headers=bob_auth,
+    )
+    assert r.status_code == 200
+    r = await client.post(
+        f"/api/apps/{app_id}/artifacts",
+        headers=bob_auth,
+        files={"file": ("bob.bin", b"bob", "application/octet-stream")},
+    )
+    assert r.status_code == 403
+
+    # An edit_data collaborator may upload, but only the owner/edit_structure
+    # can mark an artifact public.
+    r = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "edit_data"}]},
+    )
+    assert r.status_code == 200
+    r = await client.post(
+        f"/api/apps/{app_id}/artifacts",
+        headers=bob_auth,
+        files={"file": ("bob-public.bin", b"bob", "application/octet-stream")},
+        data={"visibility": "public_link"},
+    )
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_ASSET_FORBIDDEN"
+
+    r = await client.delete(
+        f"/api/apps/{app_id}/artifacts/{artifact_id}",
+        headers=alice_auth,
+    )
+    assert r.status_code == 200
+    assert r.json() == {"deleted": artifact_id}
+    r = await client.get(f"/api/apps/{app_id}/artifacts/{artifact_id}", headers=alice_auth)
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "APP_ASSET_NOT_FOUND"
+
+
+async def test_scene_api(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    scene = {
+        "version": 1,
+        "camera": {"type": "orbit", "target": [0, 0, 0], "distance": 8000},
+        "nodes": [
+            {
+                "id": "box-1",
+                "type": "mesh",
+                "geometry": {"kind": "box", "size": [100, 200, 300]},
+            }
+        ],
+    }
+
+    r = await client.put(
+        f"/api/apps/{app_id}/scene",
+        headers=alice_auth,
+        json={"scene": scene},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["scene"]["nodes"][0]["id"] == "box-1"
+    assert r.json()["bytes"] > 0
+
+    r = await client.get(f"/api/apps/{app_id}/scene", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["scene"]["nodes"][0]["geometry"]["kind"] == "box"
+
+    r = await client.put(
+        f"/api/apps/{app_id}/scene",
+        headers=alice_auth,
+        json={"scene": {"version": 2, "nodes": []}},
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "APP_ASSET_INVALID"
+
+    r = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "view"}]},
+    )
+    assert r.status_code == 200
+    r = await client.get(f"/api/apps/{app_id}/scene", headers=bob_auth)
+    assert r.status_code == 200
+    r = await client.put(
+        f"/api/apps/{app_id}/scene",
+        headers=bob_auth,
+        json={"scene": scene},
+    )
+    assert r.status_code == 403
 
 
 async def test_sharing_grants_view_then_edit_data(
@@ -1488,7 +1730,12 @@ async def test_public_link_is_read_only_and_revocable(
     env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
 ) -> None:
     client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
-    app_id = await _create_app(srv, agent_id, "alice")
+    render = {
+        "default": "svg2.5d",
+        "tiers": ["html2d", "svg2.5d"],
+        "fallback": "html2d",
+    }
+    app_id = await _create_app(srv, agent_id, "alice", render=render)
     service = _service(srv)
     row = service.get(app_id)
     await service.append_row(row, {"title": "A", "status": "new"})
@@ -1515,6 +1762,7 @@ async def test_public_link_is_read_only_and_revocable(
     assert r.status_code == 200, r.text
     assert r.json()["name"] == "Tracker"
     assert "Public" in r.json()["html"]
+    assert r.json()["render"] == render
 
     r = await client.get(f"/api/public/apps/{token}/rows")
     assert r.status_code == 200, r.text
@@ -1523,6 +1771,9 @@ async def test_public_link_is_read_only_and_revocable(
     r = await client.get(f"/p/{token}")
     assert r.status_code == 200
     assert "octopApp" in r.text
+    assert "__OCTOP_RENDER__" in r.text
+    assert "__OCTOP_PUBLIC__" in r.text
+    assert "svg2.5d" in r.text
     assert 'property="og:title"' in r.text
     assert 'property="og:image"' in r.text
     assert 'name="description"' in r.text
@@ -1553,6 +1804,71 @@ async def test_public_link_is_read_only_and_revocable(
     r = await client.get(f"/api/apps/{app_id}/publication", headers=alice_auth)
     assert r.json()["active"] is False
     assert r.json()["url"] is None
+
+
+async def test_public_link_artifacts_require_explicit_public_visibility(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    service = _service(srv)
+    await service.write_html(
+        service.get(app_id),
+        "<!doctype html><html><body>Public artifacts</body></html>",
+    )
+    glb = minimal_glb()
+    private = await client.post(
+        f"/api/apps/{app_id}/artifacts",
+        headers=alice_auth,
+        files={"file": ("private.glb", glb, "model/gltf-binary")},
+        data={"kind": "model", "visibility": "private"},
+    )
+    assert private.status_code == 201, private.text
+    public = await client.post(
+        f"/api/apps/{app_id}/artifacts",
+        headers=alice_auth,
+        files={"file": ("public.glb", glb, "model/gltf-binary")},
+        data={"kind": "model", "visibility": "public_link", "table_key": "main"},
+    )
+    assert public.status_code == 201, public.text
+    public_id = public.json()["artifact_id"]
+
+    r = await client.post(
+        f"/api/apps/{app_id}/publication",
+        headers=alice_auth,
+        json={"ttl_days": 0},
+    )
+    assert r.status_code == 200, r.text
+    token = r.json()["token"]
+
+    r = await client.get(f"/api/public/apps/{token}/artifacts")
+    assert r.status_code == 200
+    assert [item["artifact_id"] for item in r.json()["artifacts"]] == [public_id]
+
+    r = await client.get(f"/api/public/apps/{token}/artifacts/{public_id}")
+    assert r.status_code == 200
+    assert r.json()["name"] == "public.glb"
+
+    r = await client.get(f"/api/public/apps/{token}/artifacts/{public_id}/download")
+    assert r.status_code == 200
+    assert r.content == glb
+    r = await client.get(
+        f"/api/public/apps/{token}/artifacts/{public_id}/download",
+        headers={"Range": "bytes=0-3"},
+    )
+    assert r.status_code == 206
+    assert r.content == glb[:4]
+
+    private_id = private.json()["artifact_id"]
+    r = await client.get(f"/api/public/apps/{token}/artifacts/{private_id}")
+    assert r.status_code == 404
+    r = await client.get(f"/api/public/apps/{token}/artifacts/{private_id}/download")
+    assert r.status_code == 404
+
+    r = await client.delete(f"/api/apps/{app_id}/publication", headers=alice_auth)
+    assert r.status_code == 200
+    r = await client.get(f"/api/public/apps/{token}/artifacts")
+    assert r.status_code == 404
 
 
 async def test_publication_status_hides_link_from_collaborators(

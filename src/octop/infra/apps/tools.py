@@ -12,6 +12,7 @@ from pydantic import Field
 
 from octop.infra.agents.tool_scope import current_tool_context, current_tool_scope
 from octop.infra.apps import capabilities as app_capabilities
+from octop.infra.apps import render as app_render
 from octop.infra.apps.access import Action, Decision
 from octop.infra.apps.host_policy import HostPolicyService
 from octop.infra.apps.im_guard import tool_source_is_im
@@ -23,6 +24,7 @@ from octop.infra.apps.integration_ops import (
 from octop.infra.apps.members import AppMemberService
 from octop.infra.apps.models import MAIN_TABLE_KEY
 from octop.infra.apps.pii import detect_text_pii, find_unmarked_pii
+from octop.infra.apps.scene import validate_scene
 from octop.infra.apps.service import (
     FILE_PREVIEW,
     MAX_ASSET_BYTES,
@@ -32,6 +34,7 @@ from octop.infra.apps.service import (
 )
 from octop.infra.apps.tasks import AppTaskService
 from octop.infra.apps.wiring import build_ingress_service, build_webhook_service
+from octop.infra.db.repos.app_artifacts import LightAppArtifactRow
 from octop.infra.db.repos.apps import LightAppRow
 from octop.infra.db.services import RepoBundle
 
@@ -56,6 +59,7 @@ APP_TOOL_NAMES: tuple[str, ...] = (
     "app_alter_schema",
     "app_set_table_visibility",
     "app_set_capabilities",
+    "app_set_render",
     "app_write_html",
     "app_read_data",
     "app_append_row",
@@ -63,6 +67,12 @@ APP_TOOL_NAMES: tuple[str, ...] = (
     "app_delete_row",
     "app_import_rows",
     "app_save_asset",
+    "app_list_artifacts",
+    "app_create_artifact",
+    "app_attach_artifact",
+    "app_validate_scene",
+    "app_write_scene",
+    "app_preview_scene",
     "app_set_preview",
     "app_integration_list",
     "app_integration_health",
@@ -459,6 +469,26 @@ def _summary(row: LightAppRow) -> dict[str, Any]:
         "description": row.description,
         "row_count": row.row_count,
         "capabilities": app_capabilities.describe(row.capabilities_json),
+        "render": app_render.parse_render_profile(row.render_json),
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    }
+
+
+def _artifact_payload(row: LightAppArtifactRow) -> dict[str, Any]:
+    return {
+        "artifact_id": row.artifact_id,
+        "app_id": row.app_id,
+        "table_key": row.table_key,
+        "row_id": row.row_id,
+        "kind": row.kind,
+        "name": row.name,
+        "mime": row.mime,
+        "bytes": row.bytes,
+        "sha256": row.sha256,
+        "visibility": row.visibility,
+        "source": row.source,
+        "metadata": row.metadata,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
@@ -1366,6 +1396,17 @@ def build_app_tools(
                 )
             ),
         ] = None,
+        render: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description=(
+                    'Optional render profile, e.g. {"default": "html2d", '
+                    '"tiers": ["html2d", "svg2.5d"], "fallback": "html2d"}. '
+                    "Allowed tiers: html2d, css3d, svg2.5d, webgl2, webgpu. "
+                    "Omit for html2d."
+                )
+            ),
+        ] = None,
     ) -> str:
         try:
             agent_id, user_id = _tool_ctx()
@@ -1398,6 +1439,7 @@ def build_app_tools(
                 description=description,
                 columns=columns,
                 capabilities=selected,
+                render=render,
             )
             if is_admin and not service.is_agent_owner(agent_id, user_id):
                 service.audit_admin_override(
@@ -1565,6 +1607,35 @@ def build_app_tools(
             row = service.set_capabilities(
                 row, app_capabilities.validate_agent_settable(capabilities)
             )
+            return _ok(_summary(row))
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_set_render(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        render: Annotated[
+            dict[str, Any],
+            Field(
+                description=(
+                    "Complete render profile. Allowed tiers: html2d, css3d, svg2.5d, "
+                    'webgl2, webgpu. Example: {"default": "svg2.5d", '
+                    '"tiers": ["html2d", "svg2.5d"], "fallback": "html2d"}. '
+                    "Pass {} to return the app to legacy html2d."
+                )
+            ),
+        ],
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            row = _get_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "edit_structure",
+                action=Action.MANAGE_APP_SETTINGS,
+            )
+            row = await service.update_metadata(row, render=render)
             return _ok(_summary(row))
         except Exception as exc:
             return _err(exc)
@@ -2106,6 +2177,266 @@ def build_app_tools(
                     # Not a fetchable URL: the sandbox has no network. The page
                     # reads the asset through the SDK.
                     "usage": f'octopApp.asset("{stored}")',
+                }
+            )
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_list_artifacts(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        kind: Annotated[
+            str | None,
+            Field(
+                description="Filter by kind: model, texture, image, audio, video, report or file."
+            ),
+        ] = None,
+        table: Annotated[
+            str | None,
+            Field(description="Filter by attached table key."),
+        ] = None,
+        row_id: Annotated[
+            str | None,
+            Field(description="Filter by attached row id."),
+        ] = None,
+        visibility: Annotated[
+            str | None,
+            Field(description="Filter by private, app or public_link."),
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(description="Maximum artifacts to return (1-500)."),
+        ] = 100,
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            app = _get_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "view",
+                action=Action.VIEW_APP,
+            )
+            artifacts = service.list_artifacts(
+                app,
+                kind=kind,
+                table_key=table,
+                row_id=row_id,
+                visibility=visibility,
+                limit=limit,
+            )
+            return _ok({"artifacts": [_artifact_payload(item) for item in artifacts]})
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_create_artifact(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        source: Annotated[
+            str,
+            Field(
+                description=(
+                    "Workspace-relative path of the file to import, e.g. "
+                    "inbound/scene.glb or generated/sofa.glb."
+                )
+            ),
+        ],
+        name: Annotated[
+            str | None,
+            Field(description="Stored file name; defaults to the source file name."),
+        ] = None,
+        kind: Annotated[
+            str,
+            Field(description="model, texture, image, audio, video, report or file."),
+        ] = "file",
+        visibility: Annotated[
+            str,
+            Field(description="private, app or public_link."),
+        ] = "private",
+        table: Annotated[
+            str,
+            Field(description="Optional attached table key; pass with row_id."),
+        ] = "",
+        row_id: Annotated[
+            str,
+            Field(description="Optional attached row id; empty attaches to the app."),
+        ] = "",
+        metadata: Annotated[
+            dict[str, Any] | None,
+            Field(description="Optional artifact metadata, e.g. triangles or duration."),
+        ] = None,
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            app, decision = _resolve_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "edit_data",
+                action=Action.MANAGE_ASSETS,
+            )
+            if visibility == "public_link" and decision.role not in {
+                "owner",
+                "edit_structure",
+            }:
+                raise ValueError("only the app owner or an admin can publish an artifact")
+            data = await service.read_workspace_file(app.agent_id, source)
+            clean_name = (name or source.replace("\\", "/").rsplit("/", 1)[-1]).strip()
+            artifact = await service.upload_artifact(
+                app,
+                name=clean_name,
+                data=data,
+                created_by=user_id,
+                kind=kind,
+                visibility=visibility,
+                table_key=table,
+                row_id=row_id,
+                source="agent_generated",
+                metadata=metadata,
+            )
+            return _ok(_artifact_payload(artifact))
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_attach_artifact(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        artifact_id: Annotated[str, Field(description="Artifact id from app_list_artifacts.")],
+        table: Annotated[
+            str,
+            Field(description="Table key to attach to; empty detaches."),
+        ] = "",
+        row_id: Annotated[
+            str,
+            Field(description="Row id to attach to; empty detaches."),
+        ] = "",
+        visibility: Annotated[
+            str | None,
+            Field(description="Optional new visibility: private, app or public_link."),
+        ] = None,
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            app, decision = _resolve_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "edit_data",
+                action=Action.MANAGE_ASSETS,
+            )
+            if visibility == "public_link" and decision.role not in {
+                "owner",
+                "edit_structure",
+            }:
+                raise ValueError("only the app owner or an admin can publish an artifact")
+            artifact = service.attach_artifact(
+                app,
+                artifact_id,
+                table_key=table,
+                row_id=row_id,
+                visibility=visibility,
+            )
+            return _ok(_artifact_payload(artifact))
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_validate_scene(
+        scene: Annotated[
+            dict[str, Any],
+            Field(description="Declarative scene object with version, camera, lights and nodes."),
+        ],
+    ) -> str:
+        try:
+            normalized = validate_scene(scene)
+            return _ok(
+                {
+                    "valid": True,
+                    "nodes": len(normalized["nodes"]),
+                    "lights": len(normalized["lights"]),
+                    "interactions": len(normalized["interactions"]),
+                    "scene": normalized,
+                }
+            )
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_write_scene(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        scene: Annotated[
+            dict[str, Any],
+            Field(
+                description=(
+                    "Complete declarative scene. Use mesh nodes for boxes/planes/"
+                    "cylinders/spheres and model nodes with an artifact_id for GLB."
+                )
+            ),
+        ],
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            app = _get_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "edit_data",
+                action=Action.MANAGE_ASSETS,
+            )
+            size = await service.write_scene(app, scene)
+            normalized = await service.read_scene(app)
+            return _ok(
+                {
+                    "app_id": app.app_id,
+                    "size": size,
+                    "nodes": len(normalized["nodes"]) if normalized else 0,
+                }
+            )
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_preview_scene(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        scene: Annotated[
+            dict[str, Any] | None,
+            Field(description="Scene to preview; omit to use the stored scene.json."),
+        ] = None,
+        width: Annotated[int, Field(description="Preview width in pixels (240-1920).")] = 1200,
+        height: Annotated[int, Field(description="Preview height in pixels (240-1920).")] = 800,
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            app = _get_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "view",
+                action=Action.VIEW_APP,
+            )
+            payload = scene if scene is not None else await service.read_scene(app)
+            if payload is None:
+                raise ValueError("app has no scene.json")
+            png = await service.render_scene_preview(
+                app,
+                payload,
+                width=width,
+                height=height,
+            )
+            artifact = await service.upload_artifact(
+                app,
+                name="scene-preview.png",
+                data=png,
+                created_by=user_id,
+                kind="image",
+                source="agent_generated",
+                metadata={"scene_preview": True, "width": width, "height": height},
+            )
+            return _ok(
+                {
+                    "artifact_id": artifact.artifact_id,
+                    "bytes": len(png),
+                    "width": width,
+                    "height": height,
                 }
             )
         except Exception as exc:
@@ -2835,6 +3166,16 @@ def build_app_tools(
             ),
         ),
         StructuredTool.from_function(
+            coroutine=app_set_render,
+            name="app_set_render",
+            description=(
+                "Replace the app's render profile (default tier, tiers, fallback, "
+                "engine, quality, scene and assets). Use it after changing the UI, or "
+                "pass {} to return the app to legacy html2d. Allowed tiers: html2d, "
+                "css3d, svg2.5d, webgl2, webgpu."
+            ),
+        ),
+        StructuredTool.from_function(
             coroutine=app_write_html,
             name="app_write_html",
             description=(
@@ -2893,6 +3234,57 @@ def build_app_tools(
                 "page cannot load remote images, so covers have to be saved "
                 "here and shown through octopApp.asset(name). PNG, JPEG, WebP "
                 "or GIF, at most 5 MB."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_list_artifacts,
+            name="app_list_artifacts",
+            description=(
+                "List the app's artifacts (models, textures, images, audio, video, "
+                "reports and files) with metadata. Filter by kind, table, row or "
+                "visibility. Read-only."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_create_artifact,
+            name="app_create_artifact",
+            description=(
+                "Import a workspace file as an app artifact. Supports GLB models, "
+                "images/textures, audio, video, reports and generic files; limits are "
+                "50 MB per artifact and 500 MB per app. Use kind=model for GLB, "
+                "kind=image/texture for images. Optionally attach it to a table/row."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_attach_artifact,
+            name="app_attach_artifact",
+            description=(
+                "Attach an existing artifact to a table/row (or detach it) and "
+                "optionally change its visibility (private, app, public_link)."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_validate_scene,
+            name="app_validate_scene",
+            description=(
+                "Validate a declarative scene object before writing it. Returns the "
+                "normalized scene and node/light/interaction counts. Does not persist."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_write_scene,
+            name="app_write_scene",
+            description=(
+                "Validate and store the app's scene.json. The host runtime renders it "
+                "when the app declares webgl2/webgpu; model nodes reference artifact ids."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_preview_scene,
+            name="app_preview_scene",
+            description=(
+                "Render the stored scene.json (or a supplied scene) to PNG and store "
+                "the screenshot as an image artifact. Requires headless Chromium."
             ),
         ),
         StructuredTool.from_function(

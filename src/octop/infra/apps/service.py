@@ -40,7 +40,9 @@ from octop.infra.apps import access as app_access
 from octop.infra.apps import aggregate as app_aggregate
 from octop.infra.apps import capabilities as app_capabilities
 from octop.infra.apps import limits as app_limits
+from octop.infra.apps import render as app_render
 from octop.infra.apps import upload_sessions
+from octop.infra.apps.glb import validate_glb
 from octop.infra.apps.importer import parse_import_file
 from octop.infra.apps.inspect import detect_pii, inspect_file
 from octop.infra.apps.models import (
@@ -73,6 +75,7 @@ from octop.infra.apps.models import (
 from octop.infra.apps.pii import find_unmarked_pii
 from octop.infra.apps.pii import redact_text as redact_pii_text
 from octop.infra.apps.preview import PREVIEW_FILENAME, validate_preview_svg
+from octop.infra.apps.scene import parse_scene, validate_scene
 from octop.infra.apps.templates import (
     AGENT_SOURCE,
     SYSTEM_SOURCE,
@@ -84,6 +87,7 @@ from octop.infra.apps.templates import (
     read_system_template,
     read_system_template_auto_grant,
     read_system_template_capabilities,
+    read_system_template_render,
     read_system_template_services,
 )
 from octop.infra.apps.viewgen import render_html as render_view_html
@@ -104,6 +108,7 @@ from octop.infra.db.repos.app_access import (
     is_unique_violation,
 )
 from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo, AppAccessCodeRow
+from octop.infra.db.repos.app_artifacts import LightAppArtifactRepo, LightAppArtifactRow
 from octop.infra.db.repos.app_bindings import (
     BINDING_PROVIDERS,
     BUILTIN_BINDING_ID,
@@ -194,11 +199,24 @@ FILE_MANIFEST = "manifest.json"
 FILE_PENDING = ".pending.json"
 FILE_PREVIEW = PREVIEW_FILENAME
 """Cover image of an app, drawn by the agent as SVG."""
+FILE_SCENE = "scene.json"
+"""Declarative 3D scene rendered by the host runtime."""
 TABLES_DIR = "tables"
 STAGED_SUFFIX = ".new"
 ASSETS_DIR = "assets"
+ARTIFACTS_DIR = "artifacts"
 
 MAX_ASSET_BYTES = 5 * 1024 * 1024
+MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
+"""Largest single artifact (GLB, video, report, file)."""
+MAX_APP_ARTIFACT_BYTES = 500 * 1024 * 1024
+"""Per-app artifact budget; deployment-specific limits can lower it later."""
+MAX_ARTIFACT_METADATA_BYTES = 16 * 1024
+ARTIFACT_KINDS = frozenset({"model", "texture", "image", "audio", "video", "report", "file"})
+ARTIFACT_VISIBILITIES = frozenset({"private", "app", "public_link"})
+ARTIFACT_SOURCES = frozenset(
+    {"human_upload", "agent_generated", "task_output", "kernel", "service"}
+)
 
 MAX_FAILED_ROWS = 200
 """Largest per-row failure list returned by one import."""
@@ -211,6 +229,9 @@ MAX_BACKUP_BYTES = 64 * 1024 * 1024
 
 MAX_BACKUP_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
 """Cap on the expanded archive; guards against zip bombs."""
+
+BACKUP_ARTIFACT_BYTES = 32 * 1024 * 1024
+"""Artifact bytes included in one backup; larger sets keep metadata out too."""
 
 ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 """Asset file names: no path separators, no leading dot, no traversal."""
@@ -320,6 +341,9 @@ class AppRecord(Protocol):
     def capabilities_json(self) -> str: ...
 
     @property
+    def render_json(self) -> str: ...
+
+    @property
     def previous_html(self) -> str: ...
 
     @property
@@ -349,6 +373,7 @@ class AppView:
     updated_at: int
     has_preview: bool = False
     capabilities: tuple[str, ...] = ()
+    render: dict[str, Any] = field(default_factory=dict)
     previous_html_at: int | None = None
     agent_owner_user_id: int | None = None
 
@@ -496,6 +521,7 @@ SERVICE_PROVIDERS = ("connector", "external", "extension")
 SERVICE_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 SERVICE_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 SERVICE_MEDIA_TOKEN_TTL_SECONDS = 1800
+ARTIFACT_TOKEN_TTL_SECONDS = 1800
 SERVICE_OPERATION_TTL_SECONDS = 24 * 3600
 SERVICE_CONFIRMATION_TTL_SECONDS = 300
 SERVICE_CONFIRMATION_ROLES = frozenset({"app_owner", "run_owner", "admin"})
@@ -826,7 +852,9 @@ def _read_backup_zip(
     dict[str, tuple[str, bytes, bytes, bytes]],
     str | None,
     str | None,
+    str | None,
     list[tuple[str, bytes]],
+    list[tuple[dict[str, Any], bytes]],
 ]:
     """Read and validate a backup archive without touching the workspace."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -888,6 +916,12 @@ def _read_backup_zip(
                 html = read_entry(FILE_HTML).decode("utf-8")
             except UnicodeDecodeError:
                 raise ValueError("app.html is not valid UTF-8") from None
+        scene: str | None = None
+        if FILE_SCENE in names:
+            try:
+                scene = read_entry(FILE_SCENE).decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError("scene.json is not valid UTF-8") from None
         assets: list[tuple[str, bytes]] = []
         for name in names:
             if not name.startswith(f"{ASSETS_DIR}/"):
@@ -902,7 +936,27 @@ def _read_backup_zip(
                 preview = read_entry(FILE_PREVIEW).decode("utf-8")
             except UnicodeDecodeError:
                 raise ValueError("preview.svg is not valid UTF-8") from None
-    return manifest, tables, html, preview, assets
+        artifacts: list[tuple[dict[str, Any], bytes]] = []
+        raw_artifacts = manifest.get("artifacts")
+        if raw_artifacts is not None:
+            if not isinstance(raw_artifacts, list):
+                raise ValueError("manifest has an invalid artifacts entry")
+            seen: set[str] = set()
+            for item in raw_artifacts:
+                if not isinstance(item, dict):
+                    raise ValueError("manifest has an invalid artifact entry")
+                artifact_id = str(item.get("artifact_id") or "").strip()
+                name = str(item.get("name") or "").strip()
+                if not artifact_id.startswith("art_") or not ASSET_NAME_RE.match(name):
+                    raise ValueError("manifest has an invalid artifact entry")
+                if artifact_id in seen:
+                    raise ValueError(f"duplicate artifact: {artifact_id}")
+                seen.add(artifact_id)
+                artifact_name = f"{ARTIFACTS_DIR}/{artifact_id}/{name}"
+                if artifact_name not in names:
+                    raise ValueError(f"artifact {artifact_id} has no file")
+                artifacts.append((dict(item), read_entry(artifact_name)))
+    return manifest, tables, html, preview, scene, assets, artifacts
 
 
 def _rules_from_json(raw: str) -> dict[str, Any]:
@@ -1195,6 +1249,28 @@ def _sniff_asset_mime(data: bytes) -> str | None:
     return None
 
 
+def _sniff_artifact_mime(data: bytes) -> str:
+    """Sniff the artifact media type; never trust the client Content-Type."""
+    image = _sniff_asset_mime(data)
+    if image is not None:
+        return image
+    if data.startswith(b"glTF"):
+        return "model/gltf-binary"
+    if data.startswith(b"%PDF"):
+        return "application/pdf"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        return "video/mp4"
+    if data.startswith(b"ID3"):
+        return "audio/mpeg"
+    if data.startswith(b"OggS"):
+        return "audio/ogg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if data.startswith(b"PK\x03\x04"):
+        return "application/zip"
+    return "application/octet-stream"
+
+
 class AppService:
     def __init__(
         self,
@@ -1209,6 +1285,7 @@ class AppService:
         access_repo: AppAccessRequestRepo | None = None,
         access_code_repo: AppAccessCodeRepo | None = None,
         binding_repo: LightAppBindingRepo | None = None,
+        artifact_repo: LightAppArtifactRepo | None = None,
         service_repo: LightAppServiceRepo | None = None,
         service_operation_repo: LightAppServiceOperationRepo | None = None,
         extension_http_transport: httpx.AsyncBaseTransport | None = None,
@@ -1232,6 +1309,7 @@ class AppService:
         self._access_repo = access_repo
         self._access_code_repo = access_code_repo
         self._binding_repo = binding_repo
+        self._artifact_repo = artifact_repo
         self._service_repo = service_repo
         self._service_operation_repo = service_operation_repo
         self._extension_http_transport = extension_http_transport
@@ -1442,6 +1520,7 @@ class AppService:
             created_at=row.created_at,
             updated_at=row.updated_at,
             capabilities=tuple(app_capabilities.describe(row.capabilities_json)),
+            render=app_render.parse_render_profile(row.render_json),
             previous_html_at=row.previous_html_at,
             agent_owner_user_id=agent.user_id if agent is not None else None,
         )
@@ -2255,6 +2334,9 @@ class AppService:
             "updated_at": row.updated_at,
             "tables": tables,
         }
+        render = app_render.parse_render_profile(row.render_json)
+        if render:
+            manifest["render"] = render
         return json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
 
     async def _after_write(self, ws: BackendWorkspace, app_id: str) -> None:
@@ -2384,9 +2466,11 @@ class AppService:
         schema_text: str
         html: str | None
         services_text: str | None = None
+        render: object | None = None
         if source == SYSTEM_SOURCE:
             schema_text, html = read_system_template(clean)
             services_text = read_system_template_services(clean)
+            render = read_system_template_render(clean)
         elif source == AGENT_SOURCE:
             ws = await self._workspace(agent_id)
             stored_schema = await ws.aread_text(f"app_templates/{clean}/schema.json")
@@ -2395,6 +2479,14 @@ class AppService:
             schema_text = stored_schema
             html = await ws.aread_text(f"app_templates/{clean}/app.html")
             services_text = await ws.aread_text(f"app_templates/{clean}/services.json")
+            manifest_text = await ws.aread_text(f"app_templates/{clean}/manifest.json")
+            if manifest_text:
+                try:
+                    payload = json.loads(manifest_text)
+                except json.JSONDecodeError:
+                    payload = {}
+                if isinstance(payload, dict):
+                    render = payload.get("render")
         else:
             raise _invalid(ErrorCode.APP_NOT_FOUND, f"unknown template source: {source!r}")
         row = await self.create(
@@ -2404,6 +2496,7 @@ class AppService:
             description=description,
             columns=schema_text,
             capabilities=selected_capabilities,
+            render=render,
         )
         if html:
             try:
@@ -2534,6 +2627,7 @@ class AppService:
         description: str = "",
         columns: object,
         capabilities: Iterable[str] | None = None,
+        render: object | None = None,
         setup_plan_id: str | None = None,
     ) -> LightAppRow:
         if setup_plan_id:
@@ -2548,6 +2642,7 @@ class AppService:
             if capabilities is None
             else app_capabilities.validate(capabilities)
         )
+        clean_render = app_render.validate_render_profile(render)
         if self._app_repo.count_for_owner(owner_user_id) >= MAX_APPS_PER_OWNER:
             raise _invalid(
                 ErrorCode.APP_LIMIT_EXCEEDED,
@@ -2564,6 +2659,7 @@ class AppService:
             description=clean_description,
             storage_version=2,
             capabilities_json=app_capabilities.dump(selected_capabilities),
+            render_json=app_render.dump_render_profile(clean_render),
             setup_plan_id=setup_plan_id,
         )
         try:
@@ -3214,9 +3310,11 @@ class AppService:
         *,
         name: str | None = None,
         description: str | None = None,
+        render: object | None = None,
     ) -> LightAppRow:
         clean_name = validate_name(name) if name is not None else None
         clean_description = validate_description(description) if description is not None else None
+        clean_render = app_render.validate_render_profile(render) if render is not None else None
         async with _lock_for(row.app_id):
             self._require_live(row.app_id)
             self._app_repo.update_metadata(
@@ -3224,6 +3322,11 @@ class AppService:
                 name=clean_name,
                 description=clean_description,
             )
+            if clean_render is not None:
+                self._app_repo.set_render(
+                    row.app_id,
+                    app_render.dump_render_profile(clean_render),
+                )
             ws = await self._workspace(row.agent_id)
             await self._after_write(ws, row.app_id)
             return self.get(row.app_id)
@@ -3342,6 +3445,77 @@ class AppService:
             return False
         return await ws.aexists(app_path(row.app_id, FILE_PREVIEW))
 
+    async def read_scene(self, row: AppRecord) -> dict[str, Any] | None:
+        """Return the validated scene.json, or None when the app has none."""
+        try:
+            ws = await self._workspace(row.agent_id)
+        except OctopError:
+            return None
+        text = await ws.aread_text(app_path(row.app_id, FILE_SCENE))
+        if not text:
+            return None
+        scene = parse_scene(text)
+        if scene is None:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, "stored scene.json is invalid")
+        return scene
+
+    async def render_scene_preview(
+        self,
+        row: AppRecord,
+        scene: object,
+        *,
+        width: int = 1200,
+        height: int = 800,
+    ) -> bytes:
+        """Render a scene to PNG for Agent feedback."""
+        normalized = validate_scene(scene)
+        from octop.infra.apps.scene_preview import (  # noqa: PLC0415
+            MAX_PREVIEW_ASSET_BYTES,
+            render_scene_png,
+        )
+
+        assets: dict[str, bytes] = {}
+        total_bytes = 0
+        for node in normalized["nodes"]:
+            if node["type"] != "model":
+                continue
+            artifact_id = node["asset"]
+            if not artifact_id.startswith("art_"):
+                raise _invalid(
+                    ErrorCode.APP_ASSET_INVALID,
+                    f"scene preview asset must be an artifact id: {artifact_id}",
+                )
+            artifact, data = await self.read_artifact(row, artifact_id)
+            if artifact.kind != "model" or artifact.mime != "model/gltf-binary":
+                raise _invalid(
+                    ErrorCode.APP_ASSET_INVALID,
+                    f"scene preview asset is not a GLB model: {artifact_id}",
+                )
+            total_bytes += len(data)
+            if total_bytes > MAX_PREVIEW_ASSET_BYTES:
+                raise _invalid(
+                    ErrorCode.APP_ASSET_INVALID,
+                    "scene preview assets exceed the 50 MB budget",
+                )
+            assets[artifact_id] = data
+        return await render_scene_png(
+            normalized,
+            width=width,
+            height=height,
+            assets=assets,
+        )
+
+    async def write_scene(self, row: AppRecord, scene: object) -> int:
+        """Validate and persist a declarative 3D scene."""
+        normalized = validate_scene(scene)
+        content = json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
+        ws = await self._workspace(row.agent_id)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            await ws.awrite_text(app_path(row.app_id, FILE_SCENE), content)
+            self._app_repo.touch(row.app_id)
+        return len(content.encode("utf-8"))
+
     async def template_preview(self, agent_id: str, template_id: str, source: str) -> str | None:
         """Return a template's cover markup, or ``None`` when it has none."""
         clean = clean_template_id(template_id)
@@ -3415,6 +3589,439 @@ class AppService:
             if name and ASSET_NAME_RE.match(name):
                 names.append(name)
         return sorted(names)
+
+    # ----- artifacts -----
+
+    def _artifact_repo_required(self) -> LightAppArtifactRepo:
+        if self._artifact_repo is None:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, "artifact service is not configured")
+        return self._artifact_repo
+
+    @staticmethod
+    def _artifact_metadata(raw: object) -> dict[str, Any]:
+        if raw is None:
+            return {}
+        if not isinstance(raw, Mapping):
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, "artifact metadata must be an object")
+        metadata = dict(raw)
+        encoded = json.dumps(metadata, ensure_ascii=False)
+        if len(encoded.encode("utf-8")) > MAX_ARTIFACT_METADATA_BYTES:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, "artifact metadata is too large")
+        return metadata
+
+    def _artifact_target(
+        self,
+        row: AppRecord,
+        table_key: str,
+        row_id: str,
+    ) -> tuple[str, str]:
+        key = str(table_key or "").strip()
+        rid = str(row_id or "").strip()
+        if rid:
+            record = self.get_data_row(row.app_id, rid)
+            if record is None:
+                raise _invalid(ErrorCode.APP_ROW_NOT_FOUND, f"row not found: {rid}")
+            if key and key != record.table_key:
+                raise _invalid(
+                    ErrorCode.APP_ASSET_INVALID,
+                    f"row {rid} does not belong to table {key!r}",
+                )
+            key = record.table_key
+        if key:
+            key = self._require_table(row, key)
+        return key, rid
+
+    async def upload_artifact(
+        self,
+        row: AppRecord,
+        *,
+        name: str,
+        data: bytes,
+        created_by: int,
+        kind: str = "file",
+        visibility: str = "private",
+        table_key: str = "",
+        row_id: str = "",
+        source: str = "human_upload",
+        metadata: object | None = None,
+        task_id: str = "",
+        expires_at: int | None = None,
+        retention_days: int = 0,
+    ) -> LightAppArtifactRow:
+        """Store one artifact in the app workspace and index its metadata."""
+        repo = self._artifact_repo_required()
+        clean_name = name.strip()
+        if not ASSET_NAME_RE.match(clean_name) or ".." in clean_name:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, f"invalid artifact name: {name!r}")
+        if not data:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, "artifact is empty")
+        if len(data) > MAX_ARTIFACT_BYTES:
+            raise _invalid(
+                ErrorCode.APP_ASSET_TOO_LARGE,
+                f"artifact exceeds the {MAX_ARTIFACT_BYTES // (1024 * 1024)} MB limit",
+            )
+        if kind not in ARTIFACT_KINDS:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, f"unknown artifact kind: {kind!r}")
+        if visibility not in ARTIFACT_VISIBILITIES:
+            raise _invalid(
+                ErrorCode.APP_ASSET_INVALID,
+                f"unknown artifact visibility: {visibility!r}",
+            )
+        if source not in ARTIFACT_SOURCES:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, f"unknown artifact source: {source!r}")
+        if retention_days < 0 or retention_days > 3650:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, "retention_days must be between 0 and 3650")
+        if expires_at is not None and expires_at <= 0:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, "expires_at must be a positive timestamp")
+        mime = _sniff_artifact_mime(data)
+        if kind in {"image", "texture"} and not mime.startswith("image/"):
+            raise _invalid(
+                ErrorCode.APP_ASSET_INVALID,
+                "image/texture artifacts must be PNG, JPEG, WebP or GIF",
+            )
+        glb_metadata: dict[str, Any] = {}
+        if kind == "model":
+            if mime != "model/gltf-binary":
+                raise _invalid(ErrorCode.APP_ASSET_INVALID, "model artifacts must be GLB")
+            glb_metadata = validate_glb(data)
+        if expires_at is None and retention_days > 0:
+            expires_at = int(self._clock()) + retention_days * 86400
+        target_table, target_row = self._artifact_target(row, table_key, row_id)
+        metadata_value = {**glb_metadata, **self._artifact_metadata(metadata)}
+        ws = await self._workspace(row.agent_id)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            used = repo.sum_bytes_for_app(row.app_id)
+            if used + len(data) > MAX_APP_ARTIFACT_BYTES:
+                raise _invalid(
+                    ErrorCode.APP_LIMIT_EXCEEDED,
+                    f"app artifact storage exceeds {MAX_APP_ARTIFACT_BYTES // (1024 * 1024)} MB",
+                )
+            artifact_id = repo.allocate_id()
+            storage_path = app_path(
+                row.app_id,
+                f"{ARTIFACTS_DIR}/{artifact_id}/{clean_name}",
+            )
+            await ws.aupload_bytes(storage_path, data)
+            try:
+                artifact = repo.create(
+                    artifact_id=artifact_id,
+                    app_id=row.app_id,
+                    table_key=target_table,
+                    row_id=target_row,
+                    kind=kind,
+                    name=clean_name,
+                    mime=mime,
+                    bytes=len(data),
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    storage_path=storage_path,
+                    visibility=visibility,
+                    source=source,
+                    metadata=metadata_value,
+                    created_by=created_by,
+                    agent_id=row.agent_id,
+                    task_id=task_id,
+                    expires_at=expires_at,
+                    retention_days=retention_days,
+                )
+            except Exception:
+                try:
+                    await ws.adelete(storage_path)
+                except Exception:
+                    logger.warning(
+                        "failed to clean up artifact bytes: %s",
+                        storage_path,
+                        exc_info=True,
+                    )
+                raise
+            self._app_repo.touch(row.app_id)
+        await self.purge_expired_artifacts(app_id=row.app_id, limit=10)
+        return artifact
+
+    def list_artifacts(
+        self,
+        row: AppRecord,
+        *,
+        kind: str | None = None,
+        table_key: str | None = None,
+        row_id: str | None = None,
+        visibility: str | None = None,
+        limit: int = 200,
+    ) -> list[LightAppArtifactRow]:
+        repo = self._artifact_repo_required()
+        if kind is not None and kind not in ARTIFACT_KINDS:
+            raise _invalid(ErrorCode.APP_ASSET_INVALID, f"unknown artifact kind: {kind!r}")
+        if visibility is not None and visibility not in ARTIFACT_VISIBILITIES:
+            raise _invalid(
+                ErrorCode.APP_ASSET_INVALID,
+                f"unknown artifact visibility: {visibility!r}",
+            )
+        key = str(table_key or "").strip() or None
+        if key is not None:
+            key = self._require_table(row, key)
+        return repo.list_for_app(
+            row.app_id,
+            kind=kind,
+            table_key=key,
+            row_id=str(row_id or "").strip() or None,
+            visibility=visibility,
+            limit=limit,
+        )
+
+    def get_artifact(self, row: AppRecord, artifact_id: str) -> LightAppArtifactRow:
+        repo = self._artifact_repo_required()
+        artifact = repo.get(str(artifact_id or "").strip())
+        if artifact is None or artifact.app_id != row.app_id:
+            raise OctopError.localized(ErrorCode.APP_ASSET_NOT_FOUND)
+        return artifact
+
+    async def read_artifact(
+        self,
+        row: AppRecord,
+        artifact_id: str,
+    ) -> tuple[LightAppArtifactRow, bytes]:
+        artifact = self.get_artifact(row, artifact_id)
+        ws = await self._workspace(row.agent_id)
+        data = await ws.adownload_bytes(artifact.storage_path)
+        if data is None:
+            raise OctopError.localized(ErrorCode.APP_ASSET_NOT_FOUND)
+        return artifact, data
+
+    async def delete_artifact(self, row: AppRecord, artifact_id: str) -> bool:
+        repo = self._artifact_repo_required()
+        artifact = self.get_artifact(row, artifact_id)
+        ws = await self._workspace(row.agent_id)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            deleted = repo.delete(artifact.artifact_id)
+            if deleted:
+                try:
+                    await ws.adelete(artifact.storage_path)
+                except Exception:
+                    logger.warning(
+                        "failed to delete artifact bytes: %s",
+                        artifact.storage_path,
+                        exc_info=True,
+                    )
+                self._app_repo.touch(row.app_id)
+        return deleted
+
+    def set_artifact_visibility(
+        self,
+        row: AppRecord,
+        artifact_id: str,
+        visibility: str,
+    ) -> LightAppArtifactRow:
+        if visibility not in ARTIFACT_VISIBILITIES:
+            raise _invalid(
+                ErrorCode.APP_ASSET_INVALID,
+                f"unknown artifact visibility: {visibility!r}",
+            )
+        repo = self._artifact_repo_required()
+        artifact = self.get_artifact(row, artifact_id)
+        repo.set_visibility(artifact.artifact_id, visibility)
+        self._app_repo.touch(row.app_id)
+        return self.get_artifact(row, artifact.artifact_id)
+
+    def attach_artifact(
+        self,
+        row: AppRecord,
+        artifact_id: str,
+        *,
+        table_key: str = "",
+        row_id: str = "",
+        visibility: str | None = None,
+    ) -> LightAppArtifactRow:
+        if visibility is not None and visibility not in ARTIFACT_VISIBILITIES:
+            raise _invalid(
+                ErrorCode.APP_ASSET_INVALID,
+                f"unknown artifact visibility: {visibility!r}",
+            )
+        repo = self._artifact_repo_required()
+        artifact = self.get_artifact(row, artifact_id)
+        target_table, target_row = self._artifact_target(row, table_key, row_id)
+        repo.set_target(
+            artifact.artifact_id,
+            table_key=target_table,
+            row_id=target_row,
+            visibility=visibility,
+        )
+        self._app_repo.touch(row.app_id)
+        return self.get_artifact(row, artifact.artifact_id)
+
+    def _public_artifact_allowed(
+        self,
+        row: AppRecord,
+        artifact: LightAppArtifactRow,
+        tables: Mapping[str, AppTableView],
+    ) -> bool:
+        if artifact.visibility != "public_link":
+            return False
+        if not artifact.table_key:
+            return True
+        table = tables.get(artifact.table_key)
+        return bool(table and table.public_visible and table.row_scope != "user")
+
+    def list_public_artifacts(self, row: AppRecord) -> list[LightAppArtifactRow]:
+        repo = self._artifact_repo_required()
+        tables = {table.table_key: table for table in self.list_tables(row)}
+        return [
+            artifact
+            for artifact in repo.list_for_app(
+                row.app_id,
+                visibility="public_link",
+                limit=500,
+            )
+            if self._public_artifact_allowed(row, artifact, tables)
+        ]
+
+    def get_public_artifact(self, row: AppRecord, artifact_id: str) -> LightAppArtifactRow:
+        artifact = self.get_artifact(row, artifact_id)
+        tables = {table.table_key: table for table in self.list_tables(row)}
+        if not self._public_artifact_allowed(row, artifact, tables):
+            raise OctopError.localized(ErrorCode.APP_ASSET_NOT_FOUND)
+        return artifact
+
+    async def read_public_artifact(
+        self,
+        row: AppRecord,
+        artifact_id: str,
+    ) -> tuple[LightAppArtifactRow, bytes]:
+        artifact = self.get_public_artifact(row, artifact_id)
+        ws = await self._workspace(row.agent_id)
+        data = await ws.adownload_bytes(artifact.storage_path)
+        if data is None:
+            raise OctopError.localized(ErrorCode.APP_ASSET_NOT_FOUND)
+        return artifact, data
+
+    async def restore_artifact(
+        self,
+        row: AppRecord,
+        *,
+        metadata: Mapping[str, Any],
+        data: bytes,
+    ) -> LightAppArtifactRow:
+        """Recreate one artifact from a backup, preserving its public id."""
+        repo = self._artifact_repo_required()
+        source_artifact_id = str(metadata.get("artifact_id") or "").strip()
+        name = str(metadata.get("name") or "").strip()
+        if not source_artifact_id.startswith("art_") or not ASSET_NAME_RE.match(name):
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, "backup has an invalid artifact")
+        artifact_id = repo.allocate_id()
+        kind = str(metadata.get("kind") or "file")
+        visibility = str(metadata.get("visibility") or "private")
+        source = str(metadata.get("source") or "human_upload")
+        if kind not in ARTIFACT_KINDS:
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, f"invalid artifact kind: {kind}")
+        if visibility not in ARTIFACT_VISIBILITIES:
+            raise _invalid(
+                ErrorCode.APP_SOURCE_INVALID, f"invalid artifact visibility: {visibility}"
+            )
+        if source not in ARTIFACT_SOURCES:
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, f"invalid artifact source: {source}")
+        expected_bytes = metadata.get("bytes")
+        if isinstance(expected_bytes, int) and expected_bytes != len(data):
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, "artifact size does not match backup")
+        if len(data) > MAX_ARTIFACT_BYTES:
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, "artifact exceeds the size limit")
+        mime = _sniff_artifact_mime(data)
+        if kind in {"image", "texture"} and not mime.startswith("image/"):
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, "backup image artifact is invalid")
+        if kind == "model" and mime != "model/gltf-binary":
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, "backup model artifact is not GLB")
+        if kind == "model":
+            validate_glb(data)
+        table_key = str(metadata.get("table_key") or "")
+        row_id = str(metadata.get("row_id") or "")
+        target_table, target_row = self._artifact_target(row, table_key, row_id)
+        metadata_value = self._artifact_metadata(metadata.get("metadata"))
+        retention_days = int(metadata.get("retention_days") or 0)
+        expires_at = metadata.get("expires_at")
+        expires_at = int(expires_at) if isinstance(expires_at, int) else None
+        created_by = metadata.get("created_by")
+        created_by = int(created_by) if isinstance(created_by, int) else row.owner_user_id
+        storage_path = app_path(row.app_id, f"{ARTIFACTS_DIR}/{artifact_id}/{name}")
+        ws = await self._workspace(row.agent_id)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            if repo.sum_bytes_for_app(row.app_id) + len(data) > MAX_APP_ARTIFACT_BYTES:
+                raise _invalid(ErrorCode.APP_LIMIT_EXCEEDED, "app artifact storage is full")
+            await ws.aupload_bytes(storage_path, data)
+            try:
+                artifact = repo.create(
+                    artifact_id=artifact_id,
+                    app_id=row.app_id,
+                    table_key=target_table,
+                    row_id=target_row,
+                    kind=kind,
+                    name=name,
+                    mime=mime,
+                    bytes=len(data),
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    storage_path=storage_path,
+                    visibility=visibility,
+                    source=source,
+                    metadata=metadata_value,
+                    created_by=created_by,
+                    agent_id=row.agent_id,
+                    task_id=str(metadata.get("task_id") or ""),
+                    expires_at=expires_at,
+                    retention_days=retention_days,
+                )
+            except Exception:
+                try:
+                    await ws.adelete(storage_path)
+                except Exception:
+                    logger.warning(
+                        "failed to clean up restored artifact bytes: %s",
+                        storage_path,
+                        exc_info=True,
+                    )
+                raise
+        return artifact
+
+    async def purge_expired_artifacts(
+        self,
+        *,
+        app_id: str | None = None,
+        limit: int = 50,
+        now: int | None = None,
+    ) -> int:
+        """Delete expired artifact metadata and bytes.
+
+        Runs opportunistically after uploads; a future scheduler can call the
+        same method for a global sweep.
+        """
+        repo = self._artifact_repo_required()
+        expired = repo.list_expired(
+            int(now if now is not None else self._clock()),
+            app_id=app_id,
+            limit=limit,
+        )
+        removed = 0
+        for artifact in expired:
+            try:
+                ws = await self._workspace(artifact.agent_id)
+                async with _lock_for(artifact.app_id):
+                    if not repo.delete(artifact.artifact_id):
+                        continue
+                    try:
+                        await ws.adelete(artifact.storage_path)
+                    except Exception:
+                        logger.warning(
+                            "failed to delete expired artifact bytes: %s",
+                            artifact.storage_path,
+                            exc_info=True,
+                        )
+                    self._app_repo.touch(artifact.app_id)
+                removed += 1
+            except Exception:
+                logger.warning(
+                    "failed to purge expired artifact: %s",
+                    artifact.artifact_id,
+                    exc_info=True,
+                )
+        return removed
 
     async def write_html(self, row: AppRecord, html: str) -> int:
         content = validate_html(html)
@@ -6207,6 +6814,49 @@ class AppService:
         for asset_name in await self.list_assets(current):
             _mime, asset_data = await self.read_asset(current, asset_name)
             entries.append((f"{ASSETS_DIR}/{asset_name}", asset_data))
+        artifacts: list[dict[str, Any]] = []
+        artifact_bytes = 0
+        artifacts_skipped = 0
+        now_ts_value = int(self._clock())
+        ws = await self._workspace(current.agent_id)
+        scene_text = await ws.aread_text(app_path(current.app_id, FILE_SCENE))
+        if scene_text:
+            entries.append((FILE_SCENE, scene_text.encode("utf-8")))
+        artifact_rows = (
+            self.list_artifacts(current, limit=500) if self._artifact_repo is not None else []
+        )
+        for artifact in artifact_rows:
+            if artifact.expires_at is not None and artifact.expires_at <= now_ts_value:
+                artifacts_skipped += 1
+                continue
+            if artifact_bytes + artifact.bytes > BACKUP_ARTIFACT_BYTES:
+                artifacts_skipped += 1
+                continue
+            data = await ws.adownload_bytes(artifact.storage_path)
+            if data is None:
+                artifacts_skipped += 1
+                continue
+            entries.append((f"{ARTIFACTS_DIR}/{artifact.artifact_id}/{artifact.name}", data))
+            artifacts.append(
+                {
+                    "artifact_id": artifact.artifact_id,
+                    "table_key": artifact.table_key,
+                    "row_id": artifact.row_id,
+                    "kind": artifact.kind,
+                    "name": artifact.name,
+                    "mime": artifact.mime,
+                    "bytes": artifact.bytes,
+                    "sha256": artifact.sha256,
+                    "visibility": artifact.visibility,
+                    "source": artifact.source,
+                    "metadata": artifact.metadata,
+                    "created_by": artifact.created_by,
+                    "task_id": artifact.task_id,
+                    "expires_at": artifact.expires_at,
+                    "retention_days": artifact.retention_days,
+                }
+            )
+            artifact_bytes += len(data)
         manifest = {
             "format": BACKUP_FORMAT,
             "version": BACKUP_VERSION,
@@ -6216,6 +6866,13 @@ class AppService:
             "tables": tables,
             "integrations": self._backup_integrations(current),
         }
+        render = app_render.parse_render_profile(current.render_json)
+        if render:
+            manifest["render"] = render
+        if artifacts:
+            manifest["artifacts"] = artifacts
+        if artifacts_skipped:
+            manifest["artifacts_skipped"] = artifacts_skipped
         entries.insert(
             0,
             (
@@ -6636,9 +7293,15 @@ class AppService:
             )
             return _preflight_result(errors, warnings, {})
         try:
-            manifest, tables, _html, _preview, _assets = await asyncio.to_thread(
-                _read_backup_zip, data
-            )
+            (
+                manifest,
+                tables,
+                _html,
+                _preview,
+                _scene,
+                _assets,
+                _artifacts,
+            ) = await asyncio.to_thread(_read_backup_zip, data)
         except (zipfile.BadZipFile, ValueError, OctopError) as exc:
             issue(
                 errors,
@@ -7207,7 +7870,7 @@ class AppService:
                 restore_preflight=preflight,
             )
         try:
-            manifest, tables, html, preview, assets = await asyncio.to_thread(
+            manifest, tables, html, preview, scene, assets, artifacts = await asyncio.to_thread(
                 _read_backup_zip, data
             )
         except zipfile.BadZipFile:
@@ -7226,6 +7889,15 @@ class AppService:
             if isinstance(raw_capabilities, list)
             else app_capabilities.LEGACY_CAPABILITIES
         )
+        restored_render: object | None = None
+        if "render" in manifest:
+            try:
+                restored_render = app_render.validate_render_profile(manifest.get("render"))
+            except OctopError as exc:
+                raise _invalid(
+                    ErrorCode.APP_SOURCE_INVALID,
+                    f"backup has an invalid render profile: {exc.message}",
+                ) from exc
         main = tables.get(MAIN_TABLE_KEY)
         if main is None:
             raise _invalid(ErrorCode.APP_SOURCE_INVALID, "backup has no main table")
@@ -7246,6 +7918,7 @@ class AppService:
             description=description,
             columns=schemas[MAIN_TABLE_KEY],
             capabilities=restored_capabilities,
+            render=restored_render,
         )
         try:
             for key, (label, _schema_bytes, _csv, _row_ids) in tables.items():
@@ -7299,9 +7972,34 @@ class AppService:
                     if key:
                         await self._apply_restored_table_config(row, key, meta)
             await self._restore_integrations(row, manifest)
+            artifact_id_map: dict[str, str] = {}
+            for artifact_meta, artifact_data in artifacts:
+                mapped = dict(artifact_meta)
+                mapped_row = str(mapped.get("row_id") or "")
+                mapped_table = str(mapped.get("table_key") or "")
+                if mapped_row and mapped_table in id_maps:
+                    mapped["row_id"] = id_maps[mapped_table].get(mapped_row, mapped_row)
+                restored_artifact = await self.restore_artifact(
+                    row, metadata=mapped, data=artifact_data
+                )
+                artifact_id_map[str(artifact_meta.get("artifact_id") or "")] = (
+                    restored_artifact.artifact_id
+                )
             await self._validate_restored_references(row)
             if html:
+                for old_id, new_id in artifact_id_map.items():
+                    if old_id:
+                        html = html.replace(old_id, new_id)
                 await self.write_html(row, html)
+            if scene:
+                try:
+                    scene_payload = json.loads(scene)
+                except json.JSONDecodeError:
+                    raise _invalid(
+                        ErrorCode.APP_SOURCE_INVALID,
+                        "backup has an unreadable scene.json",
+                    ) from None
+                await self.write_scene(row, scene_payload)
             if preview:
                 await self.write_preview(row, preview)
             for asset_name, asset_data in assets:
@@ -9044,6 +9742,62 @@ class AppService:
             payload.get("app_id") != app_id
             or payload.get("service_id") != service_id
             or payload.get("asset_id") != asset_id
+        ):
+            return None
+        exp = payload.get("exp")
+        if not isinstance(exp, int) or exp < int(self._clock()):
+            return None
+        user_id = payload.get("user_id")
+        return int(user_id) if isinstance(user_id, int) else None
+
+    def issue_artifact_token(
+        self,
+        row: AppRecord,
+        artifact_id: str,
+        *,
+        user_id: int,
+    ) -> dict[str, Any]:
+        """Mint a short-lived same-origin download URL for one artifact."""
+        artifact = self.get_artifact(row, artifact_id)
+        expires_at = int(self._clock()) + ARTIFACT_TOKEN_TTL_SECONDS
+        token = self._sign_media_token(
+            {
+                "kind": "artifact",
+                "app_id": row.app_id,
+                "artifact_id": artifact.artifact_id,
+                "user_id": user_id,
+                "exp": expires_at,
+            }
+        )
+        path = f"/api/apps/{row.app_id}/artifacts/{artifact.artifact_id}/download/{token}"
+        return {"token": token, "expires_at": expires_at, "url": path}
+
+    def verify_artifact_token(
+        self,
+        token: str,
+        *,
+        app_id: str,
+        artifact_id: str,
+    ) -> int | None:
+        secret = self._media_token_secret()
+        try:
+            payload_b64, signature_b64 = token.split(".", 1)
+            expected = hmac.new(
+                secret,
+                payload_b64.encode("ascii"),
+                hashlib.sha256,
+            ).digest()
+            if not hmac.compare_digest(expected, _b64decode(signature_b64)):
+                return None
+            payload = json.loads(_b64decode(payload_b64).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        if (
+            payload.get("kind") != "artifact"
+            or payload.get("app_id") != app_id
+            or payload.get("artifact_id") != artifact_id
         ):
             return None
         exp = payload.get("exp")

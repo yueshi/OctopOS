@@ -12,6 +12,7 @@ import {
 import {
   Download,
   History as HistoryIcon,
+  Paperclip,
   Plus,
   Sparkles,
   Upload as UploadIcon,
@@ -82,6 +83,7 @@ interface Props {
   ) => void;
   onDeleteRow: (meta: AppRowMeta | undefined) => void;
   onViewHistory: (meta: AppRowMeta | undefined) => void;
+  onViewArtifacts?: (meta: AppRowMeta | undefined) => void;
   onRunTask?: (meta: AppRowMeta | undefined) => void;
 }
 
@@ -107,6 +109,7 @@ export default function AppDataTab({
   onEditRow,
   onDeleteRow,
   onViewHistory,
+  onViewArtifacts,
   onRunTask,
 }: Props) {
   const { t } = useTranslation();
@@ -225,6 +228,17 @@ export default function AppDataTab({
                   >
                     {t("apps.runTaskAction")}
                   </Button>
+                ) : null}
+                {onViewArtifacts ? (
+                  <Button
+                    size="small"
+                    type="link"
+                    icon={<Paperclip size={14} />}
+                    disabled={!rows[index]?.meta?.row_id}
+                    aria-label={t("apps.artifactsRowAction", "Row artifacts")}
+                    title={t("apps.artifactsRowAction", "Row artifacts")}
+                    onClick={() => onViewArtifacts(rows[index]?.meta)}
+                  />
                 ) : null}
                 <Button
                   size="small"

@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from octop.api.common.agent import require_agent_row
+from octop.api.common.byte_range import artifact_response
 from octop.api.common.upload_limit import read_upload_capped
 from octop.api.deps import current_user, get_server
 from octop.api.routers.chat.sse import format_sse
@@ -42,6 +43,7 @@ from octop.infra.apps.preview import validate_preview_svg
 from octop.infra.apps.sandbox import sanitize_blocked_uri
 from octop.infra.apps.service import (
     IMPORT_MODE_REPLACE,
+    MAX_ARTIFACT_BYTES,
     MAX_ASSET_BYTES,
     MAX_BACKUP_BYTES,
     SCHEDULE_ACTION_SNAPSHOT_PUBLICATION,
@@ -158,6 +160,13 @@ class AppSummary(BaseModel):
     capabilities: list[str] = Field(
         default_factory=list,
         description="Page-facing capabilities the MiniApp may request from the host.",
+    )
+    render: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Render profile declared by the app: default tier, tiers, fallback, "
+            "engine and quality. Empty means legacy html2d."
+        ),
     )
     previous_html_at: int | None = Field(
         default=None,
@@ -976,6 +985,13 @@ class AlterSchemaBody(BaseModel):
 class UpdateAppBody(BaseModel):
     name: str | None = Field(default=None, description="New display name.")
     description: str | None = Field(default=None, description="New description.")
+    render: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Render profile: default tier, tiers, fallback, engine and quality. "
+            "Pass an empty object to clear it. Null leaves the current profile unchanged."
+        ),
+    )
 
 
 class CapabilitiesBody(BaseModel):
@@ -3920,6 +3936,439 @@ async def get_app_asset(
     )
 
 
+class ArtifactOut(BaseModel):
+    artifact_id: str = Field(description="Stable public artifact id.")
+    app_id: str = Field(description="Owning MiniApp id.")
+    table_key: str = Field(default="", description="Attached table, when any.")
+    row_id: str = Field(default="", description="Attached row, when any.")
+    kind: str = Field(description="model, texture, image, audio, video, report or file.")
+    name: str = Field(description="Original file name.")
+    mime: str = Field(description="Server-sniffed media type.")
+    bytes: int = Field(description="Artifact size in bytes.")
+    sha256: str = Field(description="Content hash for integrity and dedupe.")
+    visibility: str = Field(description="private, app or public_link.")
+    source: str = Field(
+        description="human_upload, agent_generated, task_output, kernel or service."
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict, description="Artifact-specific metadata."
+    )
+    created_by: int = Field(description="User id that created the artifact.")
+    agent_id: str = Field(default="", description="Agent workspace that stores the bytes.")
+    task_id: str = Field(default="", description="Originating AI task, when any.")
+    expires_at: int | None = Field(default=None, description="Optional expiry timestamp.")
+    retention_days: int = Field(default=0, description="Retention window in days; 0 keeps it.")
+    created_at: int
+    updated_at: int
+
+    @classmethod
+    def from_row(cls, row: Any) -> ArtifactOut:
+        return cls(
+            artifact_id=row.artifact_id,
+            app_id=row.app_id,
+            table_key=row.table_key,
+            row_id=row.row_id,
+            kind=row.kind,
+            name=row.name,
+            mime=row.mime,
+            bytes=row.bytes,
+            sha256=row.sha256,
+            visibility=row.visibility,
+            source=row.source,
+            metadata=row.metadata,
+            created_by=row.created_by,
+            agent_id=row.agent_id,
+            task_id=row.task_id,
+            expires_at=row.expires_at,
+            retention_days=row.retention_days,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+
+class ArtifactListResponse(BaseModel):
+    artifacts: list[ArtifactOut]
+
+
+class ArtifactDeletedResponse(BaseModel):
+    deleted: str
+
+
+class ArtifactDownloadTokenOut(BaseModel):
+    token: str = Field(description="Short-lived signed artifact token.")
+    expires_at: int = Field(description="Unix expiry timestamp.")
+    url: str = Field(description="Same-origin download path containing the token.")
+
+
+class SceneBody(BaseModel):
+    scene: dict[str, Any] = Field(description="Declarative scene.json object.")
+
+
+class SceneOut(BaseModel):
+    scene: dict[str, Any] | None = Field(
+        default=None, description="Validated scene, or null when the app has none."
+    )
+    bytes: int = Field(default=0, description="Stored scene.json size in bytes.")
+
+
+class ScenePreviewBody(BaseModel):
+    scene: dict[str, Any] | None = Field(
+        default=None, description="Scene to preview; null uses the stored scene.json."
+    )
+    width: int = Field(default=1200, ge=240, le=1920, description="Preview width in pixels.")
+    height: int = Field(default=800, ge=240, le=1920, description="Preview height in pixels.")
+
+
+def _require_artifact_read(
+    server: OctopServer,
+    user: User,
+    *,
+    app_id: str,
+    artifact: Any,
+) -> None:
+    """App-level artifacts use VIEW_APP; attached ones also honor table/row ACL."""
+    if not artifact.table_key:
+        return
+    _authorize(
+        server,
+        user,
+        app_id,
+        Action.VIEW_ROW,
+        table_key=artifact.table_key,
+        row_id=artifact.row_id or None,
+    )
+
+
+@router.get(
+    "/{app_id}/artifacts",
+    response_model=ArtifactListResponse,
+    summary="List app artifacts",
+    description=(
+        "Lists models, textures, media, reports and files stored for the app. "
+        "Filters: kind, table_key, row_id and visibility. Requires view."
+    ),
+)
+async def list_app_artifacts(
+    app_id: str,
+    kind: str | None = Query(default=None, description="Filter by artifact kind."),
+    table_key: str | None = Query(default=None, description="Filter by attached table."),
+    row_id: str | None = Query(default=None, description="Filter by attached row."),
+    visibility: str | None = Query(default=None, description="Filter by visibility."),
+    limit: int = Query(default=200, ge=1, le=500, description="Maximum artifacts to return."),
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> ArtifactListResponse:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    artifacts = service.list_artifacts(
+        row,
+        kind=kind,
+        table_key=table_key,
+        row_id=row_id,
+        visibility=visibility,
+        limit=limit,
+    )
+    principal = principal_of(user)
+    visible = [
+        item
+        for item in artifacts
+        if not item.table_key
+        or service.authorize(
+            principal,
+            row,
+            Action.VIEW_ROW,
+            table_key=item.table_key,
+            row_record=None,
+        ).allowed
+    ]
+    return ArtifactListResponse(artifacts=[ArtifactOut.from_row(item) for item in visible])
+
+
+@router.post(
+    "/{app_id}/artifacts",
+    response_model=ArtifactOut,
+    status_code=201,
+    summary="Upload an app artifact",
+    description=(
+        "Stores a GLB, texture, image, audio, video, report or file (at most 50 MB) "
+        "in the app workspace and indexes its metadata. Requires edit_data. "
+        "Pass ``page=true`` for page-originated uploads; that also requires the "
+        "``asset.write`` capability. Attach to a table/row with ``table_key`` / "
+        "``row_id``. Artifact visibility is stored now; public-link exposure is "
+        "enabled in a later release."
+    ),
+)
+async def upload_app_artifact(
+    app_id: str,
+    file: UploadFile = File(...),  # noqa: B008
+    kind: str = Form(
+        default="file", description="model, texture, image, audio, video, report or file."
+    ),
+    visibility: str = Form(default="private", description="private, app or public_link."),
+    table_key: str = Form(default="", description="Optional attached table key."),
+    row_id: str = Form(default="", description="Optional attached row id."),
+    metadata: str | None = Form(default=None, description="Optional JSON object metadata."),
+    page: bool = Query(
+        default=False,
+        description="Enforce the page capability asset.write for page uploads.",
+    ),
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> ArtifactOut:
+    service, row, decision = _authorize(server, user, app_id, Action.MANAGE_ASSETS)
+    if visibility == "public_link" and decision.role not in {"owner", "edit_structure"}:
+        raise OctopError.localized(ErrorCode.APP_ASSET_FORBIDDEN)
+    if page:
+        service.require_capability(row, app_capabilities.CAP_ASSET_WRITE)
+    if metadata:
+        try:
+            parsed_metadata = json.loads(metadata)
+        except json.JSONDecodeError:
+            raise OctopError(
+                ErrorCode.APP_ASSET_INVALID, "artifact metadata is not valid JSON"
+            ) from None
+        if not isinstance(parsed_metadata, dict):
+            raise OctopError(ErrorCode.APP_ASSET_INVALID, "artifact metadata must be an object")
+    else:
+        parsed_metadata = {}
+    data = await read_upload_capped(
+        file,
+        max_bytes=MAX_ARTIFACT_BYTES,
+        code=ErrorCode.APP_ASSET_TOO_LARGE,
+    )
+    artifact = await service.upload_artifact(
+        row,
+        name=file.filename or "artifact",
+        data=data,
+        created_by=user.id,
+        kind=kind,
+        visibility=visibility,
+        table_key=table_key,
+        row_id=row_id,
+        metadata=parsed_metadata,
+    )
+    return ArtifactOut.from_row(artifact)
+
+
+@router.get(
+    "/{app_id}/artifacts/{artifact_id}",
+    response_model=ArtifactOut,
+    summary="Get app artifact metadata",
+    description="Requires view; attached artifacts also honor table/row access.",
+)
+async def get_app_artifact(
+    app_id: str,
+    artifact_id: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> ArtifactOut:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    artifact = service.get_artifact(row, artifact_id)
+    _require_artifact_read(server, user, app_id=app_id, artifact=artifact)
+    return ArtifactOut.from_row(artifact)
+
+
+@router.get(
+    "/{app_id}/artifacts/{artifact_id}/download",
+    summary="Download an app artifact",
+    description=(
+        "Streams the stored bytes with an attachment filename. Requires view; "
+        "attached artifacts also honor table/row access."
+    ),
+)
+async def download_app_artifact(
+    app_id: str,
+    artifact_id: str,
+    request: Request,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> Response:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    artifact, data = await service.read_artifact(row, artifact_id)
+    _require_artifact_read(server, user, app_id=app_id, artifact=artifact)
+    return artifact_response(
+        data,
+        media_type=artifact.mime,
+        range_header=request.headers.get("range", ""),
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(artifact.name)}",
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post(
+    "/{app_id}/artifacts/{artifact_id}/download-token",
+    response_model=ArtifactDownloadTokenOut,
+    summary="Mint a short-lived artifact download URL",
+    description=(
+        "Returns a same-origin URL for one artifact. The scoped token is the "
+        "only credential the URL needs; it expires after 30 minutes and still "
+        "checks the issuing user's app access on every request."
+    ),
+)
+async def issue_app_artifact_token(
+    app_id: str,
+    artifact_id: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> ArtifactDownloadTokenOut:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    artifact = service.get_artifact(row, artifact_id)
+    _require_artifact_read(server, user, app_id=app_id, artifact=artifact)
+    payload = service.issue_artifact_token(row, artifact_id, user_id=user.id)
+    return ArtifactDownloadTokenOut(**payload)
+
+
+@router.get(
+    "/{app_id}/artifacts/{artifact_id}/download/{token}",
+    summary="Download an artifact with a short-lived token",
+    description=(
+        "Same-origin artifact download used by <img>/<video> that cannot send a "
+        "JWT. The signed token binds the app, artifact and issuing user."
+    ),
+)
+async def download_app_artifact_token(
+    app_id: str,
+    artifact_id: str,
+    token: str,
+    request: Request,
+    server: OctopServer = Depends(get_server),
+) -> Response:
+    service = _service(server)
+    row = service.get(app_id)
+    user_id = service.verify_artifact_token(
+        token,
+        app_id=app_id,
+        artifact_id=artifact_id,
+    )
+    if user_id is None or server.services is None:
+        raise OctopError(ErrorCode.APP_ASSET_FORBIDDEN, "invalid or expired artifact token")
+    user_row = server.services.user_repo.get(user_id)
+    if user_row is None or user_row.disabled:
+        raise OctopError(ErrorCode.APP_ASSET_FORBIDDEN, "artifact token user is disabled")
+    principal = principal_from_user_row(user_row)
+    if not service.authorize(principal, row, Action.VIEW_APP).allowed:
+        raise OctopError(ErrorCode.APP_ASSET_FORBIDDEN, "artifact token user lost app access")
+    artifact = service.get_artifact(row, artifact_id)
+    if (
+        artifact.table_key
+        and not service.authorize(
+            principal,
+            row,
+            Action.VIEW_ROW,
+            table_key=artifact.table_key,
+        ).allowed
+    ):
+        raise OctopError(ErrorCode.APP_ASSET_FORBIDDEN, "artifact table is not accessible")
+    data = await service.read_artifact(row, artifact_id)
+    artifact_row, payload = data
+    return artifact_response(
+        payload,
+        media_type=artifact_row.mime,
+        range_header=request.headers.get("range", ""),
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(artifact_row.name)}",
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.delete(
+    "/{app_id}/artifacts/{artifact_id}",
+    response_model=ArtifactDeletedResponse,
+    summary="Delete an app artifact",
+    description="Deletes the metadata and stored bytes. Requires edit_data.",
+)
+async def delete_app_artifact(
+    app_id: str,
+    artifact_id: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> ArtifactDeletedResponse:
+    service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_ASSETS)
+    deleted = await service.delete_artifact(row, artifact_id)
+    if not deleted:
+        raise OctopError.localized(ErrorCode.APP_ASSET_NOT_FOUND)
+    _audit(
+        server,
+        actor=str(user.id),
+        action="light_app.artifact.delete",
+        target=app_id,
+        payload={"artifact_id": artifact_id},
+    )
+    return ArtifactDeletedResponse(deleted=artifact_id)
+
+
+@router.get(
+    "/{app_id}/scene",
+    response_model=SceneOut,
+    summary="Read the app 3D scene",
+    description="Returns the validated scene.json, or null when the app has none. Requires view.",
+)
+async def get_app_scene(
+    app_id: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> SceneOut:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    scene = await service.read_scene(row)
+    return SceneOut(scene=scene)
+
+
+@router.post(
+    "/{app_id}/scene/preview",
+    summary="Render an app scene preview",
+    description=(
+        "Renders scene.json (or the supplied scene) to PNG with headless Chromium. "
+        "Requires view; model nodes load their GLB artifacts. The optional browser "
+        "extra must be installed."
+    ),
+)
+async def preview_app_scene(
+    app_id: str,
+    body: ScenePreviewBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> Response:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    scene = body.scene if body.scene is not None else await service.read_scene(row)
+    if scene is None:
+        raise OctopError(ErrorCode.APP_ASSET_INVALID, "app has no scene.json")
+    data = await service.render_scene_preview(
+        row,
+        scene,
+        width=body.width,
+        height=body.height,
+    )
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=60"},
+    )
+
+
+@router.put(
+    "/{app_id}/scene",
+    response_model=SceneOut,
+    summary="Write the app 3D scene",
+    description=(
+        "Validates and stores scene.json. Requires edit_data; the host runtime "
+        "renders it when the app declares a webgl2/webgpu render tier."
+    ),
+)
+async def put_app_scene(
+    app_id: str,
+    body: SceneBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> SceneOut:
+    service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_ASSETS)
+    size = await service.write_scene(row, body.scene)
+    return SceneOut(scene=await service.read_scene(row), bytes=size)
+
+
 def _svg_response(svg: str) -> Response:
     """Serve agent-drawn SVG markup as an image.
 
@@ -4385,7 +4834,12 @@ async def update_app(
     server: OctopServer = Depends(get_server),
 ) -> AppDetail:
     service, row, decision = _authorize(server, user, app_id, Action.MANAGE_STRUCTURE)
-    row = await service.update_metadata(row, name=body.name, description=body.description)
+    row = await service.update_metadata(
+        row,
+        name=body.name,
+        description=body.description,
+        render=body.render,
+    )
     schema = await service.read_schema(row)
     base = _summary(service, row, decision.role or "view")
     return AppDetail(

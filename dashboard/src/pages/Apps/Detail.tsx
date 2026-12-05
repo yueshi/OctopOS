@@ -99,11 +99,13 @@ import AppDataTab, {
   dataColumnWidth,
 } from "./detail/AppDataTab";
 import AppInfoDrawer from "./detail/AppInfoDrawer";
+import AppArtifactsPanel from "./detail/AppArtifactsPanel";
 import AppInterfaceTab from "./detail/AppInterfaceTab";
 import AppTasksPanel from "./detail/AppTasksPanel";
 import RunTaskModal from "./detail/RunTaskModal";
 import AppPublishModal from "./detail/AppPublishModal";
 import AppShareModal from "./detail/AppShareModal";
+import RowArtifactsDrawer from "./detail/RowArtifactsDrawer";
 import RowHistoryDrawer from "./detail/RowHistoryDrawer";
 import MembersPanel from "./MembersPanel";
 import { permissionLabel } from "./detail/shared";
@@ -244,7 +246,7 @@ export default function AppDetailPage({
   const [importIncludePii, setImportIncludePii] = useState(false);
 
   const [activeView, setActiveView] = useState<
-    "ui" | "data" | "tasks" | "members"
+    "ui" | "data" | "tasks" | "members" | "artifacts"
   >("ui");
   const [taskModal, setTaskModal] = useState<{
     tableKey: string;
@@ -282,6 +284,10 @@ export default function AppDetailPage({
   } | null>(null);
   const [rowSaving, setRowSaving] = useState(false);
   const [historyRowId, setHistoryRowId] = useState<string | null>(null);
+  const [artifactsRow, setArtifactsRow] = useState<{
+    tableKey: string;
+    rowId: string;
+  } | null>(null);
   const [rowForm] = Form.useForm<Record<string, unknown>>();
   const dataPageSize = 50;
 
@@ -625,6 +631,39 @@ export default function AppDetailPage({
             const result = await appsApi.serviceImage(appId, name, url);
             return result.asset;
           }
+          if (method === "artifacts") {
+            return await appsApi.artifacts(appId, {
+              kind: typeof params.kind === "string" ? params.kind : undefined,
+              tableKey:
+                typeof params.tableKey === "string"
+                  ? params.tableKey
+                  : undefined,
+              rowId:
+                typeof params.rowId === "string" ? params.rowId : undefined,
+              visibility:
+                typeof params.visibility === "string"
+                  ? params.visibility
+                  : undefined,
+              limit:
+                typeof params.limit === "number" ? params.limit : undefined,
+            });
+          }
+          if (method === "artifactMeta") {
+            return await appsApi.artifact(
+              appId,
+              String(params.artifactId ?? "").trim(),
+            );
+          }
+          if (method === "artifact") {
+            const blob = await appsApi.artifactDownload(
+              appId,
+              String(params.artifactId ?? "").trim(),
+            );
+            return await blob.arrayBuffer();
+          }
+          if (method === "scene") {
+            return (await appsApi.scene(appId)).scene;
+          }
           if (method === "asset") {
             const name = String(params.name ?? "").trim();
             // The parent fetches the asset with the JWT and hands the iframe
@@ -649,8 +688,11 @@ export default function AppDetailPage({
   }, [appId, loadDetail, navigate, reportViolation, t]);
 
   const srcDoc = useMemo(
-    () => (html ? buildWrapperDoc(buildSrcDoc(html)) : ""),
-    [html],
+    () =>
+      html
+        ? buildWrapperDoc(buildSrcDoc(html, { render: detail?.render }))
+        : "",
+    [html, detail?.render],
   );
 
   const dataColumns: AppColumn[] =
@@ -1785,7 +1827,9 @@ export default function AppDetailPage({
         <Tabs
           activeKey={activeView}
           onChange={(key) =>
-            setActiveView(key as "ui" | "data" | "tasks" | "members")
+            setActiveView(
+              key as "ui" | "data" | "tasks" | "members" | "artifacts",
+            )
           }
           items={[
             {
@@ -1869,11 +1913,33 @@ export default function AppDetailPage({
                   onViewHistory={(meta) =>
                     meta?.row_id ? setHistoryRowId(meta.row_id) : undefined
                   }
+                  onViewArtifacts={(meta) => {
+                    if (meta?.row_id) {
+                      setArtifactsRow({
+                        tableKey: dataTable,
+                        rowId: meta.row_id,
+                      });
+                    }
+                  }}
                   onRunTask={(meta) => {
                     if (meta?.row_id) {
                       setTaskModal({ tableKey: dataTable, rowId: meta.row_id });
                     }
                   }}
+                />
+              ),
+            },
+            {
+              key: "artifacts",
+              label: t("apps.artifactsTab", "Artifacts"),
+              children: (
+                <AppArtifactsPanel
+                  appId={appId}
+                  canManage={
+                    detail.permission === "edit_data" ||
+                    detail.permission === "edit_structure"
+                  }
+                  canPublish={detail.permission === "edit_structure"}
                 />
               ),
             },
@@ -2317,6 +2383,21 @@ export default function AppDetailPage({
         columns={dataColumns}
         canSeePii={detail?.permission !== "view"}
       />
+
+      {artifactsRow ? (
+        <RowArtifactsDrawer
+          open
+          onClose={() => setArtifactsRow(null)}
+          appId={appId}
+          tableKey={artifactsRow.tableKey}
+          rowId={artifactsRow.rowId}
+          canManage={
+            detail?.permission === "edit_data" ||
+            detail?.permission === "edit_structure"
+          }
+          canPublish={detail?.permission === "edit_structure"}
+        />
+      ) : null}
 
       <AppAssistantDrawer
         appId={appId}

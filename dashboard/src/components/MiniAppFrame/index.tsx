@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Spin, Typography } from "antd";
 import { useTranslation } from "react-i18next";
 
-import { appsApi } from "../../api/modules/apps";
+import { appsApi, type RenderProfile } from "../../api/modules/apps";
 import {
   MINIAPP_GAME_FINISHED_EVENT,
   type MiniAppGameFinishedDetail,
@@ -75,6 +75,9 @@ export default function MiniAppFrame({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [html, setHtml] = useState("");
   const [mediaPaths, setMediaPaths] = useState<string[]>([]);
+  const [renderProfile, setRenderProfile] = useState<
+    RenderProfile | undefined
+  >();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [escaped, setEscaped] = useState(false);
@@ -108,6 +111,7 @@ export default function MiniAppFrame({
           return;
         }
         setMediaPaths(detail?.media_paths ?? []);
+        setRenderProfile(detail?.render ?? {});
         setHtml(text);
       })
       .catch((err) => {
@@ -471,6 +475,39 @@ export default function MiniAppFrame({
               String(params.assetId ?? "").trim(),
             );
           }
+          if (method === "artifacts") {
+            return await appsApi.artifacts(appId, {
+              kind: typeof params.kind === "string" ? params.kind : undefined,
+              tableKey:
+                typeof params.tableKey === "string"
+                  ? params.tableKey
+                  : undefined,
+              rowId:
+                typeof params.rowId === "string" ? params.rowId : undefined,
+              visibility:
+                typeof params.visibility === "string"
+                  ? params.visibility
+                  : undefined,
+              limit:
+                typeof params.limit === "number" ? params.limit : undefined,
+            });
+          }
+          if (method === "artifactMeta") {
+            return await appsApi.artifact(
+              appId,
+              String(params.artifactId ?? "").trim(),
+            );
+          }
+          if (method === "artifact") {
+            const blob = await appsApi.artifactDownload(
+              appId,
+              String(params.artifactId ?? "").trim(),
+            );
+            return await blob.arrayBuffer();
+          }
+          if (method === "scene") {
+            return (await appsApi.scene(appId)).scene;
+          }
           if (method === "asset") {
             const name = String(params.name ?? "").trim();
             const blob = await appsApi.asset(appId, name);
@@ -502,10 +539,13 @@ export default function MiniAppFrame({
   const srcDoc = useMemo(() => {
     if (!html) return "";
     return buildWrapperDoc(
-      buildSrcDoc(html, { csp: buildAppCsp(mediaPaths) }),
+      buildSrcDoc(html, {
+        csp: buildAppCsp(mediaPaths),
+        render: renderProfile,
+      }),
       buildWrapperCsp(mediaPaths),
     );
-  }, [html, mediaPaths]);
+  }, [html, mediaPaths, renderProfile]);
 
   if (loading) {
     return (
