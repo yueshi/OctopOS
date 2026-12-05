@@ -19,6 +19,9 @@ Desktop.ini
 .env.*
 !.env.example
 
+# Local Docker deployment overrides (machine-specific)
+docker/docker-compose.override.yml
+
 # Python
 __pycache__/
 *.py[cod]
