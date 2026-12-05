@@ -518,6 +518,8 @@ Super-agent 提供这层的设计模式（`docs/superagent-borrowing-design.md`�
 | 外部事件平面（实现细节） | `docs/external-events-design.md` |
 | 团队 L3 路线图 | `docs/team-l3-roadmap.md` |
 | MiniApp 功能、架构与实现现状 | `docs/miniapp-overview.md`（**MiniApp 的权威现状**，含 schema v52、42 个 agent 工具、外部写服务） |
+| MiniApp 完整功能与架构 | `docs/miniapp-architecture.md`（完整功能/架构参考，现状 + 目标架构） |
+| MiniApp 平台蓝图与引擎升级 | `docs/miniapp-blueprint.md`、`docs/miniapp-engine-upgrade-plan.md` |
 | 外部扩展服务契约实例（V1-B） | `docs/video-workbench-implementation-plan.md` |
 | MiniApp 数据与协作（历史设计） | `docs/light-apps-architecture.md` |
 | MiniApp 增强计划（历史设计） | `docs/light-apps-enhancement-plan.md` |

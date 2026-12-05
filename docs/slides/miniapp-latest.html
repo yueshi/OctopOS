@@ -1,0 +1,1048 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="OctopOS MiniApp 最新全景：定位、功能、人机双表面、架构、接口、产物、引擎升级与路线图。">
+<meta name="theme-color" content="#071722">
+<title>OctopOS · MiniApp 最新全景</title>
+<style>
+  :root{
+    --ink:#12212f;
+    --muted:#5d6b7a;
+    --faint:#8c99a7;
+    --line:#dde5ed;
+    --paper:#f8fafc;
+    --brand:#0f766e;
+    --brand-soft:#e6f4f1;
+    --blue:#0369a1;
+    --blue-soft:#e7f2fa;
+    --amber:#b45309;
+    --amber-soft:#fdf1df;
+    --violet:#6d28d9;
+    --violet-soft:#f0eafd;
+    --green:#047857;
+    --green-soft:#e8f6f0;
+    --red:#b91c1c;
+    --red-soft:#fdeeee;
+    --stage-w:1280px;
+    --stage-h:720px;
+    --font:"Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    --mono:"SFMono-Regular","Cascadia Code","JetBrains Mono",Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    overflow:hidden;color:var(--ink);
+    background:
+      radial-gradient(800px 500px at 12% 0%,rgba(15,118,110,.09),transparent 62%),
+      radial-gradient(800px 500px at 92% 100%,rgba(3,105,161,.09),transparent 62%),
+      #dde5ed;
+    font-family:var(--font);-webkit-font-smoothing:antialiased;
+  }
+  #bar{position:fixed;left:0;top:0;height:3px;width:0;z-index:60;background:linear-gradient(90deg,#0f766e,#0369a1 55%,#6d28d9);transition:width .28s ease}
+  #viewport{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:14px}
+  #stage{width:var(--stage-w);height:var(--stage-h);position:relative;transform-origin:center center;flex:none}
+
+  .slide{
+    position:absolute;inset:0;display:none;flex-direction:column;overflow:hidden;
+    padding:32px 48px 42px;border-radius:16px;background:#fff;
+    box-shadow:0 22px 64px rgba(12,31,47,.18);
+    --sec:var(--brand);--sec-soft:var(--brand-soft);
+  }
+  .slide.active{display:flex;animation:rise .38s cubic-bezier(.2,.7,.2,1) both}
+  @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){.slide.active{animation:none}}
+  .slide::before{content:"";position:absolute;left:0;right:0;top:0;height:4px;z-index:0;background:linear-gradient(90deg,var(--sec),transparent 74%)}
+  .slide::after{content:"";position:absolute;right:-130px;top:-150px;width:380px;height:380px;border-radius:50%;background:radial-gradient(circle,var(--sec-soft) 0%,transparent 68%);opacity:.92;pointer-events:none;z-index:0}
+  .slide>*{position:relative;z-index:1}
+  .theme-product{--sec:var(--brand);--sec-soft:var(--brand-soft)}
+  .theme-arch{--sec:var(--blue);--sec-soft:var(--blue-soft)}
+  .theme-ops{--sec:var(--amber);--sec-soft:var(--amber-soft)}
+  .theme-road{--sec:var(--violet);--sec-soft:var(--violet-soft)}
+
+  .kicker{display:flex;align-items:center;gap:9px;font-size:10.5px;font-weight:800;letter-spacing:.17em;color:var(--sec);text-transform:uppercase}
+  .kicker .num{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:20px;padding:0 6px;border:1px solid var(--sec);border-radius:6px;background:var(--sec-soft);font-size:9.5px;letter-spacing:.04em}
+  h2{margin:6px 0 4px;font-size:29px;line-height:1.2;letter-spacing:-.018em;font-weight:850}
+  .sub{margin:0 0 12px;max-width:1080px;color:var(--muted);font-size:13px;line-height:1.55}
+  .body{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center;padding-top:2px;padding-bottom:34px;gap:10px;position:relative}
+  .footer{position:absolute;left:48px;right:48px;bottom:13px;display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding-top:7px;color:var(--faint);font-size:10px;letter-spacing:.02em;z-index:2}
+  .footer b{color:var(--sec)}
+  .footer .pg{font-variant-numeric:tabular-nums}
+
+  .card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(16,32,46,.035);min-width:0}
+  .card h3{margin:0 0 6px;font-size:14px;font-weight:800;line-height:1.3}
+  .card p{margin:0;color:var(--muted);font-size:11.8px;line-height:1.52}
+  .card p+p{margin-top:4px}
+  .card .strong{color:var(--ink);font-weight:700}
+  .ic{width:28px;height:28px;border-radius:8px;background:var(--sec-soft);color:var(--sec);display:inline-flex;align-items:center;justify-content:center;flex:none;font-size:13px;font-weight:900}
+  .ic svg{width:15px;height:15px}
+
+  .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:11px}
+  .grid-3 .card{min-height:250px;display:flex;flex-direction:column;justify-content:center}
+  .grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .grid-5{display:grid;grid-template-columns:repeat(5,1fr);gap:9px}
+  .grid-6{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+  .slide:not(.dense) .grid-4 .card{min-height:240px;display:flex;flex-direction:column;justify-content:center}
+  .slide:not(.dense) .grid-5 .card{min-height:270px;display:flex;flex-direction:column;justify-content:center}
+  .grid-6 .card{min-height:132px;display:flex;flex-direction:column;justify-content:center}
+
+  ul.clean{list-style:none;margin:0;padding:0}
+  ul.clean li{position:relative;padding:4px 0 4px 14px;color:var(--muted);font-size:11.7px;line-height:1.5}
+  ul.clean li::before{content:"";position:absolute;left:2px;top:9px;width:5px;height:5px;border-radius:2px;background:var(--sec);opacity:.72}
+  ul.clean li b{color:var(--ink)}
+  ul.checks{list-style:none;margin:0;padding:0}
+  ul.checks li{position:relative;padding:5px 0 5px 20px;color:var(--muted);font-size:11.7px;line-height:1.5}
+  ul.checks li::before{content:"✓";position:absolute;left:0;top:3px;width:14px;height:14px;border-radius:50%;background:var(--green-soft);color:var(--green);font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center}
+  ul.warns{list-style:none;margin:0;padding:0}
+  ul.warns li{position:relative;padding:4px 0 4px 20px;color:var(--muted);font-size:11.1px;line-height:1.46}
+  ul.warns li::before{content:"!";position:absolute;left:0;top:3px;width:14px;height:14px;border-radius:50%;background:var(--amber-soft);color:var(--amber);font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center}
+
+  .slide.dense .grid-4{flex:1;min-height:0}
+  .slide.dense .card{display:flex;flex-direction:column;padding:14px 15px}
+  .slide.dense .card h3{font-size:14px;margin-bottom:7px}
+  .slide.dense .card p{font-size:11.6px}
+  .slide.dense ul.checks li{font-size:11.7px;line-height:1.55;padding:5px 0 5px 21px}
+  .slide.dense .card .chips{margin-top:auto!important}
+
+  .chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--line);border-radius:999px;background:#f8fafc;color:var(--muted);font-size:9.8px;white-space:nowrap}
+  .chip.strong{background:var(--sec-soft);border-color:transparent;color:var(--sec);font-weight:750}
+  .chip.green{background:var(--green-soft);border-color:transparent;color:var(--green);font-weight:750}
+  .chip.amber{background:var(--amber-soft);border-color:transparent;color:var(--amber);font-weight:750}
+  .chip.blue{background:var(--blue-soft);border-color:transparent;color:var(--blue);font-weight:750}
+  .chip.violet{background:var(--violet-soft);border-color:transparent;color:var(--violet);font-weight:750}
+  .chips{display:flex;flex-wrap:wrap;gap:5px}
+
+  .mini-card{border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:#fbfcfe;min-width:0}
+  .mini-card b{display:block;font-size:10.7px;line-height:1.3;margin-bottom:2px;color:var(--ink)}
+  .mini-card span{display:block;color:var(--muted);font-size:9.7px;line-height:1.42}
+
+  .tag{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;font-size:9px;font-weight:800;letter-spacing:.02em;white-space:nowrap}
+  .tag.ok{background:var(--green-soft);color:var(--green)}
+  .tag.part{background:var(--amber-soft);color:var(--amber)}
+  .tag.plan{background:#eef2f6;color:#64748b}
+
+  code{font-family:var(--mono);font-size:.9em;background:#f1f5f9;border:1px solid #e4ebf2;border-radius:5px;padding:1px 5px;color:#334155;white-space:nowrap}
+  pre{margin:0;font-family:var(--mono);font-size:10.8px;line-height:1.55;color:#d7e5ec;background:#0b1b27;border:1px solid #173244;border-radius:10px;padding:11px 13px;overflow:hidden;white-space:pre-wrap}
+  pre .k{color:#5eead4}
+  pre .s{color:#fcd34d}
+  pre .c{color:#7f99a8}
+
+  .note{display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 11px;border:1px solid var(--line);border-left:3px solid var(--sec);border-radius:0 8px 8px 0;background:#fbfcfe;color:var(--muted);font-size:10.6px;line-height:1.48}
+  .note b{color:var(--ink)}
+  .takeaway{display:flex;align-items:flex-start;gap:8px;position:absolute;left:0;right:0;bottom:0;padding:8px 11px;border:1px solid var(--line);border-left:3px solid var(--sec);border-radius:0 8px 8px 0;background:#fbfcfe;color:var(--muted);font-size:10.6px;line-height:1.5}
+  .takeaway .tk{flex:none;color:var(--sec);font-size:8.4px;font-weight:850;letter-spacing:.12em;text-transform:uppercase;padding-top:1px}
+  .takeaway b{color:var(--ink)}
+
+  .statement{border-left:3px solid var(--sec);padding:2px 0 2px 16px}
+  .statement p{margin:0;max-width:1060px;font-size:17px;line-height:1.5;font-weight:750;letter-spacing:-.01em}
+  .statement p em{font-style:normal;color:var(--sec)}
+
+  .stat-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+  .stat{border:1px solid var(--line);border-radius:10px;padding:9px 10px;background:var(--sec-soft)}
+  .stat b{display:block;color:var(--sec);font-size:21px;line-height:1.05;font-weight:850;font-variant-numeric:tabular-nums}
+  .stat span{display:block;margin-top:3px;color:var(--muted);font-size:9.4px;line-height:1.3}
+
+  table.matrix{width:100%;border-collapse:separate;border-spacing:0;font-size:11px}
+  table.matrix th{text-align:left;padding:6px 8px;background:#f8fafc;border-bottom:1px solid var(--line);color:var(--faint);font-size:9.2px;letter-spacing:.08em;text-transform:uppercase;font-weight:800}
+  table.matrix td{padding:6px 8px;border-bottom:1px solid #edf2f7;color:var(--muted);vertical-align:top;line-height:1.4}
+  table.matrix td b{color:var(--ink)}
+  table.matrix tr:last-child td{border-bottom:none}
+
+  .diagram{display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;justify-content:center}
+  .d-row{display:flex;align-items:stretch;gap:7px;justify-content:center}
+  .d-box{flex:1;min-width:0;border:1px solid var(--line);border-radius:9px;background:#fff;padding:7px 9px;text-align:center}
+  .d-box b{display:block;font-size:10.8px;line-height:1.3}
+  .d-box span{display:block;margin-top:2px;color:var(--muted);font-size:9.2px;line-height:1.3}
+  .d-box.accent{background:var(--sec-soft);border-color:transparent}
+  .d-box.accent b{color:var(--sec)}
+  .d-box.dark{background:#0b1b27;border-color:#173244}
+  .d-box.dark b{color:#e6f4f1}
+  .d-box.dark span{color:#8fa8b6}
+  .d-arrow{display:flex;align-items:center;justify-content:center;color:#a9b6c2;font-size:12px;flex:none}
+  .d-label{text-align:center;color:var(--faint);font-size:8.8px;letter-spacing:.1em;text-transform:uppercase}
+
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;min-height:0}
+  .split.auto{flex:none}
+  .split.auto .panel{justify-content:flex-start}
+  .panel{border:1px solid var(--line);border-radius:12px;padding:13px 15px;background:#fff;min-height:0;display:flex;flex-direction:column;justify-content:center}
+  .panel h3{margin:0 0 6px;font-size:13px;font-weight:800}
+  .panel .lead{margin:0 0 6px;color:var(--muted);font-size:10.6px;line-height:1.45}
+
+  .flow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .flow .step{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:8px;padding:7px 10px;background:#fff;font-size:10.8px;color:var(--muted)}
+  .flow .step b{color:var(--ink);font-size:10.4px}
+  .flow .step.accent{background:var(--sec-soft);border-color:transparent}
+  .flow .step.accent b{color:var(--sec)}
+  .flow .n{width:17px;height:17px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--sec-soft);color:var(--sec);font-size:8.6px;font-weight:900;flex:none}
+  .flow .arr{color:#a9b6c2;font-size:11px}
+
+  .ladder{display:flex;align-items:flex-end;gap:8px;flex:1;min-height:0}
+  .rung{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px 11px;background:#fff;display:flex;flex-direction:column;justify-content:flex-end;min-height:0}
+  .rung b{font-size:11.4px;line-height:1.3}
+  .rung span{display:block;margin-top:3px;color:var(--muted);font-size:9.7px;line-height:1.35}
+  .rung .k{font-size:8.6px;font-weight:850;letter-spacing:.12em;color:var(--sec);text-transform:uppercase;margin-bottom:4px}
+  .rung.r1{height:32%;background:#fbfcfe}
+  .rung.r2{height:50%;background:var(--sec-soft)}
+  .rung.r3{height:68%;background:#fff}
+  .rung.r4{height:86%;background:var(--sec-soft)}
+
+  /* Cover */
+  .cover{background:#071722;color:#fff;padding:0;--sec:#2dd4bf;--sec-soft:rgba(45,212,191,.12)}
+  .cover::before{content:"";position:absolute;left:0;right:0;top:0;height:6px;background:linear-gradient(90deg,#2dd4bf,#f59e0b 42%,transparent 90%);z-index:2}
+  .cover::after{content:"";position:absolute;right:-120px;top:-160px;width:520px;height:520px;border-radius:50%;background:radial-gradient(circle,rgba(45,212,191,.16) 0%,transparent 66%);z-index:0}
+  .cover-inner{position:relative;z-index:3;display:grid;grid-template-columns:1.04fr .96fr;gap:22px;height:100%;padding:44px 56px 58px}
+  .cover-left{display:flex;flex-direction:column;min-width:0}
+  .cover .kicker{color:#5eead4}
+  .cover .kicker .num{border-color:rgba(94,234,212,.5);background:rgba(45,212,191,.1);color:#5eead4}
+  .cover h1{margin:24px 0 8px;font-size:58px;line-height:1.03;letter-spacing:-.03em;font-weight:900;color:#fff}
+  .cover h1 em{font-style:normal;background:linear-gradient(92deg,#fff 16%,#8ee7dc 68%,#5eead4 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .cover .tagline{margin:0;color:#c3d3dc;font-size:18px;line-height:1.48;font-weight:600;max-width:600px}
+  .cover .lede{margin:11px 0 0;max-width:600px;color:#8fa8b6;font-size:11.8px;line-height:1.62}
+  .cover-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-top:auto;padding-top:20px;max-width:630px}
+  .cover-stat{border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:7px 8px;background:rgba(255,255,255,.04)}
+  .cover-stat b{display:block;color:#d7e5ec;font-size:14px;line-height:1.1;font-weight:800;font-variant-numeric:tabular-nums}
+  .cover-stat span{display:block;margin-top:2px;color:#7f99a8;font-size:8.6px;line-height:1.25}
+  .cover-meta{display:flex;align-items:center;gap:14px;margin-top:14px;color:#7f99a8;font-size:9.8px}
+  .cover-meta b{color:#d7e5ec;font-weight:650}
+  .cover .footer{left:56px;right:56px;bottom:14px;border-top-color:rgba(255,255,255,.13);color:#75909f}
+  .cover .footer b{color:#5eead4}
+
+  .cover-visual{position:relative;display:flex;align-items:center;justify-content:center;min-width:0}
+  .halo{position:absolute;width:340px;height:340px;border-radius:50%;border:1px dashed rgba(94,234,212,.22);box-shadow:0 0 90px rgba(45,212,191,.1) inset}
+  .halo::before{content:"";position:absolute;inset:42px;border-radius:50%;border:1px solid rgba(94,234,212,.1)}
+  .mock{position:relative;width:390px;border:1px solid rgba(94,234,212,.22);border-radius:14px;background:linear-gradient(180deg,#0b1f2d,#081823);box-shadow:0 26px 70px rgba(0,0,0,.36);overflow:hidden;transform:rotate(-1.4deg)}
+  .mock-top{display:flex;align-items:center;gap:5px;height:30px;padding:0 10px;border-bottom:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.03)}
+  .mock-top i{width:6px;height:6px;border-radius:50%;background:#3c5666}
+  .mock-top .name{margin-left:7px;color:#9db4c2;font-size:8.6px;letter-spacing:.06em}
+  .mock-body{display:grid;grid-template-columns:56px 1fr;height:220px}
+  .mock-side{border-right:1px solid rgba(255,255,255,.07);padding:10px 8px;display:flex;flex-direction:column;gap:7px;background:rgba(255,255,255,.02)}
+  .mock-side i{display:block;height:7px;border-radius:4px;background:rgba(255,255,255,.1)}
+  .mock-side i:nth-child(1){background:rgba(45,212,191,.42);width:36px}
+  .mock-side i:nth-child(2){width:30px}
+  .mock-side i:nth-child(3){width:34px}
+  .mock-side i:nth-child(4){width:24px}
+  .mock-main{padding:11px;display:flex;flex-direction:column;gap:8px;min-width:0}
+  .mock-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+  .mock-kpis div{height:38px;border:1px solid rgba(94,234,212,.16);border-radius:6px;background:rgba(45,212,191,.06)}
+  .mock-kpis div:nth-child(2){background:rgba(3,105,161,.14);border-color:rgba(125,211,252,.14)}
+  .mock-kpis div:nth-child(3){background:rgba(245,158,11,.08);border-color:rgba(245,158,11,.14)}
+  .mock-chart{position:relative;flex:1;border:1px solid rgba(255,255,255,.08);border-radius:6px;background:rgba(255,255,255,.02);overflow:hidden}
+  .mock-chart span{position:absolute;bottom:0;width:9%;border-radius:3px 3px 0 0;background:linear-gradient(180deg,rgba(94,234,212,.75),rgba(45,212,191,.18))}
+  .mock-chart span:nth-child(1){left:7%;height:36%}
+  .mock-chart span:nth-child(2){left:21%;height:58%}
+  .mock-chart span:nth-child(3){left:35%;height:44%}
+  .mock-chart span:nth-child(4){left:49%;height:72%}
+  .mock-chart span:nth-child(5){left:63%;height:53%}
+  .mock-chart span:nth-child(6){left:77%;height:82%}
+  .mock-rows{display:flex;flex-direction:column;gap:4px}
+  .mock-rows b{display:block;height:6px;border-radius:3px;background:rgba(255,255,255,.08)}
+  .mock-rows b:nth-child(1){width:88%}
+  .mock-rows b:nth-child(2){width:72%}
+  .mock-rows b:nth-child(3){width:80%}
+  .float{position:absolute;z-index:4;padding:4px 8px;border:1px solid rgba(94,234,212,.25);border-radius:999px;background:rgba(7,23,34,.86);color:#8ee7dc;font-size:8.4px;letter-spacing:.08em;text-transform:uppercase;box-shadow:0 8px 20px rgba(0,0,0,.25)}
+  .float.f1{left:2px;top:78px}
+  .float.f2{right:6px;top:150px}
+  .float.f3{left:18px;bottom:86px}
+  .cube{position:absolute;right:12px;bottom:58px;width:74px;height:74px;transform:rotateX(-18deg) rotateY(34deg);transform-style:preserve-3d;z-index:4}
+  .cube i{position:absolute;width:74px;height:74px;border:1px solid rgba(94,234,212,.35);background:rgba(45,212,191,.12)}
+  .cube i:nth-child(1){transform:translateZ(37px)}
+  .cube i:nth-child(2){transform:rotateY(90deg) translateZ(37px)}
+  .cube i:nth-child(3){transform:rotateX(90deg) translateZ(37px)}
+
+  /* Closing */
+  .closing{background:#071722;color:#fff;padding:0;--sec:#2dd4bf;--sec-soft:rgba(45,212,191,.12)}
+  .closing::before{content:"";position:absolute;left:0;right:0;top:0;height:6px;background:linear-gradient(90deg,#2dd4bf,#f59e0b 46%,transparent 92%);z-index:2}
+  .closing::after{content:"";position:absolute;right:-120px;top:-160px;width:520px;height:520px;border-radius:50%;background:radial-gradient(circle,rgba(45,212,191,.15) 0%,transparent 66%);z-index:0}
+  .closing-inner{position:relative;z-index:3;display:grid;grid-template-columns:1.06fr .94fr;gap:26px;height:100%;padding:46px 56px 58px}
+  .closing-left{display:flex;flex-direction:column;height:100%;min-width:0}
+  .closing .kicker{color:#5eead4}
+  .closing h2{margin:16px 0 8px;font-size:37px;line-height:1.18;color:#fff;letter-spacing:-.02em}
+  .closing h2 em{font-style:normal;color:#5eead4}
+  .closing .sub{color:#a9c2cf;font-size:13px;max-width:620px}
+  .closing pre{margin-top:12px;max-width:600px;background:rgba(4,18,28,.72);border-color:rgba(94,234,212,.14)}
+  .closing-links{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
+  .closing-links .chip{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.12);color:#b7ccd7;font-size:9px}
+  .closing .footer{left:56px;right:56px;bottom:14px;border-top-color:rgba(255,255,255,.13);color:#75909f}
+  .closing .footer b{color:#5eead4}
+  .closing-mark{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0}
+  .big-mark{width:160px;height:160px;color:#5eead4;opacity:.92;filter:drop-shadow(0 0 38px rgba(45,212,191,.24))}
+  .closing-mark .qa{margin-top:14px;font-size:42px;font-weight:900;letter-spacing:.06em;color:#fff}
+  .closing-mark .qa-sub{margin-top:4px;color:#8fa8b6;font-size:10px;letter-spacing:.22em;text-transform:uppercase}
+  .closing-values{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:auto;padding-top:20px;max-width:620px}
+  .closing-value{border:1px solid rgba(255,255,255,.11);border-radius:8px;padding:7px 9px;background:rgba(255,255,255,.045)}
+  .closing-value b{display:block;color:#d7e5ec;font-size:10.8px}
+  .closing-value span{display:block;margin-top:2px;color:#7f99a8;font-size:8.8px;line-height:1.35}
+
+  /* HUD / index */
+  #hud{position:fixed;right:14px;bottom:10px;z-index:70;display:flex;align-items:center;gap:6px;padding:5px 7px;border:1px solid rgba(18,33,47,.12);border-radius:10px;background:rgba(255,255,255,.82);backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(12,31,47,.12);transition:opacity .22s ease}
+  #hud.idle{opacity:0;pointer-events:none}
+  #hud button{width:27px;height:27px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--muted);font-size:12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+  #hud button:hover{color:var(--ink);border-color:#c8d4df}
+  #pageno{min-width:52px;text-align:center;color:var(--muted);font-size:10px;font-variant-numeric:tabular-nums}
+  #index{position:fixed;inset:0;z-index:80;display:none;padding:34px;background:rgba(7,23,34,.94);color:#fff;overflow:auto}
+  #index.open{display:block}
+  .index-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;max-width:1180px;margin:0 auto 16px}
+  .index-head h3{margin:0;font-size:18px;letter-spacing:-.01em}
+  .index-head span{color:#8fa8b6;font-size:10px;letter-spacing:.12em;text-transform:uppercase}
+  .index-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;max-width:1180px;margin:0 auto}
+  .index-item{text-align:left;border:1px solid rgba(255,255,255,.12);border-radius:9px;background:rgba(255,255,255,.045);color:#d7e5ec;padding:9px 10px;cursor:pointer;font-family:inherit;font-size:10.6px;line-height:1.35}
+  .index-item:hover{border-color:rgba(94,234,212,.45);background:rgba(45,212,191,.1)}
+  .index-item b{display:block;color:#5eead4;font-size:8.6px;letter-spacing:.12em;margin-bottom:3px}
+
+  @media print{
+    @page{size:1280px 720px;margin:0}
+    body{overflow:visible;background:#fff}
+    #bar,#hud,#index{display:none!important}
+    #viewport{position:static;display:block;padding:0}
+    #stage{transform:none!important;width:auto;height:auto}
+    .slide{position:relative;display:flex!important;width:1280px;height:720px;border-radius:0;box-shadow:none;page-break-after:always;margin:0 auto}
+    .slide:last-child{page-break-after:auto}
+  }
+</style>
+</head>
+<body>
+<div id="bar"></div>
+
+<div id="viewport">
+<main id="stage">
+
+  <!-- 1 Cover -->
+  <section class="slide cover active" data-title="封面">
+    <div class="cover-inner">
+      <div class="cover-left">
+        <div class="kicker"><span class="num">01</span> OCTOPOS · MINIAPP PLATFORM</div>
+        <h1>MiniApp<br><em>最新全景</em></h1>
+        <p class="tagline">从「Agent 生成的沙箱页面」<br>到「人和 Agent 共用、跨端可渲染、可运营的应用运行时」</p>
+        <p class="lede">数据、动作、事件、产物四个共享原语；页面与 Chat 共用同一个 App Contract、Action Executor 与 Artifact Service。</p>
+        <div class="cover-stats">
+          <div class="cover-stat"><b>42</b><span>Agent 工具</span></div>
+          <div class="cover-stat"><b>23+8</b><span>页面 SDK 方法</span></div>
+          <div class="cover-stat"><b>14</b><span>能力位</span></div>
+          <div class="cover-stat"><b>~156</b><span>HTTP 路由</span></div>
+        </div>
+        <div class="cover-meta"><span><b>2026-12-04</b></span><span>schema <b>v52</b></span><span><b>feature/interior-design-miniapp</b></span></div>
+        <div class="footer"><span>OctopOS · MiniApp 最新全景</span><span>完整功能与架构</span></div>
+      </div>
+      <div class="cover-visual">
+        <div class="halo"></div>
+        <div class="mock">
+          <div class="mock-top"><i></i><i></i><i></i><span class="name">MINIAPP / WORKSPACE</span></div>
+          <div class="mock-body">
+            <div class="mock-side"><i></i><i></i><i></i><i></i></div>
+            <div class="mock-main">
+              <div class="mock-kpis"><div></div><div></div><div></div></div>
+              <div class="mock-chart"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+              <div class="mock-rows"><b></b><b></b><b></b></div>
+            </div>
+          </div>
+        </div>
+        <div class="float f1">Data</div>
+        <div class="float f2">Actions</div>
+        <div class="float f3">Artifacts</div>
+        <div class="cube"><i></i><i></i><i></i></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 Executive summary -->
+  <section class="slide theme-product" data-title="一页结论">
+    <div class="kicker"><span class="num">00</span> EXECUTIVE SUMMARY</div>
+    <h2>从「页面」到「运行时」</h2>
+    <p class="sub">MiniApp 已经有一套可用的数据、权限、AI 与集成底座；下一步不是再加几个 API，而是补上动作、产物、治理与渲染四层运行时。</p>
+    <div class="body">
+      <table class="matrix">
+        <thead><tr><th>维度</th><th>现在</th><th>目标</th><th>为什么</th></tr></thead>
+        <tbody>
+          <tr><td><b>应用模型</b></td><td>一份 <code>app.html</code> + 表 + 能力位</td><td><b>App Contract</b>：schema / actions / events / artifacts / render</td><td>Agent 能读、能调、能改，而不是重写整页</td></tr>
+          <tr><td><b>交互</b></td><td>页面为主，Agent 通过工具旁路</td><td><b>人机双表面</b>：页面 + Chat/Agent 共用执行器</td><td>同一业务动作，两个入口，结果/审计一致</td></tr>
+          <tr><td><b>产物</b></td><td>图片 <code>assets/</code> + 扩展上传</td><td><b>Artifact/Media Service</b>：文件/语音/视频/3D</td><td>人能把信息送进来，也能把成果拿走</td></tr>
+          <tr><td><b>渲染</b></td><td>2D HTML + 响应式 CSS</td><td><b>2D / 2.5D / WebGL2 / WebGPU 分层</b></td><td>同一应用跨 PC/移动；3D 按设备升级</td></tr>
+          <tr><td><b>治理</b></td><td>覆盖式写 HTML + 一版回滚</td><td><b>版本 / diff / 观测 / 预算 / 审计</b></td><td>Agent 频繁修改也需要生产级治理</td></tr>
+        </tbody>
+      </table>
+      <div class="statement"><p>一句话：MiniApp 不再只是 Agent 的<em>交付物</em>，而是一个可被 Agent 和人<em>共同操作</em>的应用运行时。</p></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>2026-12-04 · schema v52</span></div>
+  </section>
+
+  <!-- 3 Positioning -->
+  <section class="slide theme-product" data-title="定位">
+    <div class="kicker"><span class="num">01</span> POSITIONING</div>
+    <h2>零后端轻应用运行时</h2>
+    <p class="sub">把一份结构化数据，变成一个能被人直接使用、能嵌进任何宿主、能被 Agent 生成和更新的小应用。</p>
+    <div class="body">
+      <div class="grid-5">
+        <div class="card"><div class="ic">0</div><h3>零后端</h3><p>表、行、权限、审计、发布、备份由平台提供。集成成本 = 一份 HTML + 一张表。</p></div>
+        <div class="card"><div class="ic">↗</div><h3>可嵌入</h3><p>沙箱 iframe + <code>octopApp</code> SDK + 能力清单；看板/聊天/桌面/公开页共用。</p></div>
+        <div class="card"><div class="ic">◈</div><h3>受控</h3><p>页面无 JWT、无网络；外部 I/O 宿主代调；分享不泄露凭据。</p></div>
+        <div class="card"><div class="ic">⇄</div><h3>双表面</h3><p>同一个 App Contract 同时服务人和 Agent；页面与 Chat 不是两套逻辑。</p></div>
+        <div class="card"><div class="ic">↻</div><h3>可演进</h3><p>版本、观测、产物、动作，让 Agent 能持续修改与运营。</p></div>
+      </div>
+      <div class="note"><b>明确的非目标：</b>不是原生小程序运行时，不是低代码平台，不是 BI/报表工具，不是业务流程引擎，不是权威业务数据库。<span class="chips" style="margin-left:6px"><span class="chip">无每应用进程</span><span class="chip">无自定义域名</span><span class="chip">无任意服务端 JS</span></span></div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>MiniApp 的价值不在“能生成页面”，而在“生成之后还能被用、被改、被审计”。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>定位与边界</span></div>
+  </section>
+
+  <!-- 4 Boundaries -->
+  <section class="slide theme-product" data-title="边界与分工">
+    <div class="kicker"><span class="num">02</span> BOUNDARIES</div>
+    <h2>什么该用 MiniApp，什么不该</h2>
+    <p class="sub">判据：要「嵌到别处、免登录、单表或少表、读多写少」→ MiniApp；要「多页、重交互、逐帧剪辑」→ React；要「权威数据与编排」→ 原生表 + cron/events。</p>
+    <div class="body">
+      <div class="grid-4">
+        <div class="card"><span class="tag ok">首选</span><h3 style="margin-top:6px">MiniApp</h3><p><b>做什么：</b>单表/少表界面、轻填报、轻看板、审核/审片、聊天内摘要卡。</p><p><b>不做什么：</b>多步流程、逐帧剪辑、重 BI、多页应用。</p></div>
+        <div class="card"><span class="tag part">嵌入</span><h3 style="margin-top:6px">插件 UI</h3><p><b>做什么：</b>嵌在 Dashboard 聊天流里的业务卡片，随插件分发。</p><p><b>不做什么：</b>多页应用、沙箱外前端逻辑。</p></div>
+        <div class="card"><span class="tag part">重交互</span><h3 style="margin-top:6px">React 页面</h3><p><b>做什么：</b>多页应用、时间轴/多轨剪辑、重 BI 钻取。</p><p><b>不做什么：</b>免登录嵌入、公开分享页。</p></div>
+        <div class="card"><span class="tag part">权威</span><h3 style="margin-top:6px">原生表 + cron/events</h3><p><b>做什么：</b>权威业务数据、定时任务、跨系统编排。</p><p><b>不做什么：</b>面向人的交互界面。</p></div>
+      </div>
+      <div class="note"><b>场景收敛：</b>台账与填报、轻看板与摘要、外部数据速览、审核与内容流转、对外只读发布、外部系统“最后一公里”、个人/团队轻工具。其余需求先按非目标拒绝或转介。</div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>MiniApp 是“展示、装配、编排”层，不是权威业务库，也不是万能前端。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>与相邻形态分工</span></div>
+  </section>
+
+  <!-- 5 Feature map 1 -->
+  <section class="slide theme-product dense" data-title="功能全景：数据与界面">
+    <div class="kicker"><span class="num">03</span> FEATURE MAP · 1</div>
+    <h2>创建、数据、界面、协作与发布</h2>
+    <p class="sub">主干已经跑通：Agent 建表写页面，人用页面读写数据，协作者按 ACL 进入，公开链接只读分享。</p>
+    <div class="body">
+      <div class="grid-4">
+        <div class="card"><h3>创建</h3><ul class="checks"><li>Agent 工具：<code>app_create</code> + <code>app_write_html</code></li><li>Excel/CSV 快速模式：确定性渲染，不走 LLM</li><li>8 个系统模板 + 专家模板</li><li>从模板/文件建应用、setup plan</li><li>空表 / 文件 / 模板三种起点</li></ul><div class="chips" style="margin-top:6px"><span class="tag plan">规划 · 云端市场</span></div></div>
+        <div class="card"><h3>数据</h3><ul class="checks"><li>12 表/应用；行级 CAS + 幂等</li><li>CSV/Excel/JSON 导入、CSV 导出、备份 v3</li><li>引用列、服务端聚合、查询下推</li><li>行级范围、列级/值级 PII、行历史</li><li>导入 dry-run / upsert / 失败行回传</li></ul><div class="chips" style="margin-top:6px"><span class="tag ok">已落地 · 12 表</span><span class="tag ok">已落地 · 2 万行/表</span></div></div>
+        <div class="card"><h3>界面</h3><ul class="checks"><li>单文件 HTML ≤2MB + <code>octopApp</code> SDK</li><li>23 个顶层方法 + 8 个 service 子方法</li><li>14 个能力位；双层沙箱 + CSP</li><li>2D/2.5D 渲染；装修页已有轴测视图</li><li>图片上传 + 素材 ≤5MB + 公开 asset</li></ul><div class="chips" style="margin-top:6px"><span class="tag part">部分 · 3D/档位</span></div></div>
+        <div class="card"><h3>协作与发布</h3><ul class="checks"><li>owner/admin/协作者/guest；行级 PII</li><li>邀请、加入码、host policy、访问申请</li><li>只读公开链接 + 发布快照 + OG 分享图</li><li>应用交接、删除守卫、团队交付物</li><li>访问申请 + 双 owner 审批</li></ul><div class="chips" style="margin-top:6px"><span class="tag plan">规划 · 公开看板</span><span class="tag plan">规划 · 公开填报</span></div></div>
+      </div>
+      <div class="note"><b>8 个系统模板：</b>客户跟进、月度开支、库存盘点、项目任务、费用报销、内容审核、视频审片、装修方案。</div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>数据底座与权限治理是强项；界面仍是“单文件 + 2D”，这是后面动作/产物/引擎升级的起点。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>功能全景 · 1/2</span></div>
+  </section>
+
+  <!-- 6 Feature map 2 -->
+  <section class="slide theme-product dense" data-title="功能全景：AI 与集成">
+    <div class="kicker"><span class="num">04</span> FEATURE MAP · 2</div>
+    <h2>AI、集成、事件与分发</h2>
+    <p class="sub">MiniApp 不只是表格：有 AI 助手/任务、外部读写服务、事件进出、应用调度和多宿主分发。</p>
+    <div class="body">
+      <div class="grid-4">
+        <div class="card"><h3>AI</h3><ul class="checks"><li>页面只读助手：工具循环 + 图表 + SSE</li><li>一次性文本生成：<code>ai.generate</code></li><li>3 类 AI 任务：摘要/整表摘要/图文初审</li><li>任务状态机 + 通知 + 用量归因</li><li>助手/生成/任务均计入 owner 额度</li></ul><div class="chips" style="margin-top:6px"><span class="tag plan">规划 · 按应用选模型</span><span class="tag part">部分 · 流式/多模态</span></div></div>
+        <div class="card"><h3>集成</h3><ul class="checks"><li>工作区/连接器数据源，手动/定时同步</li><li>只读外部服务：工具白名单 + URL 前缀 + 缓存</li><li>扩展写服务：幂等账本 + 两阶段确认 + 分片上传</li><li>入站 ingress / 出站 Webhook / 应用调度</li><li>游标增量 + 失败指数退避</li></ul><div class="chips" style="margin-top:6px"><span class="tag part">部分 · run_agent</span></div></div>
+        <div class="card"><h3>事件</h3><ul class="checks"><li>收件箱游标 + ack；表触发器</li><li>出站 Webhook：HMAC + outbox 重试</li><li>app-owned 入站入口：签名 + 限流</li><li>外部事件平面复用，不新建总线</li><li>每 app 500 条 / 30 天保留</li></ul><div class="chips" style="margin-top:6px"><span class="tag plan">规划 · 事件→Agent</span></div></div>
+        <div class="card"><h3>分发与宿主</h3><ul class="checks"><li>公开链接 + 发布快照 + 分享卡片</li><li>个人多 Board、AgentOS 桌面窗口</li><li>IM 分享链接、D3 认证链接、身份绑定</li><li>详情/聊天/看板/桌面/公开页/IM</li><li>公开链接 token 可撤销 / 过期</li></ul><div class="chips" style="margin-top:6px"><span class="tag plan">规划 · Bundle v2</span></div></div>
+      </div>
+      <div class="note"><b>当前强项：</b>数据、身份/ACL/PII、AI 任务、外部集成、多宿主。<b>主要缺口：</b>动作层、产物层、可观测性、版本治理、实时/事件驱动、渲染档位。</div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>平台已经“能交付”，下一步要让它“能被 Agent 运营、能跨端呈现、能被持续改进”。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>功能全景 · 2/2</span></div>
+  </section>
+
+  <!-- 7 Numbers -->
+  <section class="slide theme-arch" data-title="关键数字">
+    <div class="kicker"><span class="num">05</span> BY THE NUMBERS</div>
+    <h2>一套已经跑起来的平台</h2>
+    <p class="sub">不是 demo：工具、SDK、能力、路由、模板、限额都已经在真实链路里。</p>
+    <div class="body">
+      <div class="stat-grid">
+        <div class="stat"><b>42</b><span>Agent 工具</span></div>
+        <div class="stat"><b>23+8</b><span>SDK 顶层 + service</span></div>
+        <div class="stat"><b>14</b><span>能力位（13 执行）</span></div>
+        <div class="stat"><b>~156</b><span>MiniApp 路由</span></div>
+        <div class="stat"><b>8</b><span>系统模板</span></div>
+        <div class="stat"><b>3</b><span>AI 任务类型</span></div>
+      </div>
+      <div class="panel" style="margin-top:2px">
+        <h3>运行限额</h3>
+        <div class="chips" style="gap:6px">
+          <span class="chip strong">50 应用/用户</span><span class="chip strong">12 表/应用</span><span class="chip strong">50 列/表</span><span class="chip strong">2 万行/表</span><span class="chip strong">5MB/表</span><span class="chip strong">2MB HTML</span><span class="chip strong">5MB 素材</span><span class="chip strong">50MB 扩展上传</span>
+        </div>
+        <p style="margin-top:8px;color:var(--muted);font-size:10.6px;line-height:1.5">行级 CAS、幂等键、PII 脱敏、公开面 token+IP 限流、审计与行历史都在默认链路里；多实例限流仍是每进程，需要全局时用 DB 租约或网关。</p>
+      </div>
+      <div class="note"><b>版本：</b>schema v52；分支 <code>feature/interior-design-miniapp</code>；当前状态以 <code>miniapp-overview.md</code> 为准，本文以 <code>miniapp-architecture.md</code> 为完整参考。</div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>关键数字</span></div>
+  </section>
+
+  <!-- 8 Strengths / gaps -->
+  <section class="slide theme-arch" data-title="强项与缺口">
+    <div class="kicker"><span class="num">06</span> STRENGTHS & GAPS</div>
+    <h2>强在底座，缺在运行时</h2>
+    <p class="sub">数据、权限、AI、集成已经是平台级实现；缺的是让 Agent 能“调用、观察、修复、演进”的运行时层。</p>
+    <div class="body">
+      <div class="split auto">
+        <div class="panel" style="border-left:3px solid var(--green)">
+          <h3 style="color:var(--green)">已经很强</h3>
+          <ul class="checks">
+            <li><b>数据底座：</b>多表、CAS、幂等、引用、聚合、查询下推、行历史、备份 v3</li>
+            <li><b>权限治理：</b>ACL、行级 PII、guest、邀请/加入码、host policy、审计</li>
+            <li><b>AI 任务：</b>摘要/整表摘要/图文初审，状态机 + 通知 + 用量归因</li>
+            <li><b>外部集成：</b>只读服务、扩展写、入站/出站、调度</li>
+            <li><b>多宿主：</b>详情、聊天、Board、桌面、公开链接、IM</li>
+            <li><b>沙箱：</b>写入校验、双层 wrapper、CSP、WebRTC 冻结</li>
+          </ul>
+        </div>
+        <div class="panel" style="border-left:3px solid var(--amber)">
+          <h3 style="color:var(--amber)">仍然缺</h3>
+          <ul class="warns">
+            <li><b>Action contract：</b>Agent 只能 CRUD/固定任务，不能调用应用业务动作</li>
+            <li><b>Artifact/Media：</b>文件/语音/视频/3D 没有统一进出</li>
+            <li><b>可观测：</b>页面 JS 错误、per-app analytics 没有回到 Agent</li>
+            <li><b>版本治理：</b>只有上一版 HTML，没有历史/diff/灰度</li>
+            <li><b>实时与事件：</b>5 秒轮询；事件不能触发 Agent</li>
+            <li><b>渲染：</b>单文件 2MB 放不下引擎；没有跨端档位/3D</li>
+            <li><b>生态：</b>公开看板、Bundle v2、市场、公开填报</li>
+          </ul>
+        </div>
+      </div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>下一步的优先级不是“更多 API”，而是“动作 + 产物 + 可观测 + 版本 + 渲染”五块运行时底座。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>强项与缺口</span></div>
+  </section>
+
+  <!-- 9 Dual surface -->
+  <section class="slide theme-arch" data-title="人机双表面">
+    <div class="kicker"><span class="num">07</span> DUAL SURFACE</div>
+    <h2>一个 Contract，两个表面</h2>
+    <p class="sub">不要做两套应用：页面和 Agent 都是 App Contract 的客户端，共用 Action Executor、Artifact Service、权限与审计。</p>
+    <div class="body">
+      <div class="diagram">
+        <div class="d-row"><div class="d-box accent" style="max-width:520px"><b>App Contract</b><span>schema · actions · events · artifacts · capabilities · scopes · render · version</span></div></div>
+        <div class="d-arrow">↓</div>
+        <div class="d-row">
+          <div class="d-box" style="flex:1"><b>Human Surface</b><span>HTML / 2D / 2.5D / 3D · octopApp SDK · actions.run · askAgent · files/voice</span></div>
+          <div class="d-box" style="flex:1"><b>Agent Surface</b><span>app_* tools · app_get_context · app_run_action · app_validate/preview · artifacts</span></div>
+        </div>
+        <div class="d-arrow">↓</div>
+        <div class="d-row"><div class="d-box dark" style="max-width:940px"><b>Shared Runtime</b><span>Action Executor · Artifact Service · Event Bus · Auth + Consent · Versioning · Observability · Audit</span></div></div>
+      </div>
+      <div class="grid-3" style="margin-top:4px">
+        <div class="mini-card"><b>同一动作</b><span>页面按钮和 Agent 工具走同一个执行器，结果/审计一致。</span></div>
+        <div class="mini-card"><b>同一产物</b><span>人上传的文件、Agent 生成的报告，都在同一个 Artifact Store。</span></div>
+        <div class="mini-card"><b>同一权限</b><span>ACL + 能力位 + HITL 对两个表面同时生效。</span></div>
+      </div>
+      <div class="statement" style="margin-top:auto"><p>Chat 负责<em>说清楚要什么</em>，MiniApp 负责<em>精确地做</em>。</p></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>人机双表面</span></div>
+  </section>
+
+  <!-- 10 Primitives -->
+  <section class="slide theme-arch" data-title="四个共享原语">
+    <div class="kicker"><span class="num">08</span> PRIMITIVES</div>
+    <h2>数据、动作、事件、产物</h2>
+    <p class="sub">四个原语，两个表面，一套底座。现在缺的是动作与产物；数据和事件已有基础。</p>
+    <div class="body">
+      <div class="grid-4">
+        <div class="card"><div class="ic">▦</div><h3>数据</h3><p><b>人：</b>看、填、改。</p><p><b>Agent：</b>读、写、聚合。</p><p><b>底座：</b>schema + rows + CAS + PII + ACL。</p><div class="chips" style="margin-top:5px"><span class="tag ok">已落地</span></div></div>
+        <div class="card"><div class="ic">▶</div><h3>动作</h3><p><b>人：</b>点按钮、提交。</p><p><b>Agent：</b><code>app_run_action</code>。</p><p><b>底座：</b>校验/授权/幂等/HITL/审计。</p><div class="chips" style="margin-top:5px"><span class="tag plan">规划</span></div></div>
+        <div class="card"><div class="ic">◉</div><h3>事件</h3><p><b>人：</b>通知、刷新。</p><p><b>Agent：</b>订阅、触发任务。</p><p><b>底座：</b>inbox/outbox/ingress/schedule。</p><div class="chips" style="margin-top:5px"><span class="tag ok">基础</span><span class="tag part">部分 · 事件→Agent</span></div></div>
+        <div class="card"><div class="ic">◫</div><h3>产物</h3><p><b>人：</b>上传/预览/下载/分享。</p><p><b>Agent：</b>读取/生成/挂载。</p><p><b>底座：</b>存储/元数据/处理/签名。</p><div class="chips" style="margin-top:5px"><span class="tag part">部分 · 图片</span><span class="tag plan">规划 · 通用</span></div></div>
+      </div>
+      <div class="note"><b>关键判断：</b>动作和产物是把“页面”变成“运行时”的两块地基；没有它们，Agent 只能 CRUD，用户也只能在页面里手动操作。</div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>四个原语共享同一个 Contract，才不会出现“页面一套、聊天一套”的漂移。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>共享原语</span></div>
+  </section>
+
+  <!-- 11 Collaboration patterns -->
+  <section class="slide theme-product" data-title="人机协作模式">
+    <div class="kicker"><span class="num">09</span> COLLABORATION</div>
+    <h2>Agent 不只是侧边栏</h2>
+    <p class="sub">人机协作不是“把 Agent 塞进聊天框”，而是让构建、操作、审批、解释、接力都发生在同一个应用状态上。</p>
+    <div class="body">
+      <div class="grid-6">
+        <div class="card"><h3>① 构建者</h3><p>Agent 生成 HTML/scene/contract → 校验/预览/diff → 人确认。</p></div>
+        <div class="card"><h3>② 副驾驶</h3><p>应用内 <code>askAgent({context})</code>，带当前行、视图、产物。</p></div>
+        <div class="card"><h3>③ 操作者</h3><p>事件触发任务 → 调 action → 人看审批、审计、通知。</p></div>
+        <div class="card"><h3>④ 审核者</h3><p>人批准/拒绝/纠正；反馈进入 Agent 的评测与记忆。</p></div>
+        <div class="card"><h3>⑤ 接力与锁</h3><p><code>expected_version</code>、编辑锁、Agent 状态、撤销。</p></div>
+        <div class="card"><h3>⑥ 可解释</h3><p>每个 Agent 动作有输入、依据、影响、版本、回滚。</p></div>
+      </div>
+      <div class="note"><b>交互原则：</b>预览先于执行；高风险动作 HITL；结果卡在页面与 Chat 同时可见；所有 Agent 动作可撤销/可追溯。</div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>“兼顾人和 Agent”不是两套 UI，而是同一状态上的不同权限与不同呈现。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>人机协作</span></div>
+  </section>
+
+  <!-- 12 Runtime architecture -->
+  <section class="slide theme-arch" data-title="运行时架构">
+    <div class="kicker"><span class="num">10</span> RUNTIME</div>
+    <h2>宿主 / 沙箱 / 桥 / 服务</h2>
+    <p class="sub">页面永远不持有 JWT、不直连网络；所有读写经宿主桥，服务端再做 ACL/能力/PII 校验。</p>
+    <div class="body">
+      <div class="diagram">
+        <div class="d-label">HOST SURFACES</div>
+        <div class="d-row">
+          <div class="d-box"><b>Dashboard</b><span>详情 / 数据面板</span></div>
+          <div class="d-box"><b>Chat</b><span>app_card / 侧栏</span></div>
+          <div class="d-box"><b>Board</b><span>看板格子</span></div>
+          <div class="d-box"><b>Desktop</b><span>窗口 / Dock</span></div>
+          <div class="d-box"><b>Public</b><span>/p/{token}</span></div>
+          <div class="d-box"><b>IM</b><span>链接 / 认证</span></div>
+        </div>
+        <div class="d-arrow">↓</div>
+        <div class="d-row">
+          <div class="d-box accent" style="flex:1"><b>wrapper 文档</b><span>CSP frame-src 'none' · 双向转发 · 导航熔断</span></div>
+          <div class="d-arrow">→</div>
+          <div class="d-box dark" style="flex:1.4"><b>app iframe</b><span>opaque origin · sandbox=allow-scripts · 无 JWT · 无网络</span></div>
+          <div class="d-arrow">→</div>
+          <div class="d-box" style="flex:1"><b>octopApp SDK</b><span>23 方法 + service</span></div>
+        </div>
+        <div class="d-arrow">↓</div>
+        <div class="d-row">
+          <div class="d-box accent" style="flex:1"><b>宿主桥</b><span>来源校验 · 方法白名单 · 能力位</span></div>
+          <div class="d-arrow">→</div>
+          <div class="d-box" style="flex:1"><b>API</b><span>/apps · /public · /guest</span></div>
+          <div class="d-arrow">→</div>
+          <div class="d-box" style="flex:1"><b>AppService</b><span>ACL · PII · 生命周期</span></div>
+        </div>
+        <div class="d-arrow">↓</div>
+        <div class="d-row">
+          <div class="d-box"><b>DB</b><span>SQLite / PG</span></div>
+          <div class="d-box"><b>Workspace</b><span>app.html / assets</span></div>
+          <div class="d-box"><b>Events</b><span>inbox / outbox</span></div>
+          <div class="d-box"><b>AI</b><span>assistant / task</span></div>
+          <div class="d-box"><b>Connectors</b><span>services / extensions</span></div>
+        </div>
+      </div>
+      <div class="chips" style="justify-content:center;margin-top:2px"><span class="chip strong">5s data_version 轮询</span><span class="chip strong">onDataChange</span><span class="chip strong">写入时 validate_html</span><span class="chip strong">运行时双层 CSP</span><span class="chip strong">WebRTC 冻结</span></div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>同 renderer process 仍是已知风险；3D/死循环需要 watchdog，后续评估独立 origin。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>运行时架构</span></div>
+  </section>
+
+  <!-- 13 Data & access -->
+  <section class="slide theme-arch" data-title="数据与权限">
+    <div class="kicker"><span class="num">11</span> DATA & ACCESS</div>
+    <h2>数据是权威，权限是边界</h2>
+    <p class="sub">行是权威数据；HTML 是投影。权限不是页面过滤，而是服务端 ACL + 能力位 + 行范围 + PII。</p>
+    <div class="body">
+      <div class="split auto">
+        <div class="panel">
+          <h3>数据模型</h3>
+          <ul class="checks">
+            <li><b>表/行：</b><code>light_app_tables</code> + <code>light_app_rows</code>；12 表/应用，2 万行/表</li>
+            <li><b>CAS：</b>行级 <code>version</code>；冲突 409</li>
+            <li><b>幂等：</b><code>client_request_id</code>；数据源 <code>(source_id, source_key)</code></li>
+            <li><b>引用：</b><code>reference</code> + <code>ref_table</code> / <code>ref_label</code>；删除/替换守卫</li>
+            <li><b>聚合：</b>服务端 group_by + sum/avg/count/min/max</li>
+            <li><b>PII：</b>列级标记 + 值级检测；viewer/公开/导出脱敏</li>
+            <li><b>行范围：</b><code>row_scope=app|user</code>；user 只看自己的行</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3>权限与身份</h3>
+          <ul class="checks">
+            <li><b>角色：</b>owner / admin / 协作者 / guest / 公开只读</li>
+            <li><b>能力位：</b>14 个；旧应用 R1 全开，新应用安全集，高风险 Owner 开启</li>
+            <li><b>身份 v3：</b>member/guest、邀请、加入码、host policy、访问申请</li>
+            <li><b>app-scoped JWT：</b>2 小时，只允许该 app 路由</li>
+            <li><b>IM：</b><code>channel_identities</code> + <code>ToolScope</code>；群聊/未绑定受限</li>
+            <li><b>HITL：</b>删除、改结构、公开、集成写等强制审批</li>
+          </ul>
+          <div class="chips" style="margin-top:6px"><span class="chip green">data.read</span><span class="chip green">data.write</span><span class="chip amber">ai.generate</span><span class="chip amber">external.write</span><span class="chip amber">events.emit</span></div>
+        </div>
+      </div>
+      <div class="note"><b>强制点：</b>页面 bridge → 方法白名单；API → ACL/能力位；数据端点 → 行范围/PII；Agent 工具 → 风险分级/HITL/审计；公开面 → token + 公开表 + 限流。</div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>数据与权限</span></div>
+  </section>
+
+  <!-- 14 Interfaces -->
+  <section class="slide theme-arch" data-title="接口地图">
+    <div class="kicker"><span class="num">12</span> INTERFACES</div>
+    <h2>四个入口，一套契约</h2>
+    <p class="sub">人用 SDK，Agent 用工具，外部用 HTTP，页面用能力位；它们都指向同一个 AppService 和数据模型。</p>
+    <div class="body">
+      <div class="grid-4">
+        <div class="card"><h3>Human SDK</h3><p class="strong">23 个顶层方法 + 8 个 service 子方法</p><ul class="clean"><li><code>me/schema/tables</code></li><li><code>listRows/aggregate</code></li><li><code>append/update/deleteRow</code></li><li><code>generate/runTask</code></li><li><code>upload/asset/composeMessage</code></li><li><code>events/emitEvent</code></li><li><code>service().call/invoke/upload</code></li></ul></div>
+        <div class="card"><h3>Agent tools</h3><p class="strong">42 个 app_* 工具</p><ul class="clean"><li>检查/计划：inspect/propose</li><li>生命周期：create/open/share/delete</li><li>结构/能力：add_table/alter_schema</li><li>数据：read/append/update/delete/import</li><li>服务：add/list/remove</li><li>集成：ingress/webhook/health/trace</li><li>AI 任务：run/get/list/cancel</li></ul></div>
+        <div class="card"><h3>HTTP</h3><p class="strong">约 156 条 MiniApp 路由</p><ul class="clean"><li>应用：<code>/api/apps</code></li><li>公开：<code>/api/public/apps</code> + <code>/p/{token}</code></li><li>成员/guest/邀请/加入码</li><li>访问申请/认证链接/IM 绑定</li><li>看板/游戏</li><li>JWT 豁免集中在 <code>api/deps.py</code></li></ul></div>
+        <div class="card"><h3>Capabilities</h3><p class="strong">14 个能力位</p><ul class="clean"><li>数据：read/write</li><li>资产：asset.read/write</li><li>AI：generate/agent_task</li><li>外部：open/fetch/write</li><li>事件：read/emit</li><li>宿主：chat.compose/game.launch</li><li>预留：schedules.manage</li></ul></div>
+      </div>
+      <div class="note"><b>规划新增：</b><code>actions.*</code>、<code>artifacts.*</code>、<code>device/viewport/input</code>、<code>assets.load/engine</code>、<code>app_get_context</code>、<code>app_run_action</code>、<code>app_validate/preview</code>、<code>app_get_health</code>。</div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>接口不是越多越好；关键是页面、Chat、Agent 调的是同一套语义。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>接口地图</span></div>
+  </section>
+
+  <!-- 15 Action layer -->
+  <section class="slide theme-product" data-title="Action Executor">
+    <div class="kicker"><span class="num">13</span> ACTION LAYER</div>
+    <h2>业务动作，从 HTML 里抽出来</h2>
+    <p class="sub">页面按钮、Chat 预览、Agent 工具，都调用同一个 Action Executor；领域逻辑不再只存在于 HTML 的 JS 里。</p>
+    <div class="body">
+      <div class="split auto">
+        <div class="panel" style="background:#0b1b27;border-color:#173244">
+<pre>{
+  <span class="k">"actions"</span>: {
+    <span class="k">"approve"</span>: {
+      <span class="k">"input"</span>: { <span class="k">"row_id"</span>: <span class="s">"string"</span>, <span class="k">"note"</span>: <span class="s">"string?"</span> },
+      <span class="k">"permission"</span>: <span class="s">"edit_data"</span>,
+      <span class="k">"idempotency"</span>: <span class="s">"required"</span>,
+      <span class="k">"hitl"</span>: <span class="s">"never"</span>,
+      <span class="k">"effects"</span>: [
+        { <span class="k">"type"</span>: <span class="s">"transition"</span>, <span class="k">"table"</span>: <span class="s">"main"</span>,
+          <span class="k">"field"</span>: <span class="s">"status"</span>, <span class="k">"to"</span>: <span class="s">"approved"</span> },
+        { <span class="k">"type"</span>: <span class="s">"emit_event"</span>, <span class="k">"event"</span>: <span class="s">"order.approved"</span> },
+        { <span class="k">"type"</span>: <span class="s">"notify"</span>, <span class="k">"to"</span>: <span class="s">"row_owner"</span> }
+      ]
+    }
+  }
+}</pre>
+        </div>
+        <div class="panel">
+          <h3>执行链</h3>
+          <div class="flow" style="flex-direction:column;align-items:stretch;gap:5px">
+            <div class="step"><span class="n">1</span><b>校验 input schema</b></div>
+            <div class="step"><span class="n">2</span><b>授权</b>：角色 × action × 行 × PII</div>
+            <div class="step"><span class="n">3</span><b>幂等</b>：idempotency key</div>
+            <div class="step"><span class="n">4</span><b>HITL</b>：高风险/外部写</div>
+            <div class="step"><span class="n">5</span><b>执行 effects</b></div>
+            <div class="step"><span class="n">6</span><b>发事件 + 审计 + 通知</b></div>
+          </div>
+          <div class="chips" style="margin-top:7px"><span class="chip strong">update_row</span><span class="chip strong">append_row</span><span class="chip strong">transition</span><span class="chip strong">call_service</span><span class="chip strong">run_task</span><span class="chip strong">emit_event</span><span class="chip strong">notify</span></div>
+          <p style="margin-top:7px;color:var(--muted);font-size:10.4px;line-height:1.5">复杂逻辑走扩展服务或注册任务；不开放任意服务端 JS。</p>
+        </div>
+      </div>
+      <div class="statement" style="margin-top:auto"><p>页面 <code>actions.run</code>、Chat 预览、Agent <code>app_run_action</code>，最终都落到<em>同一个执行器</em>。</p></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>Action Executor · 规划</span></div>
+  </section>
+
+  <!-- 16 Artifact layer -->
+  <section class="slide theme-product" data-title="Artifact Service">
+    <div class="kicker"><span class="num">14</span> ARTIFACT LAYER</div>
+    <h2>文件、语音、图片、视频、3D 都是产物</h2>
+    <p class="sub">人把信息送进来，Agent 把成果生出来；两边共用同一个 Artifact Store、同一套处理流水线和权限。</p>
+    <div class="body">
+      <div class="split auto">
+        <div class="panel">
+          <h3>输入 → 输出</h3>
+          <div class="grid-2" style="gap:7px">
+            <div class="mini-card"><b>输入</b><span>文字、文件、图片、语音、视频、聊天附件、相机/粘贴。</span></div>
+            <div class="mini-card"><b>输出</b><span>文件/报告、图片/图表、视频、音频、公开链接。</span></div>
+          </div>
+          <div class="chips" style="margin-top:8px"><span class="chip strong">PDF</span><span class="chip strong">Office</span><span class="chip strong">CSV</span><span class="chip strong">Audio</span><span class="chip strong">Video</span><span class="chip strong">GLB</span><span class="chip strong">KTX2</span></div>
+          <p style="margin-top:8px;color:var(--muted);font-size:10.4px;line-height:1.5">页面 API：<code>files.pick/upload</code>、<code>voice.record/transcribe/speak</code>、<code>artifacts.list/get/download/share</code>。</p>
+        </div>
+        <div class="panel">
+          <h3>处理流水线</h3>
+          <div class="flow" style="flex-direction:column;align-items:stretch;gap:5px">
+            <div class="step"><span class="n">1</span><b>Ingest</b>：picker / drag / paste / camera / mic / chat</div>
+            <div class="step"><span class="n">2</span><b>Validate</b>：MIME / 病毒 / 大小 / 解压炸弹</div>
+            <div class="step"><span class="n">3</span><b>Store</b>：对象存储 + 元数据 + ACL + 版本</div>
+            <div class="step"><span class="n">4</span><b>Process</b>：缩略图 / OCR / STT / 文档抽取 / 转码</div>
+            <div class="step"><span class="n">5</span><b>Bind</b>：行 / action / task / 事件</div>
+            <div class="step"><span class="n">6</span><b>Deliver</b>：预览 / 下载 / 分享 / Chat 卡片</div>
+          </div>
+        </div>
+      </div>
+      <div class="note"><b>Agent 工具：</b><code>app_list_artifacts</code> / <code>app_create_artifact</code> / <code>app_attach_artifact</code> / <code>app_import_artifact</code> / <code>app_share_artifact</code>。聊天上传 → App action；Agent 生成 → App 卡片；公开链接 → 签名 URL。</div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>Artifact/Media Service · 规划</span></div>
+  </section>
+
+  <!-- 17 Engine upgrade -->
+  <section class="slide theme-ops" data-title="引擎升级">
+    <div class="kicker"><span class="num">15</span> ENGINE UPGRADE</div>
+    <h2>引擎由宿主提供，不塞进 2MB HTML</h2>
+    <p class="sub">单文件 HTML 放不下 Three.js，也不该让每个应用自带引擎。升级的是运行时分层，不是换一个“更重的引擎”。</p>
+    <div class="body">
+      <div class="split auto">
+        <div class="panel" style="border-left:3px solid var(--red)">
+          <h3 style="color:var(--red)">硬约束</h3>
+          <ul class="warns">
+            <li>HTML ≤2MB，所有 CSS/JS 内联</li>
+            <li>无外部脚本；CSP <code>connect-src 'none'</code></li>
+            <li>无 Worker/WASM；素材只收图片</li>
+            <li>页面无设备/视口/GPU 信息</li>
+            <li>同 renderer process，死循环可卡宿主</li>
+          </ul>
+          <div class="statement" style="margin-top:10px"><p style="font-size:13px">Three.js 压缩后 ≈600KB，<em>占掉大半预算</em>。</p></div>
+        </div>
+        <div class="panel" style="border-left:3px solid var(--green)">
+          <h3 style="color:var(--green)">升级方案</h3>
+          <ul class="checks">
+            <li><b>宿主 runtime：</b>版本化注入，按需加载；应用只写场景/业务</li>
+            <li><b>render profile：</b>manifest 声明档位与回退</li>
+            <li><b>Artifact Service：</b>GLB/KTX2/视频走签名资产，不进 HTML</li>
+            <li><b>2D/2.5D 保底：</b>低端/IM/公开链接永远有可用视图</li>
+            <li><b>宿主 Worker：</b>WASM/物理/解码，不在页面里开</li>
+          </ul>
+          <div class="chips" style="margin-top:7px"><span class="chip strong">Three.js</span><span class="chip strong">WebGL2</span><span class="chip strong">WebGPU</span><span class="chip strong">Rapier</span></div>
+        </div>
+      </div>
+      <div class="flow" style="justify-content:center;margin-top:2px"><span class="step"><b>html2d</b></span><span class="arr">→</span><span class="step"><b>css3d</b></span><span class="arr">→</span><span class="step"><b>svg2.5d</b></span><span class="arr">→</span><span class="step accent"><b>webgl2</b></span><span class="arr">→</span><span class="step"><b>webgpu</b></span><span class="arr">→</span><span class="step"><b>native3d / stream</b></span></div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>3D 是“按设备升级的渲染档”，不是每个应用自带一套引擎。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>引擎升级</span></div>
+  </section>
+
+  <!-- 18 3D & cross-device -->
+  <section class="slide theme-ops" data-title="3D 与跨端">
+    <div class="kicker"><span class="num">16</span> 3D & CROSS-DEVICE</div>
+    <h2>同一应用，按设备选档</h2>
+    <p class="sub">PC 高质量、移动 LOD、IM 2D、公开链接按需；同一份 App Contract，不同渲染档位与性能预算。</p>
+    <div class="body">
+      <table class="matrix">
+        <thead><tr><th>宿主</th><th>输入</th><th>建议档位</th><th>注意</th></tr></thead>
+        <tbody>
+          <tr><td><b>PC 浏览器</b></td><td>鼠标 / 键盘</td><td><span class="chip blue">webgl2 / webgpu</span></td><td>大屏、多窗口、全屏</td></tr>
+          <tr><td><b>桌面壳（后续）</b></td><td>鼠标 / 键盘 / 手柄</td><td><span class="chip blue">webgpu / native3d</span></td><td>文件/相机/窗口管理</td></tr>
+          <tr><td><b>移动浏览器 / WKWebView</b></td><td>触摸 / 手势 / 陀螺仪</td><td><span class="chip green">webgl2 / svg2.5d</span></td><td>safe-area、虚拟键盘、相机</td></tr>
+          <tr><td><b>Android WebView</b></td><td>触摸</td><td><span class="chip green">webgl2 / svg2.5d</span></td><td>机型差异大，需降级</td></tr>
+          <tr><td><b>IM WebView</b></td><td>触摸</td><td><span class="chip">html2d / svg2.5d</span></td><td>不跑重 3D</td></tr>
+          <tr><td><b>公开链接</b></td><td>触摸 / 鼠标</td><td><span class="chip green">svg2.5d 优先</span></td><td>无聊天，签名资产</td></tr>
+        </tbody>
+      </table>
+      <div class="grid-4" style="margin-top:2px">
+        <div class="mini-card"><b>PC</b><span>60fps · ≤2M 三角面 · ≤150 draw calls</span></div>
+        <div class="mini-card"><b>移动</b><span>30fps · ≤500k 三角面 · ≤80 draw calls</span></div>
+        <div class="mini-card"><b>低端</b><span>自动回退 2.5D，不白屏</span></div>
+        <div class="mini-card"><b>资产</b><span>GLB · Draco/Meshopt · KTX2 · LOD</span></div>
+      </div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>3D 是视图，不是权威几何；装修/配置/数字孪生的确定性仍在数据与内核。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>3D 与跨端</span></div>
+  </section>
+
+  <!-- 19 Security -->
+  <section class="slide theme-ops" data-title="安全与沙箱">
+    <div class="kicker"><span class="num">17</span> SECURITY</div>
+    <h2>页面是不可信代码</h2>
+    <p class="sub">写入时扫描、运行时双层沙箱、桥能力校验、服务端 ACL；安全不是“页面里判断”，而是每一层都拦。</p>
+    <div class="body">
+      <div class="diagram">
+        <div class="d-row"><div class="d-box dark" style="max-width:900px"><b>Host Page</b><span>Dashboard / Public · 持有 JWT（不传给 iframe）</span></div></div>
+        <div class="d-arrow">↓</div>
+        <div class="d-row"><div class="d-box accent" style="max-width:900px"><b>Wrapper</b><span>CSP <code>frame-src 'none'</code> · 消息转发 · 第二次 load 视为逃逸</span></div></div>
+        <div class="d-arrow">↓</div>
+        <div class="d-row"><div class="d-box" style="max-width:900px"><b>App iframe</b><span>opaque origin · sandbox=allow-scripts · WebRTC/frame 冻结 · CSP default-src 'none'</span></div></div>
+      </div>
+      <div class="grid-3" style="margin-top:2px">
+        <div class="mini-card"><b>写入时</b><span>拒远程资源、网络 API、导航、frame、WebRTC、javascript:。</span></div>
+        <div class="mini-card"><b>运行时</b><span>桥来源校验、方法白名单、能力位、未知方法拒绝。</span></div>
+        <div class="mini-card"><b>服务端</b><span>ACL、行范围、PII、公开 token、限流、HITL、审计。</span></div>
+      </div>
+      <div class="note"><b>不做：</b>不加 <code>allow-same-origin</code>；不开放页面任意网络/WASM；不把 JWT/存储路径交给页面；公开链接只读。残余风险：同 renderer、每进程限流、浏览器差异。</div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>3D/资产会扩大攻击面：资产校验、GPU 预算、宿主 Worker 是下一阶段的必修项。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>安全与沙箱</span></div>
+  </section>
+
+  <!-- 20 Roadmap -->
+  <section class="slide theme-road" data-title="路线图">
+    <div class="kicker"><span class="num">18</span> ROADMAP</div>
+    <h2>Now / Next / Later</h2>
+    <p class="sub">先把“应用模型 + 产物 + 治理”做完，再做双表面与 3D，最后才是生态与重 3D 逃生舱。</p>
+    <div class="body">
+      <div class="grid-3">
+        <div class="card" style="border-top:3px solid var(--green)">
+          <span class="tag ok">NOW · P0</span>
+          <h3 style="margin-top:6px">应用模型 + 产物 + 治理</h3>
+          <ul class="clean">
+            <li>App Contract + Action Executor</li>
+            <li>Artifact/Media Service v1</li>
+            <li>版本历史 + JS 错误 + 基础指标</li>
+            <li>per-user scopes / 能力申请</li>
+            <li>跨端基线：device/viewport/input</li>
+          </ul>
+        </div>
+        <div class="card" style="border-top:3px solid var(--blue)">
+          <span class="tag part">NEXT · P1</span>
+          <h3 style="margin-top:6px">双表面 + 3D-lite</h3>
+          <ul class="clean">
+            <li>Chat ↔ App action/artifact bridge</li>
+            <li>event → Agent 任务</li>
+            <li>3D-lite：Three.js/WebGL2/GLB</li>
+            <li>host KV/share/notification</li>
+            <li>TS SDK / 组件 / scene 校验</li>
+          </ul>
+        </div>
+        <div class="card" style="border-top:3px solid var(--violet)">
+          <span class="tag plan">LATER · P2</span>
+          <h3 style="margin-top:6px">平台化</h3>
+          <ul class="clean">
+            <li>WebGPU / 物理 / LOD / 异步 3D 作业</li>
+            <li>插件 / 市场 / Bundle v2 / MCP 门面</li>
+            <li>公开看板 / 公开填报</li>
+            <li>云函数 / workflow（按需）</li>
+          </ul>
+        </div>
+      </div>
+      <div class="note"><b>不做：</b>支付/广告/直播/社交关系；NFC/蓝牙/全量传感器；原生小程序运行时；多页/BI/逐帧剪辑；每应用引擎/原生二进制。</div>
+      <div class="takeaway"><span class="tk">TAKEAWAY</span><span><b>先补共用底座，再补体验；否则每一个新功能都会变成新的孤岛。</b></span></div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>路线图</span></div>
+  </section>
+
+  <!-- 21 Execution -->
+  <section class="slide theme-road" data-title="落地顺序">
+    <div class="kicker"><span class="num">19</span> EXECUTION</div>
+    <h2>P0 → P1 → P2 → P3</h2>
+    <p class="sub">按依赖顺序推进：跨端基线 → 资产服务 + 宿主 runtime → 3D-lite → 3D-full → XR/重 3D。</p>
+    <div class="body">
+      <div class="ladder">
+        <div class="rung r1"><span class="k">P0</span><b>跨端基线</b><span>device/viewport/input · render profile · 2D/2.5D</span></div>
+        <div class="rung r2"><span class="k">P1</span><b>3D-lite</b><span>宿主 Three.js · WebGL2 · GLB · scene · 装修首个验证</span></div>
+        <div class="rung r3"><span class="k">P2</span><b>3D-full</b><span>WebGPU · Rapier · KTX2/Draco · LOD · 异步作业</span></div>
+        <div class="rung r4"><span class="k">P3</span><b>XR / 重 3D</b><span>WebXR · 原生壳 · 原生引擎/云渲染</span></div>
+      </div>
+      <div class="grid-3" style="margin-top:2px">
+        <div class="mini-card"><b>如果只做三件事</b><span>① Action contract ② Artifact Service ③ 版本/观测</span></div>
+        <div class="mini-card"><b>首个验证场景</b><span>装修 interior-plan：IR → GLB → 3D；2.5D 回退</span></div>
+        <div class="mini-card"><b>验收</b><span>PC 60fps / 移动 30fps；低端 2.5D；页面/Agent 同执行器</span></div>
+      </div>
+      <div class="note"><b>依赖：</b>App Contract + Action Executor → Artifact/Media Service → Chat/App 产物桥 → 3D 资产管线 → Host Runtime → 3D-lite → 3D-full。</div>
+    </div>
+    <div class="footer"><span><b>OctopOS</b> · MiniApp</span><span>落地顺序</span></div>
+  </section>
+
+  <!-- 22 Closing -->
+  <section class="slide closing" data-title="总结">
+    <div class="closing-inner">
+      <div class="closing-left">
+        <div class="kicker"><span class="num">20</span> CLOSING</div>
+        <h2>一个 Contract，<br>两个 Surface，<em>一个 Runtime</em></h2>
+        <p class="sub">MiniApp 的下一步不是“更多 API”，而是让人和 Agent 在同一个应用模型上创建、调用、观察、修复、演进。</p>
+<pre><span class="k">App Contract</span>
+  ├─ <span class="s">Human Surface</span>   页面 / 2D / 2.5D / 3D
+  └─ <span class="s">Agent Surface</span>   app_* tools / Chat
+       └─ <span class="k">Shared Runtime</span>
+            actions / artifacts / events
+            auth / version / observability</pre>
+        <div class="closing-links">
+          <span class="chip">docs/miniapp-architecture.md</span>
+          <span class="chip">docs/miniapp-blueprint.md</span>
+          <span class="chip">docs/miniapp-engine-upgrade-plan.md</span>
+          <span class="chip">docs/miniapp-overview.md</span>
+        </div>
+        <div class="closing-values">
+          <div class="closing-value"><b>42 + 23+8</b><span>Agent tools + SDK</span></div>
+          <div class="closing-value"><b>2D → 3D</b><span>分层渲染</span></div>
+          <div class="closing-value"><b>同一执行器</b><span>页面与 Agent</span></div>
+        </div>
+        <div class="footer"><span>OctopOS · MiniApp 最新全景</span><span>2026-12-04 · schema v52</span></div>
+      </div>
+      <div class="closing-mark">
+        <svg class="big-mark" viewBox="0 0 160 160" fill="none" aria-hidden="true">
+          <rect x="22" y="22" width="116" height="116" rx="28" stroke="currentColor" stroke-width="2" opacity=".35"/>
+          <rect x="38" y="38" width="84" height="84" rx="20" stroke="currentColor" stroke-width="2" opacity=".55"/>
+          <path d="M54 102V58l26 15 26-15v44" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="80" cy="73" r="6" fill="currentColor"/>
+        </svg>
+        <div class="qa">Q&amp;A</div>
+        <div class="qa-sub">MiniApp · One Contract, Two Surfaces</div>
+      </div>
+    </div>
+  </section>
+
+</main>
+</div>
+
+<div id="hud">
+  <button id="prev" title="上一页" aria-label="上一页">←</button>
+  <span id="pageno">1 / 22</span>
+  <button id="next" title="下一页" aria-label="下一页">→</button>
+  <button id="indexBtn" title="目录 (O)" aria-label="目录">☰</button>
+  <button id="fs" title="全屏 (F)" aria-label="全屏">⛶</button>
+</div>
+
+<div id="index" aria-hidden="true">
+  <div class="index-head"><h3>目录</h3><span>点击跳转 · Esc 关闭</span></div>
+  <div class="index-grid" id="indexGrid"></div>
+</div>
+
+<script>
+(function(){
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var cur = 0;
+  var bar = document.getElementById('bar');
+  var pageno = document.getElementById('pageno');
+  var stage = document.getElementById('stage');
+  var index = document.getElementById('index');
+  var indexGrid = document.getElementById('indexGrid');
+  var hud = document.getElementById('hud');
+  var idleTimer = null;
+
+  function wakeHud(){
+    hud.classList.remove('idle');
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(function(){ hud.classList.add('idle'); }, 1800);
+  }
+  ['mousemove','mousedown','touchstart','keydown'].forEach(function(ev){
+    document.addEventListener(ev, wakeHud, {passive:true});
+  });
+  wakeHud();
+
+  slides.forEach(function(s, i){
+    var item = document.createElement('button');
+    item.className = 'index-item';
+    item.type = 'button';
+    item.innerHTML = '<b>' + String(i + 1).padStart(2, '0') + '</b>' + (s.getAttribute('data-title') || 'Slide ' + (i + 1));
+    item.addEventListener('click', function(){ closeIndex(); show(i); });
+    indexGrid.appendChild(item);
+  });
+
+  function show(i){
+    cur = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach(function(s, k){ s.classList.toggle('active', k === cur); });
+    pageno.textContent = (cur + 1) + ' / ' + slides.length;
+    bar.style.width = ((cur + 1) / slides.length * 100) + '%';
+    if (history.replaceState) history.replaceState(null, '', '#' + (cur + 1));
+  }
+  function fit(){
+    var pad = 28;
+    var s = Math.min((window.innerWidth - pad) / 1280, (window.innerHeight - pad) / 720);
+    s = Math.max(0.2, Math.min(s, 1.4));
+    stage.style.transform = 'scale(' + s + ')';
+  }
+  function fs(){
+    try{
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen();
+    }catch(e){}
+  }
+  function openIndex(){ index.classList.add('open'); index.setAttribute('aria-hidden','false'); }
+  function closeIndex(){ index.classList.remove('open'); index.setAttribute('aria-hidden','true'); }
+  function toggleIndex(){ index.classList.contains('open') ? closeIndex() : openIndex(); }
+
+  document.getElementById('prev').addEventListener('click', function(){ show(cur - 1); });
+  document.getElementById('next').addEventListener('click', function(){ show(cur + 1); });
+  document.getElementById('fs').addEventListener('click', fs);
+  document.getElementById('indexBtn').addEventListener('click', toggleIndex);
+
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape') { closeIndex(); return; }
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { show(cur + 1); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { show(cur - 1); e.preventDefault(); }
+    else if (e.key === 'Home') { show(0); e.preventDefault(); }
+    else if (e.key === 'End') { show(slides.length - 1); e.preventDefault(); }
+    else if (e.key === 'f' || e.key === 'F') { fs(); }
+    else if (e.key === 'p' || e.key === 'P') { window.print(); }
+    else if (e.key === 'o' || e.key === 'O') { toggleIndex(); }
+  });
+
+  var tx = 0, ty = 0;
+  document.addEventListener('touchstart', function(e){
+    if (!e.touches || e.touches.length !== 1) return;
+    tx = e.touches[0].clientX; ty = e.touches[0].clientY;
+  }, {passive:true});
+  document.addEventListener('touchend', function(e){
+    if (!e.changedTouches || e.changedTouches.length !== 1) return;
+    var dx = e.changedTouches[0].clientX - tx;
+    var dy = e.changedTouches[0].clientY - ty;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.4) show(cur + (dx < 0 ? 1 : -1));
+  }, {passive:true});
+
+  window.addEventListener('resize', fit);
+  var h = parseInt((location.hash || '').replace('#', ''), 10);
+  show(isNaN(h) ? 0 : h - 1);
+  fit();
+})();
+</script>
+</body>
+</html>

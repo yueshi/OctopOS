@@ -2,6 +2,8 @@
 
 > 快照：2026-11-24，分支 `feature/miniapp-ai-native`，schema **v52**（049–052 已应用）；PR-11/12 已实现并部署（commit `f46f7a1c`）。
 >
+> **2026-12-05 增量**：schema **v54** 新增 `light_apps.render_json`（render profile）与 `light_app_artifacts`（artifact 元数据）；新增 `/api/apps/{app_id}/artifacts` 上传/列表/元数据/下载/删除、artifact 短时签名下载 URL、Range/206、`app_list_artifacts` / `app_create_artifact` / `app_attach_artifact` 工具、GLB 结构/预算校验、retention 过期清理（上传后机会式 + 每小时全局 sweeper）、备份/恢复纳入 32MB 以内 artifact、应用详情「产物」页签与行详情「行产物」抽屉，以及公开链接显式 `public_link` artifact 的只读接口；`octopApp.device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 已加入 Dashboard 与公开链接 SDK；`scene.json` 已支持服务端校验、API/工具、Three.js 宿主 runtime（仅 `webgl2`/`webgpu` 档注入）与 Playwright 截图预览；`interior-plan` 模板已接入 3D 视图（elements → scene，门窗洞口剖切、家具 GLB/盒体，失败回退 2.5D）；页面 SDK 已收敛为单一源码 `src/octop/infra/apps/app_sdk.js`，公开链接通过 `__OCTOP_PUBLIC__` 进入只读模式。详见 [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md)。
+>
 > 口径：**以当前代码与测试为准**。仓库里多份 `light-apps-*` / `miniapp-*` 文档是不同阶段的设计稿，只保留动机与历史记录，并在文首指向本文；本文把已落地的事实和明确未落地的部分分开写。
 >
 > 术语：统一使用 **MiniApp**；代码标识（`light_apps`、`light_app_rows`、`app_*` 工具）保持原样，不作为产品名。
@@ -11,6 +13,8 @@
 > **产品定位、取舍与阶段顺序见 [MiniApp 产品定位与路线图](./miniapp-product-plan.md)。**
 >
 > **AI-native 增强开发计划见 [MiniApp AI-native 增强开发计划](./miniapp-ai-native-plan.md)。**
+>
+> **MiniApp 平台总纲见 [MiniApp 平台蓝图](./miniapp-blueprint.md)；完整功能与架构见 [MiniApp 功能与架构（完整版）](./miniapp-architecture.md)；跨端渲染与 3D 引擎升级见 [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md)。**
 >
 > **P1a/P1b/P2 已落地（2026-11-23）**：`light_app_tasks`（050）、Tier 1 `summarize_row`、Tier 2 `table_digest`（只读 `query_rows`/`aggregate` 工具循环）、`pre_review`（图文初审 + 固定列写回）与「内容审核台」系统模板、任务 API/SDK、`usage_log.app_id/task_id`（051）、每应用每日 token 上限、应用详情「AI 任务」页签、行操作「AI 任务」创建入口、4 个 Agent 任务工具（`app_run_task` / `app_get_task` / `app_list_tasks` / `app_cancel_task`）与 `GET /apps/{id}/task-types`、页面图片上传（`asset.write` + `octopApp.upload`）、行查询下推（SQLite `json_extract` / PG `jsonb->>`，2 万行约 47ms）、AI 任务完成/失败通知（`notifications` kind=`app_task`，点击进入应用任务页）。后续优先级见计划 §14.1：预算预扣/结算优先，任务 HITL 改为接入外部副作用时触发。
 >
@@ -137,7 +141,7 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 - **Schema 演进**：`app_alter_schema` / `PATCH /schema` 支持改名、删除、改类型；整表先校验，失败整次拒绝。
 - **导入**：CSV/TSV/JSON/xlsx/xls；`sheet`、`header_row`、`dry_run`、`upsert_key`、多文件 `paths`、列映射、失败行回传；合计/小计行在检查与直接导入两条路径都会跳过，快速创建未显式传 `header_row` 时使用检查报告检测到的表头行。
 - **导出**：`GET /api/apps/{id}/export` 从 DB 渲染 CSV 快照。
-- **备份/恢复**：zip（manifest + app.html + preview.svg + tables/*/schema.json + tables/*/data.csv + tables/*/row_ids.json + assets/*）；`GET /backup`、`POST /restore/preflight` 与 `POST /restore`，格式 v3，解压上限 256 MB。v2 用 `row_ids.json` 记录原始行 id；v3 的 manifest 还带表可见性/`row_scope`/规则和 `integrations` 声明（入站入口、出站 Webhook、外部服务、应用数据源、`sync_source` 调度），但不含任何 secret。恢复时生成新 id 并按表重映射引用与 `source_id`；集成声明重建为 disabled，Owner 重新轮换/绑定密钥后启用。`snapshot_publication` 调度依赖公开链接，不在归档内，恢复时跳过。v1/v2 归档仍可恢复。
+- **备份/恢复**：zip（manifest + app.html + preview.svg + tables/*/schema.json + tables/*/data.csv + tables/*/row_ids.json + assets/* + artifacts/*，artifact 总预算 32 MB）；`GET /backup`、`POST /restore/preflight` 与 `POST /restore`，格式 v3，解压上限 256 MB。超出预算的 artifact 写入 `artifacts_skipped` 且不进入归档；恢复时为 artifact 生成新 id，并重写 app.html 中的引用；行字段/场景文件中的 artifact id 暂不重写。v2 用 `row_ids.json` 记录原始行 id；v3 的 manifest 还带表可见性/`row_scope`/规则和 `integrations` 声明（入站入口、出站 Webhook、外部服务、应用数据源、`sync_source` 调度），但不含任何 secret。恢复时生成新 id 并按表重映射引用与 `source_id`；集成声明重建为 disabled，Owner 重新轮换/绑定密钥后启用。`snapshot_publication` 调度依赖公开链接，不在归档内，恢复时跳过。v1/v2 归档仍可恢复。
 - **恢复预检**：`POST /restore/preflight` 在写入任何行之前检查归档结构、表 schema、CSV 行与 `row_ids` 配对、行内引用完整性、HTML/预览、入口映射目标、connector 实例、数据源/调度引用和 Webhook URL；错误会阻断恢复，缺失 connector 或会被禁用的声明以 warning + 处理建议返回，Dashboard 展示后再确认导入。`POST /restore` 内部复用同一预检，错误时不会创建应用。
 - **PII**：列级 `pii` 标记 + 值级检测；导入默认跳过敏感列（必填敏感列拒绝并要求显式 `include_pii=true`）；viewer / 公开链接 / 助手 / 导出统一脱敏。
 
@@ -713,6 +717,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `usage_log` | 用量归因 | v51 追加 `app_id`、`task_id`；MiniApp 助手/生成/任务按应用归属 owner 额度 |
 | `light_app_row_history` | 行级变更历史 | `app_id`、`table_key`、`row_id`、`version`、`action`、`before_json`、`after_json`、`actor`、`source`、`changed_at` |
 | `light_app_tasks` | AI 任务状态机 | `task_id`、`app_id`、`table_key`、`row_id`、`task_type`、`status`、`input_json`、`result_json`、`actor_user_id`、`agent_id`、`model_ref`、`thread_id`、`idempotency_key`、`attempts`、`cancel_requested`、`lease_until` |
+| `light_app_artifacts` | 产物元数据（v54） | `artifact_id`、`app_id`、`table_key`、`row_id`、`kind`、`name`、`mime`、`bytes`、`sha256`、`storage_path`、`visibility`、`source`、`metadata_json`、`created_by`、`agent_id`、`task_id`、`expires_at`、`retention_days` |
 | `light_app_tables.row_scope` | 行级范围 | `app`（协作者共享）或 `user`（普通用户只看自己创建的行） |
 | `light_app_tables.member_visible` | 成员可见性 | 已约束 `participate` 可读表；默认 0，owner 在成员页逐表开启 |
 | `light_app_tables.rules_json` | 表规则 | v1 状态机：`state_field` + `transitions`；可选 `triggers.on_create/on_update`（写收件箱） |
