@@ -101,6 +101,42 @@ describe("APP_SDK", () => {
   });
 });
 
+describe("APP_SDK render tier fallback", () => {
+  it("uses the declared 2.5D fallback when WebGL2 is unavailable", () => {
+    type TestWindow = Window & {
+      __OCTOP_RENDER__?: unknown;
+      __OCTOP_DEVICE__?: unknown;
+      octopApp?: { render: { tier: () => string } };
+    };
+    const w = window as TestWindow;
+    w.__OCTOP_RENDER__ = {
+      default: "webgl2",
+      tiers: ["html2d", "svg2.5d", "webgl2"],
+      fallback: "svg2.5d",
+      quality: { mobile: "medium" },
+    };
+    w.__OCTOP_DEVICE__ = {
+      platform: "mobile",
+      layout: "compact",
+      input: ["pointer", "touch"],
+      dpr: 3,
+      viewport: { width: 390, height: 844 },
+      safeArea: { top: 0, right: 0, bottom: 0, left: 0 },
+      gpu: { webgl2: false, webgpu: false, maxTextureSize: 0 },
+      renderTier: "html2d",
+      quality: "medium",
+    };
+    try {
+      new Function(APP_SDK)();
+      expect(w.octopApp?.render.tier()).toBe("svg2.5d");
+    } finally {
+      delete w.octopApp;
+      delete w.__OCTOP_RENDER__;
+      delete w.__OCTOP_DEVICE__;
+    }
+  });
+});
+
 describe("WEBRTC_FREEZE", () => {
   it("parses as JavaScript", () => {
     expect(() => new Function(WEBRTC_FREEZE)).not.toThrow();

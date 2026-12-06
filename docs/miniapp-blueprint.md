@@ -124,15 +124,15 @@
 | **IM** | `app_share_link` / `app_open` 降级 | ✅ | 纯文本、封面、单轮预算 |
 | IM | 一次性认证链接 / 绑定 | ✅ | app-scoped JWT、`/bind`、`/link` |
 | **产物/媒体** | 图片 assets / 扩展上传 / 视频代理 | ◐ | 通用 Artifact/Media Service 未做 |
-| 产物/媒体 | 文件/语音/视频/3D 统一管理 | ⛔ | 规划中，见 §4.3 / §5 |
+| 产物/媒体 | 文件/语音/视频/3D 统一管理 | ◐ | Artifact v1 已落地（GLB/图片/视频元数据与签名下载）；压缩资产/KTX2 待补 |
 | **安全/运维** | 沙箱、PII、审计、指标、限流 | ✅ | 每进程限流；同 renderer 风险已知 |
 | 安全/运维 | 页面 JS 错误 / per-app analytics | ⛔ | 规划中 |
-| **开发者** | 专家 AGENTS.md、模板、SDK | ◐ | 无 TS 类型、组件库、scene 校验器 |
+| **开发者** | 专家 AGENTS.md、模板、SDK | ◐ | 无 TS 类型、组件库；scene 校验器已落地 |
 
 ### 2.2 关键数字
 
-- 42 个 `app_*` Agent 工具；约 156 个 MiniApp 相关 HTTP 路由。
-- 页面 SDK 23 个顶层方法；`service(name)` 8 个子方法。
+- 49 个 `app_*` Agent 工具；约 156 个 MiniApp 相关 HTTP 路由。
+- 页面 SDK 23 个顶层方法；`service(name)` 8 个子方法；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间。
 - 14 个能力位：13 个执行 + 1 个预留（`schedules.manage`）。
 - 8 个系统模板；3 个 AI 任务类型。
 - 限额：50 应用/用户、12 表/应用、50 列/表、2 万行/表、5MB/表、2MB HTML、5MB 素材、50MB 扩展上传。
@@ -144,6 +144,7 @@
 - **AI 任务**：`summarize_row` / `table_digest` / `pre_review`，任务状态机 + 通知 + 用量归因。
 - **外部集成**：只读服务、扩展写服务、入站/出站 Webhook、应用调度。
 - **多宿主**：详情的 iframe、聊天侧栏、Board、桌面窗口、公开链接、IM。
+- **跨端与 3D-lite**：render profile、device/viewport/input、宿主 Three.js、scene/GLB、artifact 管线。
 - **安全**：写入校验、双层沙箱、CSP、WebRTC 冻结、公开面限流。
 
 ### 2.4 明确缺口
@@ -151,11 +152,11 @@
 | 缺口 | 影响 | 归属 |
 |---|---|---|
 | App-defined actions | Agent 只能 CRUD/固定任务，不能调用应用业务动作 | 应用模型 |
-| Artifact/Media Service | 文件/语音/视频/3D 无法统一进出 | 产物层 |
+| Artifact/Media Service | ◐ v1 已落地（GLB/图片/视频元数据与签名下载）；P2 补 KTX2/Draco 等压缩资产 | 产物层 |
 | 页面 JS 错误 / per-app analytics | Agent 无法闭环修复 | 可观测性 |
 | 版本历史 / diff / 灰度 | 只有上一版 HTML，生产治理不足 | 发布治理 |
 | 实时 push / event→agent | 5 秒轮询；事件无法触发 Agent | 事件/运行时 |
-| 渲染档位 / 3D | 单文件 2MB 放不下引擎；无跨端档位 | 引擎 |
+| 渲染档位 / 3D | ◐ 档位与 3D-lite 已落地；WebGPU/物理/异步作业待做 | 引擎 |
 | 公开看板 / Bundle v2 / 公开填报 | 分发与迁移不完整 | 路线图 |
 | 云端市场 / 插件生态 | 只有模板 + HTTP extension | 生态 |
 | 按应用选模型 | AI 固定 owning agent 默认模型 | AI |
@@ -302,7 +303,9 @@ OctopOS 代理的是**能力与编排**，不是应用本身：
 | 刷新 | `onDataChange` |
 | 外部服务 | `service(name)`：`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl` |
 
-### 4.3 Human Surface SDK（规划）
+### 4.3 Human Surface SDK（P1 已落地 / 后续规划）
+
+> 已落地：`device` / `viewport` / `input` / `assets.load` / `engine.mount` / `engine.THREE` / `engine.dispose` / `render.requestTier` / `artifacts.list` / `artifacts.get` / `artifacts.load`。其余（actions、files、voice、askAgent、subscribe、storage、artifact download/share/create）仍为规划。
 
 | 分组 | 方法 | 用途 |
 |---|---|---|
@@ -316,20 +319,23 @@ OctopOS 代理的是**能力与编排**，不是应用本身：
 | 订阅 | `subscribe(type, cb)` | 数据/事件/任务进度 |
 | 本地 | `storage.get/set/remove` | 宿主代理 KV（规划） |
 
-### 4.4 Agent Surface（现有 42 个工具）
+### 4.4 Agent Surface（现有 49 个工具）
 
 | 分组 | 工具 |
 |---|---|
 | 检查/计划 | `app_inspect_file` / `app_propose_plan` / `app_get_plan` / `app_cancel_plan` |
 | 生命周期 | `app_list` / `app_create` / `app_create_from_template` / `app_open` / `app_share_link` / `app_delete` / `app_list_bindings` |
 | 结构/能力 | `app_add_table` / `app_update_schema` / `app_alter_schema` / `app_set_table_visibility` / `app_set_capabilities` |
-| 界面/素材 | `app_write_html` / `app_save_asset` / `app_set_preview` |
+| 界面/素材 | `app_write_html` / `app_save_asset` / `app_set_preview` / `app_set_render` |
+| 产物/3D | `app_list_artifacts` / `app_create_artifact` / `app_attach_artifact` / `app_validate_scene` / `app_write_scene` / `app_preview_scene` |
 | 数据 | `app_read_data` / `app_append_row` / `app_update_row` / `app_delete_row` / `app_import_rows` |
 | 服务 | `app_add_service` / `app_list_services` / `app_remove_service` |
 | 集成 | `app_integration_list` / `health` / `trace`；`create/update/delete/test_ingress`；`create/update/delete/test_webhook` |
 | AI 任务 | `app_run_task` / `app_get_task` / `app_list_tasks` / `app_cancel_task` |
 
-### 4.5 Agent Surface（规划）
+### 4.5 Agent Surface（P1 已落地 / 后续规划）
+
+> 已落地：`app_list_artifacts` / `app_create_artifact` / `app_attach_artifact` / `app_validate_scene` / `app_write_scene` / `app_preview_scene` / `app_set_render`；其余工具仍为规划。
 
 | 工具 | 用途 |
 |---|---|
@@ -337,9 +343,9 @@ OctopOS 代理的是**能力与编排**，不是应用本身：
 | `app_list_actions` / `app_run_action` / `app_preview_action` | 领域动作调用/预览 |
 | `app_validate` / `app_preview` / `app_patch_html` | 语法/绑定/能力校验、截图、局部修改 |
 | `app_get_health` / `app_get_errors` / `app_get_usage` | 运行时反馈 |
-| `app_list_artifacts` / `app_get_artifact` / `app_create_artifact` / `app_attach_artifact` | 产物读写/挂载 |
+| `app_get_artifact` | 产物元数据读取（list/create/attach 已落地） |
 | `app_import_artifact` / `app_share_artifact` | Chat ↔ App 产物搬运 |
-| `app_validate_scene` / `app_preview_scene` / `app_render_3d` | 3D 场景校验/预览/异步渲染 |
+| `app_render_3d` | 异步 3D 渲染作业（validate/preview/write_scene 已落地） |
 | `app_subscribe_event` / `app_create_trigger` | 事件 → Agent 任务 |
 
 ### 4.6 HTTP API（约 156 条）
@@ -400,7 +406,7 @@ OctopOS 代理的是**能力与编排**，不是应用本身：
 | 事件 → Agent | ⛔ | 行/动作/调度/外部事件触发任务 |
 | Action/Artifact 事件 | ⛔ | `app.action.executed`、`artifact.created` |
 
-### 4.9 Render / Engine API（规划）
+### 4.9 Render / Engine API（✅ 已落地，P1）
 
 ```js
 octopApp.device
@@ -414,6 +420,8 @@ octopApp.engine.dispose()
 octopApp.render.requestTier("webgl2")
 octopApp.render.onTierChange(cb)
 ```
+
+> 已落地：`device` / `viewport` / `input` / `assets` / `engine` / `render` 均在 Dashboard 与公开链接 SDK 中；`engine` 仅在 `webgl2` / `webgpu` 档注入。声明式 scene 与 `scene.json` 校验见引擎计划。
 
 ### 4.10 错误 / 幂等 / 限额
 
@@ -431,9 +439,9 @@ octopApp.render.onTierChange(cb)
 ### 5.1 为什么升级
 
 - **2MB HTML 放不下引擎**：Three.js 压缩后约 600KB，占掉大半预算（装修文档已验证）。
-- **跨端**：同一应用已出现在 PC Dashboard、桌面窗口、移动公开链接、IM WebView；当前只有响应式 CSS，没有运行时档位。
-- **3D**：装修/产品配置/数字孪生需要 3D，但当前只有 2D/2.5D；3D 渲染作业未落地。
-- **产物**：3D 模型、贴图、视频需要 Artifact Service，而不是图片 assets。
+- **跨端**：同一应用已出现在 PC Dashboard、桌面窗口、移动公开链接、IM WebView；P0 已补运行时档位（render profile + 设备/视口/输入）。
+- **3D**：装修/产品配置/数字孪生需要 3D；当前已有 2D/2.5D + 3D-lite，异步 3D 作业仍未落地。
+- **产物**：3D 模型、贴图、视频需要 Artifact Service；Artifact Service v1 已落地（GLB/图片/视频元数据与签名下载），P2 再补压缩资产。
 
 ### 5.2 目标架构
 
@@ -510,45 +518,59 @@ Human Surface (canvas/HTML)  +  Agent Surface (preview/validate/render)
 
 ### 5.8 阶段
 
-| 阶段 | 目标 | 关键交付 |
-|---|---|---|
-| **P0 跨端基线** | 同一 HTML 在 PC/移动可用 | device/viewport/input、render profile、2D/2.5D |
-| **P1 3D-lite** | 宿主 Three.js + WebGL2 + GLB | runtime 注入、3D 资产扩展（基于 P0 Artifact/Media Service v1）、scene、装修 3D、预览、P1 末尾 Form B 评估 |
-| **P2 3D-full** | WebGPU、物理、LOD、异步作业 | quality tiers、Rapier、KTX2/Draco、jobs、Form B 落地（视评估结论） |
-| **P3 XR/重 3D** | 逃生舱 | WebXR、原生壳、原生引擎/云渲染 |
+| 阶段 | 目标 | 关键交付 | 状态 |
+|---|---|---|---|
+| **P0 跨端基线** | 同一 HTML 在 PC/移动可用 | device/viewport/input、render profile、2D/2.5D | ✅ |
+| **P1 3D-lite** | 宿主 Three.js + WebGL2 + GLB | runtime 注入、3D 资产扩展（基于 P0 Artifact/Media Service v1）、scene、装修 3D、预览、P1 末尾 Form B 评估 | ◐（Form B/性能签收待做） |
+| **P2 3D-full** | WebGPU、物理、LOD、异步作业 | quality tiers、Rapier、KTX2/Draco、jobs、Form B 落地（视评估结论） | ⛔ |
+| **P3 XR/重 3D** | 逃生舱 | WebXR、原生壳、原生引擎/云渲染 | ⛔（可选） |
 
 ---
 
 ## 6. 统一路线图
 
-### 6.1 Now / Next / Later
+> 2026-12-05 重排。执行顺序以 §6.1 的四阶段为准；「Now / Next / Later」保留为长期分层，不再作为排期表。
+>
+> 现状速览：引擎 P0 ✅；引擎 P1 ◐（Form B 评估、设备矩阵/性能签收待做）；AI 任务 ✅；AI 预算/成本 ◐；公开看板/Bundle v2 ⛔/◐。细节以 [MiniApp 功能与架构现状](./miniapp-overview.md) 的 2026-12-05 增量为准。
 
-| 阶段 | 主题 | 内容 |
-|---|---|---|
-| **Now（P0）** | 应用模型 + 产物 + 治理 | App Contract + Action Executor；Artifact/Media Service v1；版本历史 + JS 错误 + 基础指标；per-user scopes/能力申请；跨端基线 |
-| **Next（P1）** | 双表面 + 3D-lite | Chat ↔ App action/artifact bridge；event→Agent；3D-lite（Three.js/WebGL2/GLB）；host KV/share/notification；TS SDK/组件/scene 校验 |
-| **Later（P2）** | 平台化 | WebGPU/物理/LOD/异步 3D 作业；插件/市场/Bundle v2/MCP 门面；公开看板/公开填报；云函数/workflow（按需） |
-| **不做** | 避免偏离 | 支付/广告/直播/社交关系；NFC/蓝牙/全量传感器；原生小程序运行时；多页/BI/逐帧剪辑；每应用引擎/原生二进制 |
+### 6.1 当前四阶段
 
-### 6.2 依赖
+| 阶段 | 周期* | 主题 | 核心交付 | Gate |
+|---|---:|---|---|---|
+| **0 收口** | 1–2 周 | 当前分支可验收 | 3D 端到端、性能/回退、CSP/公开链接 parity、AI 预算缺口清单、旧 P0 回归 | 定向测试绿 + 无 CSP 放宽 |
+| **1 标杆** | 4–6 周 | 装修 + AI 闭环 | Form B 评估、Agent 生成/校验/截图、AI S1/S2、任务 UI/通知 | PC 60fps / 移动 30fps + 低端回退 |
+| **2 分发** | 6–8 周 | 从工具到产品 | Bundle v2、公开看板、IM 认证链接、外部服务 promote、事件/调度收口 | 跨主机导入导出 + 公开面安全评审 |
+| **3 生态** | 触发式 | 互操作 | Dimina PoC、Taro/uni-app 适配、MCP 门面、市场 | 外部需求 + 法务/安全评审 |
+
+\* 按 2 后端 + 1 前端估算；以 Gate 为准，不以日历为准。阶段 3 不进入主线排期。
+
+### 6.2 Now / Next / Later（长期分层）
+
+| 层次 | 主题 | 内容 | 状态 |
+|---|---|---|---|
+| **Now** | 应用模型 + 产物 + 治理 | App Contract + Action Executor；Artifact/Media Service v1；版本历史 + JS 错误 + 基础指标；per-user scopes/能力申请；跨端基线 | ✅/◐ |
+| **Next** | 双表面 + 3D-lite | Chat ↔ App action/artifact bridge；event→Agent；3D-lite；host KV/share/notification；TS SDK/组件/scene 校验 | ◐ |
+| **Later** | 平台化 | WebGPU/物理/LOD/异步 3D 作业；插件/市场/Bundle v2/MCP 门面；公开看板/公开填报；云函数/workflow（按需） | ⛔/◐ |
+| **不做** | 避免偏离 | 支付/广告/直播/社交关系；NFC/蓝牙/全量传感器；原生小程序运行时；多页/BI/逐帧剪辑；每应用引擎/原生二进制 | — |
+
+### 6.3 依赖
 
 ```
-App Contract + Action Executor
-        │
-        ├─► Artifact/Media Service ─► Chat/App 产物桥 ─► 3D 资产管线
-        │
-        ├─► 版本/观测/consent
-        │
-        └─► Host Runtime（render tiers）─► 3D-lite ─► 3D-full
+阶段 0 收口
+  ├─► 引擎 P0 ─► 阶段 1 3D-lite ─► Form B 评估 ─► P2 WebGPU（可选）
+  ├─► AI S1/S2 ─► 阶段 1 AI 任务闭环
+  └─► 数据/权限/能力清单 ─► 阶段 2 Bundle v2 / 公开看板 / IM 链接
+阶段 3（小程序包/生态）依赖阶段 1 的 Artifact + 阶段 2 的身份/分发，不阻塞主线
 ```
 
-### 6.3 验收口径
+### 6.4 验收口径
 
 | 阶段 | 验收 |
 |---|---|
-| P0 | 页面按钮和 Agent `app_run_action` 走同一执行器，结果/审计一致；artifact 上传/下载/预览可用；JS 错误可查；HTML 版本可回滚 |
-| P1 | 装修 3D 在 PC 60fps / 移动 30fps；低端回退 2.5D；Chat 上传文件→App action→结果卡闭环；event→Agent 可触发 |
-| P2 | WebGPU 不可用无感回退；异步 3D 作业产物进 Artifact；插件/市场/Bundle v2 可分发 |
+| 阶段 0 | 定向测试绿；无 CSP 放宽；3D 端到端与公开链接 parity |
+| 阶段 1 | 装修 PC 60fps / 移动 30fps；低端回退 2.5D；AI 任务有预算/审计；Form B 结论 |
+| 阶段 2 | Bundle v2 round-trip；公开看板快照/撤销/限流；事件重复投递幂等 |
+| 阶段 3 | 外部需求 + 法务/安全评审；不改变 HTML 契约 |
 
 ---
 
@@ -603,6 +625,8 @@ App Contract + Action Executor
 | [MiniApp 产品定位与路线图](./miniapp-product-plan.md) | 定位、非目标、场景、取舍 |
 | [MiniApp 平台蓝图](./miniapp-blueprint.md)（本文） | 总纲：定位/功能/接口/引擎/路线图 |
 | [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md) | 跨端渲染、3D、宿主 runtime、资产、PR 拆分 |
+| [MiniApp 真机测试方案](./miniapp-device-test-plan.md) | 设备矩阵、真机用例、调试度量与 Gate 1 记录表 |
+| [MiniApp 开源容器/跨端框架调研](./miniapp-oss-engine-survey.md) | 外部方案对比与选型建议；结论是不替换 HTML 运行时 |
 | [MiniApp AI-native 增强开发计划](./miniapp-ai-native-plan.md) | AI 任务、预算、用量归因 |
 | [MiniApp 实施落地计划](./miniapp-implementation-plan.md) | 收敛项、数据所有权、执行顺序 |
 | [MiniApp 用户管理与接入方案](./miniapp-identity-access-plan.md) | 身份 v3、guest、邀请、IM 绑定 |

@@ -170,7 +170,7 @@ webhook（HMAC）+ connector_poll（30 秒扫描）；订阅支持过滤/模板/
 外部写服务（`provider=extension`：幂等账本、两阶段确认、分片上传、媒体 Range 代理）、
 身份与协作（成员 / 邀请 / 加入码 / guest 会话 / host policy / IM `/link` 握手）、
 外部游戏接入、个人多 Board、能力清单（14 位）与双层沙箱、
-42 个 `app_*` agent 工具（含 3 个 setup plan、3 个只读集成诊断、8 个 HITL 集成运维、4 个 AI 任务工具）。
+49 个 `app_*` agent 工具（含 3 个 setup plan、3 个只读集成诊断、8 个 HITL 集成运维、4 个 AI 任务工具）。
 
 **定位见 §7；完整功能、架构与实现缺口见 [MiniApp 功能与架构现状](./miniapp-overview.md)。**
 
@@ -304,7 +304,7 @@ MiniApp 不是一个平级模块，而是一条**穿透三层**的纵向链路�
 
 | 层 | 触点 |
 |---|---|
-| 执行层 | 42 个 `app_*` agent 工具 |
+| 执行层 | 49 个 `app_*` agent 工具 |
 | 数据层 | `light_apps` / `light_app_rows` / `light_app_tables` / `light_app_sources` / `light_app_publications` / `light_app_services` / `light_app_service_operations` / `light_app_tasks` / `miniapp_boards` |
 | 交互层 | iframe `srcDoc` 渲染 + publication 只读公开链接（含 OG 分享卡片）+ 个人工作台看板 + guest 门户 `/join` `/my` |
 
@@ -517,9 +517,11 @@ Super-agent 提供这层的设计模式（`docs/superagent-borrowing-design.md`�
 | 事件模型与投递契约（术语、保证、已知缺口） | `docs/event-model.md` |
 | 外部事件平面（实现细节） | `docs/external-events-design.md` |
 | 团队 L3 路线图 | `docs/team-l3-roadmap.md` |
-| MiniApp 功能、架构与实现现状 | `docs/miniapp-overview.md`（**MiniApp 的权威现状**，含 schema v52、42 个 agent 工具、外部写服务） |
+| MiniApp 功能、架构与实现现状 | `docs/miniapp-overview.md`（**MiniApp 的权威现状**，含 schema v54、49 个 agent 工具、外部写服务） |
 | MiniApp 完整功能与架构 | `docs/miniapp-architecture.md`（完整功能/架构参考，现状 + 目标架构） |
 | MiniApp 平台蓝图与引擎升级 | `docs/miniapp-blueprint.md`、`docs/miniapp-engine-upgrade-plan.md` |
+| 开源小程序容器/跨端框架调研 | `docs/miniapp-oss-engine-survey.md`（外部方案对比与选型建议） |
+| MiniApp 真机测试方案 | `docs/miniapp-device-test-plan.md`（设备矩阵、用例与 Gate 1 记录表） |
 | 外部扩展服务契约实例（V1-B） | `docs/video-workbench-implementation-plan.md` |
 | MiniApp 数据与协作（历史设计） | `docs/light-apps-architecture.md` |
 | MiniApp 增强计划（历史设计） | `docs/light-apps-enhancement-plan.md` |

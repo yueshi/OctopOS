@@ -118,8 +118,8 @@
 
 ### 2.2 关键数字
 
-- 42 个 `app_*` Agent 工具；约 156 个 MiniApp 相关 HTTP 路由。
-- 页面 SDK 23 个顶层方法；`service(name)` 8 个子方法。
+- 49 个 `app_*` Agent 工具；约 156 个 MiniApp 相关 HTTP 路由。
+- 页面 SDK 23 个顶层方法；`service(name)` 8 个子方法；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间。
 - 14 个能力位：13 个执行 + 1 个预留（`schedules.manage`）。
 - 8 个系统模板；3 个 AI 任务类型。
 - 限额：50 应用/用户、12 表/应用、50 列/表、2 万行/表、5MB/表、2MB HTML、5MB 素材、50MB 扩展上传。
@@ -215,7 +215,7 @@ infra/apps/（service / assistant / tasks / integration / scheduler）
 | `infra/apps/models.py` | Schema/Column/行校验、CSV 序列化、HTML 写入校验、外链/导航扫描 |
 | `infra/apps/capabilities.py` | 能力目录、解析、校验、默认集 |
 | `infra/apps/sandbox.py` | 服务端 CSP、wrapper、WebRTC 冻结、静态 frame 检查 |
-| `infra/apps/tools.py` | 42 个 `app_*` LangChain 工具 |
+| `infra/apps/tools.py` | 49 个 `app_*` LangChain 工具 |
 | `infra/apps/tool_policy.py` | 工具风险分级、分组、HITL 集合 |
 | `infra/apps/hitl_preflight.py` | 条件审批预检 |
 | `infra/apps/integration_ops.py` | 集成诊断/运维工具 |
@@ -596,28 +596,33 @@ octopApp.listRows()
 | 刷新 | `onDataChange` |
 | 外部服务 | `service(name)`：`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl` |
 
-### 9.3 Human Surface SDK（规划）
+> 另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间（P1）。
+
+### 9.3 Human Surface SDK（P1 已落地 / 后续规划）
+
+> 已落地：`device` / `viewport` / `input` / `assets.load` / `engine.mount` / `engine.THREE` / `engine.dispose` / `render.requestTier` / `artifacts.list` / `artifacts.get` / `artifacts.load`。其余（actions、files、voice、askAgent、subscribe、storage、artifact download/share/create）仍为规划。
 
 | 分组 | 方法 |
 |---|---|
 | 动作 | `actions.list` / `actions.run` / `actions.preview` |
-| 产物 | `artifacts.list` / `get` / `download` / `share` / `create` / `preview` |
+| 产物 | `artifacts.list` / `get` / `download` / `share` / `create` / `preview`（list/get/load 已落地） |
 | 文件 | `files.pick` / `upload` / `importFromChat` |
 | 语音 | `voice.record` / `transcribe` / `speak` |
-| 设备 | `device` / `viewport` / `input` |
-| 3D | `assets.load` / `engine.mount` / `engine.dispose` / `render.requestTier` |
+| 设备 | `device` / `viewport` / `input`（已落地） |
+| 3D | `assets.load` / `engine.mount` / `engine.dispose` / `render.requestTier`（已落地） |
 | Agent | `askAgent({question, context})` |
 | 订阅 | `subscribe(type, cb)` |
 | 本地 | `storage.get/set/remove` |
 
-### 9.4 Agent Surface（现有 42 个工具）
+### 9.4 Agent Surface（现有 49 个工具）
 
 | 分组 | 工具 |
 |---|---|
 | 检查/计划 | `app_inspect_file` / `app_propose_plan` / `app_get_plan` / `app_cancel_plan` |
 | 生命周期 | `app_list` / `app_create` / `app_create_from_template` / `app_open` / `app_share_link` / `app_delete` / `app_list_bindings` |
 | 结构/能力 | `app_add_table` / `app_update_schema` / `app_alter_schema` / `app_set_table_visibility` / `app_set_capabilities` |
-| 界面/素材 | `app_write_html` / `app_save_asset` / `app_set_preview` |
+| 界面/素材 | `app_write_html` / `app_save_asset` / `app_set_preview` / `app_set_render` |
+| 产物/3D | `app_list_artifacts` / `app_create_artifact` / `app_attach_artifact` / `app_validate_scene` / `app_write_scene` / `app_preview_scene` |
 | 数据 | `app_read_data` / `app_append_row` / `app_update_row` / `app_delete_row` / `app_import_rows` |
 | 服务 | `app_add_service` / `app_list_services` / `app_remove_service` |
 | 集成 | `app_integration_list` / `health` / `trace`；`create/update/delete/test_ingress`；`create/update/delete/test_webhook` |
@@ -625,7 +630,9 @@ octopApp.listRows()
 
 ### 9.5 Agent Surface（规划）
 
-`app_get_context`、`app_list_actions` / `app_run_action` / `app_preview_action`、`app_validate` / `app_preview` / `app_patch_html`、`app_get_health` / `app_get_errors` / `app_get_usage`、`app_list_artifacts` / `app_create_artifact` / `app_attach_artifact` / `app_import_artifact` / `app_share_artifact`、`app_validate_scene` / `app_preview_scene` / `app_render_3d`、`app_subscribe_event` / `app_create_trigger`。
+`app_get_context`、`app_list_actions` / `app_run_action` / `app_preview_action`、`app_validate` / `app_preview` / `app_patch_html`、`app_get_health` / `app_get_errors` / `app_get_usage`、`app_get_artifact` / `app_import_artifact` / `app_share_artifact`、`app_render_3d`、`app_subscribe_event` / `app_create_trigger`。
+
+> artifacts / scene / render 的已落地工具见 §9.4；`app_render_3d`（异步作业）仍为规划。
 
 ### 9.6 HTTP API（约 156 条）
 
@@ -642,11 +649,11 @@ octopApp.listRows()
 | 游戏 | 2 | `/apps/{id}/game-sessions`、`/game-sessions/{token}/results` |
 | 公开面 | 6 | `/api/public/apps/{token}`、`/rows`、`/assets`、`/share.png`、`/p/{token}` |
 
-规划新增：actions、artifacts、scene、jobs、health/errors/usage、versions/rollback。
+规划新增：actions、jobs、health/errors/usage、versions/rollback；artifacts/scene 已落地，见 §9.4。
 
 > 完整路由表与字段说明见 [MiniApp 功能与架构现状](./miniapp-overview.md) §4.3。
 
-### 9.7 Render / Engine API（规划）
+### 9.7 Render / Engine API（✅ 已落地，P1）
 
 ```js
 octopApp.device
@@ -660,6 +667,8 @@ octopApp.engine.dispose()
 octopApp.render.requestTier("webgl2")
 octopApp.render.onTierChange(cb)
 ```
+
+> 已落地：`device` / `viewport` / `input` / `assets` / `engine` / `render`；`engine` 仅在 `webgl2` / `webgpu` 档注入。声明式 scene 与 `scene.json` 校验见 [引擎计划](./miniapp-engine-upgrade-plan.md)。
 
 ### 9.8 错误、幂等与限额
 

@@ -5,6 +5,8 @@
 > 范围：同一个 MiniApp 在 PC / 移动 / IM / 公开链接上的渲染升级，含 2D / 2.5D / 3D、宿主引擎运行时、资产管线、安全与分阶段落地。
 >
 > 关系：产品边界以 [MiniApp 产品定位与路线图](./miniapp-product-plan.md) 为准；当前能力以 [MiniApp 功能与架构现状](./miniapp-overview.md) 为准；装修场景见 [对话式装修设计 MiniApp](./interior-design-miniapp-plan.md)；几何内核见 [几何内核运行态](./geometry-kernel-runtime.md)。本文是**跨端渲染与 3D 引擎细节的唯一来源**；[MiniApp 平台蓝图](./miniapp-blueprint.md) 与 [MiniApp 功能与架构（完整版）](./miniapp-architecture.md) 只保留摘要和链接，避免三处并行维护。
+>
+> **状态**：P0 ✅ 已落地；P1 ◐ 大部分落地（Form B 评估、设备矩阵/性能签收待做）；P2/P3 ⛔ 未开始。以当前工作区代码与 [`miniapp-overview.md`](./miniapp-overview.md) 的 2026-12-05 增量为准。
 
 ---
 
@@ -455,7 +457,9 @@ i18n / 文档要求：每个 API 错误码要同时更新 `src/octop/i18n/{en,zh
 
 ## 8. 落地计划
 
-### P0 跨端基线（先让同一份 HTML 在 PC/移动可用）
+### P0 跨端基线（✅ 已落地）
+
+> 已落地：`render_json`/API、`octopApp.device` / `viewport` / `input`、render tier 选择、SDK 单源与公开链接 parity。以 `src/octop/infra/apps/render.py`、`dashboard/src/components/MiniAppFrame/renderTier.ts`、`app_sdk.js` 为准。
 
 | 任务 | 落点 |
 |---|---|
@@ -473,7 +477,11 @@ i18n / 文档要求：每个 API 错误码要同时更新 `src/octop/i18n/{en,zh
 - 同一应用在 Dashboard 与公开链接上 `octopApp.device` / `octopApp.assets` 方法表一致（parity 测试）。
 - `uv run pytest tests/unit/apps tests/integration/test_apps_api.py -q` 通过；`cd dashboard && npx tsc -b` 通过。
 
-### P1 3D-lite（宿主 Three.js + WebGL2 + GLB）
+### P1 3D-lite（宿主 Three.js + WebGL2 + GLB）（◐ 大部分落地）
+
+> 已落地：Artifact/Media Service v1、GLB 校验、`octopApp.artifacts` / `assets` / `scene` / `engine`、宿主 Three.js runtime、`scene.json` 校验、Playwright 截图预览、`interior-plan` 3D 视图与 2.5D 回退。
+>
+> 剩余：**Form B 原型评估（P1 末尾必须做）**、设备矩阵/性能签收、公开链接 3D 默认策略。
 
 | 任务 | 落点 |
 |---|---|
@@ -497,7 +505,7 @@ i18n / 文档要求：每个 API 错误码要同时更新 `src/octop/i18n/{en,zh
 - **P1 末尾产出 Form B 评估结论**（原型 + 安全/性能/输入合成对比），明确 P2 切换/混合/维持 A 的决策。
 - `make lint` / `make typecheck` 通过；`uv run pytest tests/unit/i18n -q` 通过；3D 浏览器回归用例通过。
 
-### P2 3D-full（WebGPU、物理、LOD、异步作业）
+### P2 3D-full（WebGPU、物理、LOD、异步作业）（⛔ 未开始）
 
 | 任务 | 落点 |
 |---|---|
@@ -517,7 +525,7 @@ i18n / 文档要求：每个 API 错误码要同时更新 `src/octop/i18n/{en,zh
 - 异步作业产物进 Artifact；页面/Agent 可订阅进度；job 归属内核/扩展，Octop 只做 artifact/配额/审计。
 - 设备矩阵 + 性能预算通过；WebGPU 不进默认无头 CI，用真机/手动矩阵。
 
-### P3 XR / 重 3D 逃生舱（可选）
+### P3 XR / 重 3D 逃生舱（可选）（⛔ 可选，未排期）
 
 | 任务 | 落点 |
 |---|---|
@@ -569,6 +577,8 @@ P0 跨端基线 + render profile 持久化
 ---
 
 ## 9. 验证与测试
+
+> 完整真机执行手册、设备矩阵、记录表见 [MiniApp 真机测试方案](./miniapp-device-test-plan.md)。本节保留测试范围与命令摘要。
 
 ### 9.1 设备矩阵
 

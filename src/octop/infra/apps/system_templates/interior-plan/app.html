@@ -325,6 +325,7 @@
     missingTables: "缺少 rooms / diagnostics / bom 表。请让装修设计专家用 app_add_table 创建这三张表后再校验。",
     threeUnavailable: "当前环境不支持 3D，已回退 2.5D。",
     threeFailed: "3D 渲染失败，已回退 2.5D。",
+    threeLost: "WebGL 上下文丢失，已回退 2.5D。",
     threeSelected: "已选中元素：",
     confirm: "确认执行"
   };
@@ -1476,6 +1477,13 @@
       render();
     }
   }
+
+  window.addEventListener("octop:engine-context-lost", function () {
+    if (state.view !== "3d") return;
+    state.view = "iso";
+    showNotice(T.threeLost);
+    render();
+  });
 
   window.addEventListener("octop:scene-select", function (event) {
     var detail = event && event.detail ? event.detail : {};

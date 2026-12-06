@@ -493,7 +493,7 @@ OCTOP_INTERIOR_KERNEL_TOKEN=xxx python -m octop.infra.design   # 开启 Bearer �
 | 风险 | 控制 |
 |---|---|
 | 规则写进 Agent 生成的 HTML，随手被改且无测试 | 规则只在微服务一处实现；页面只渲染诊断结果 |
-| IR 变更被逐条 HITL 审批拖死 | IR 变更收敛为 `apply_ops` 聚合操作 + 一次确认；不走 42 个 `app_*` 工具的逐条改写 |
+| IR 变更被逐条 HITL 审批拖死 | IR 变更收敛为 `apply_ops` 聚合操作 + 一次确认；不走 49 个 `app_*` 工具的逐条改写 |
 | 全量 IR 进 LLM 上下文导致状态膨胀 | 每轮只传原子变更 + 受影响诊断项；内核支持 `changed_ids` 增量校验 |
 | 工程量口径与造价方不一致 | 阶段一前用真实项目的工长/造价员核对口径，规则写成可单测的纯函数 |
 | 效果图侵蚀确定性内核 | 效果图只改 `MaterialAssignment` 字段后重渲染，输入是已校验几何的线稿 |

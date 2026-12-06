@@ -210,11 +210,23 @@
     }
     animate();
 
+    function onContextLost(event) {
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
+      running = false;
+      try {
+        window.dispatchEvent(new CustomEvent("octop:engine-context-lost", {
+          detail: { reason: "webglcontextlost" }
+        }));
+      } catch (e) {}
+    }
+    canvas.addEventListener("webglcontextlost", onContextLost);
+
     var entry = {
       dispose: function () {
         running = false;
         cancelAnimationFrame(frame);
         canvas.removeEventListener("pointerdown", onPointer);
+        canvas.removeEventListener("webglcontextlost", onContextLost);
         if (resizeObserver) resizeObserver.disconnect();
         if (controls) controls.dispose();
         world.traverse(function (object) {

@@ -194,8 +194,14 @@ export function chooseRenderTier(
   device: DeviceInfo,
 ): RenderTier {
   let desired = profile.default;
-  if (desired === "webgpu" && !device.gpu.webgpu) desired = "webgl2";
-  if (desired === "webgl2" && !device.gpu.webgl2) desired = "html2d";
+  if (desired === "webgpu") {
+    desired = device.gpu.webgpu
+      ? "webgpu"
+      : device.gpu.webgl2
+        ? "webgl2"
+        : profile.fallback;
+  }
+  if (desired === "webgl2" && !device.gpu.webgl2) desired = profile.fallback;
   if (!profile.tiers.includes(desired) || !tierSupported(device, desired)) {
     desired = profile.fallback;
   }

@@ -117,8 +117,16 @@
   }
   function chooseTier(profile, candidate) {
     var desired = profile.default || "html2d";
-    if (desired === "webgpu" && !(candidate.gpu && candidate.gpu.webgpu)) desired = "webgl2";
-    if (desired === "webgl2" && !(candidate.gpu && candidate.gpu.webgl2)) desired = "html2d";
+    if (desired === "webgpu") {
+      desired = candidate.gpu && candidate.gpu.webgpu
+        ? "webgpu"
+        : candidate.gpu && candidate.gpu.webgl2
+          ? "webgl2"
+          : profile.fallback;
+    }
+    if (desired === "webgl2" && !(candidate.gpu && candidate.gpu.webgl2)) {
+      desired = profile.fallback;
+    }
     if (profile.tiers.indexOf(desired) < 0 || !tierSupported(candidate, desired)) {
       desired = profile.fallback;
     }

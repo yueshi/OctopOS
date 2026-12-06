@@ -87,4 +87,32 @@ describe("chooseRenderTier", () => {
       ),
     ).toBe("svg2.5d");
   });
+
+  it("prefers the declared 2.5D fallback even when the profile also lists html2d", () => {
+    const profile = normalizeRenderProfile({
+      default: "webgl2",
+      tiers: ["html2d", "svg2.5d", "webgl2"],
+      fallback: "svg2.5d",
+    });
+    expect(
+      chooseRenderTier(
+        profile,
+        device({ gpu: { webgl2: false, webgpu: false, maxTextureSize: 0 } }),
+      ),
+    ).toBe("svg2.5d");
+  });
+
+  it("degrades webgpu to the declared fallback when neither GPU tier is available", () => {
+    const profile = normalizeRenderProfile({
+      default: "webgpu",
+      tiers: ["html2d", "svg2.5d", "webgpu"],
+      fallback: "svg2.5d",
+    });
+    expect(
+      chooseRenderTier(
+        profile,
+        device({ gpu: { webgl2: false, webgpu: false, maxTextureSize: 0 } }),
+      ),
+    ).toBe("svg2.5d");
+  });
 });

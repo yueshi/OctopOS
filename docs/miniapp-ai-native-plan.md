@@ -2,6 +2,8 @@
 
 > 日期：2026-11-22
 > 分支：`feature/miniapp-capabilities`，schema v48（046/047/048 已应用）
+>
+> 2026-12-05：任务级设计保留；执行顺序并入 [MiniApp 平台蓝图 §6](./miniapp-blueprint.md#6-统一路线图)，S1（预算预扣/结算）与 S2（成本可观察性）进入阶段 1。
 > 口径：本文是**开发计划**，不是现状。现状以 [MiniApp 功能与架构现状](./miniapp-overview.md) 为准；计划中的“已完成/未完成”以代码与测试为准，不把设计稿当事实。
 > 关系：承接 `miniapp-overview.md` §4/§7、`miniapp-product-plan.md` §3.3 的 MVP 验收线、`miniapp-use-cases-and-security.md` §0.1 的已知缺口、`miniapp-scheduler-review.md` 的必修项。
 

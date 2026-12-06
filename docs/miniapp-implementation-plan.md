@@ -2,6 +2,8 @@
 
 > 快照：2026-11-14，分支 `feature/miniapp-capabilities`。
 >
+> 2026-12-05：执行顺序以 [MiniApp 平台蓝图 §6](./miniapp-blueprint.md#6-统一路线图) 与 [产品路线图 §4.0](./miniapp-product-plan.md#40-2026-12-建议路线当前执行顺序) 为准；本文的 R2.0–R3 顺序保留为历史。
+>
 > 口径：**当前实现状态以 [MiniApp 功能与架构现状](./miniapp-overview.md) 为准**；本文只整理“接下来怎么落地”，不替代现状文档，也不重复 `miniapp-platform-roadmap.md` 的 R2/R3 需求描述。
 >
 > 范围：上游合并与迁移、专家可见性、能力清单、权限语义、访问申请、PII、结构减负、数据所有权与内置数据集服务，以及 R2.0–R2.4 与 R3 的执行顺序。

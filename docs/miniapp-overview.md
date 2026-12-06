@@ -1,6 +1,6 @@
 # MiniApp 功能与架构现状
 
-> 快照：2026-11-24，分支 `feature/miniapp-ai-native`，schema **v52**（049–052 已应用）；PR-11/12 已实现并部署（commit `f46f7a1c`）。
+> 快照：2026-12-05，分支 `feature/interior-design-miniapp`，schema **v54**（049–054 已应用；2026-11-24 基线 v52 + 12-05 增量）；PR-11/12 已实现并部署（commit `f46f7a1c`）。
 >
 > **2026-12-05 增量**：schema **v54** 新增 `light_apps.render_json`（render profile）与 `light_app_artifacts`（artifact 元数据）；新增 `/api/apps/{app_id}/artifacts` 上传/列表/元数据/下载/删除、artifact 短时签名下载 URL、Range/206、`app_list_artifacts` / `app_create_artifact` / `app_attach_artifact` 工具、GLB 结构/预算校验、retention 过期清理（上传后机会式 + 每小时全局 sweeper）、备份/恢复纳入 32MB 以内 artifact、应用详情「产物」页签与行详情「行产物」抽屉，以及公开链接显式 `public_link` artifact 的只读接口；`octopApp.device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 已加入 Dashboard 与公开链接 SDK；`scene.json` 已支持服务端校验、API/工具、Three.js 宿主 runtime（仅 `webgl2`/`webgpu` 档注入）与 Playwright 截图预览；`interior-plan` 模板已接入 3D 视图（elements → scene，门窗洞口剖切、家具 GLB/盒体，失败回退 2.5D）；页面 SDK 已收敛为单一源码 `src/octop/infra/apps/app_sdk.js`，公开链接通过 `__OCTOP_PUBLIC__` 进入只读模式。详见 [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md)。
 >
@@ -50,14 +50,15 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 
 关键数字：
 
-- 42 个 `app_*` Agent 工具（含 3 个 setup plan 工具、3 个只读集成诊断工具、8 个 HITL 集成运维工具、4 个 AI 任务工具）；约 156 个 MiniApp 相关 HTTP 路由（apps 108、成员/邀请/加入码 16、guest 门户 7、公开面 6、访问申请 4、看板 6 等），另含平台级 `external_events` 路由。
+- 49 个 `app_*` Agent 工具（含 3 个 setup plan 工具、3 个只读集成诊断工具、8 个 HITL 集成运维工具、4 个 AI 任务工具）；约 156 个 MiniApp 相关 HTTP 路由（apps 108、成员/邀请/加入码 16、guest 门户 7、公开面 6、访问申请 4、看板 6 等），另含平台级 `external_events` 路由。
 - 每个用户最多 50 个应用；每个应用最多 12 张表、每表 50 列、2 万行、5 MB。
 - 单行读取上限 500；单文件 HTML 上限 2 MB；素材单文件 5 MB；扩展服务上传上限 50 MB（SDK 4 MB 分片）。
 - 14 个应用能力位：13 个已接入执行链路，1 个为后续预留（`schedules.manage`）。
-- 页面 SDK 23 个顶层方法；`service(name)` 下 8 个子方法（`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl`）。
+- 页面 SDK 23 个顶层方法；`service(name)` 下 8 个子方法（`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl`）；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间（P1）。
 - 系统模板 8 个（客户跟进、月度开支、库存盘点、项目任务、费用报销、内容审核、视频审片、装修方案）。
 - 后端 `infra/apps/` 39 个模块、约 2.36 万行（`service.py` 1.06 万行、`tools.py` 3,017 行）；应用 API 路由约 5,641 行；前端 MiniApp 页面/宿主约 2.5 万行（不含桌面 Shell；含桌面 Shell 约 3.1 万行）。
-- 最近验证（2026-11-24）：schema v52 断言已更新（`tests/unit/db/test_db_pool.py` 全部为 52）；V1-B 外部写服务定向验证——`tests/unit/apps` + `tests/integration/test_apps_api.py` 全绿，`make lint` / `make typecheck` 通过。全量 `make all` 在本机因资源受限未跑完，尚未得到一次完整全绿记录。
+- schema 断言（2026-12-05）：`tests/unit/db/test_db_pool.py` 全部为 54。
+- 最近验证（2026-11-24）：V1-B 外部写服务定向验证——`tests/unit/apps` + `tests/integration/test_apps_api.py` 全绿，`make lint` / `make typecheck` 通过。全量 `make all` 在本机因资源受限未跑完，尚未得到一次完整全绿记录。
 
 选场景、落地路径与验收口径见 §5「应用场景与落地」。
 
@@ -163,7 +164,7 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 ### 2.3 界面与宿主
 
 - **单文件 HTML**：CSS/JS 全内联；禁止远程脚本、样式、图片、字体、媒体、`fetch()`、`WebSocket`、`EventSource`、`sendBeacon`、外链 `<a>`、`meta refresh`、`location` 导航、`window.open`、`RTCPeerConnection`、嵌套 frame/object/embed。完整契约（写入校验、双层沙箱、生效 CSP、最小骨架、排查表）见 §2.14。
-- **SDK**：23 个顶层方法——`me()`（返回 `{permission, capabilities, authenticated, viewer, is_owner}`；`viewer` 含当前访问者的 `user_id` / `username` / `display_name` / `label` / `kind`，公开链接保持 `permission:"view"`、`authenticated:false`、`viewer:null`）、`schema(table)`、`tables()`、`listRows(options)`（支持 `filters` / `sort` / `expandRefs`）、`aggregate(options)`（服务端 group_by/agg）、`appendRow(row, options)`、`updateRow(rowId, values, options)`、`updateRows(rows, options)`、`deleteRow(rowId, options)`、`upload(file)`（需 `asset.write`）、`generate(prompt, options)`、`runTask(options)` / `getTask(taskId)` / `cancelTask(taskId)`（需 `ai.agent_task`）、`launchGame(gameId)`、`composeMessage(text)`、`openExternal(url)`、`asset(name)`、`onDataChange(cb)`、`events(options)` / `ackEvents(ids)`、`emitEvent(type, payload, options)`（需 `events.emit` + owner 声明的 Webhook）。
+- **SDK**：23 个顶层方法——`me()`（返回 `{permission, capabilities, authenticated, viewer, is_owner}`；`viewer` 含当前访问者的 `user_id` / `username` / `display_name` / `label` / `kind`，公开链接保持 `permission:"view"`、`authenticated:false`、`viewer:null`）、`schema(table)`、`tables()`、`listRows(options)`（支持 `filters` / `sort` / `expandRefs`）、`aggregate(options)`（服务端 group_by/agg）、`appendRow(row, options)`、`updateRow(rowId, values, options)`、`updateRows(rows, options)`、`deleteRow(rowId, options)`、`upload(file)`（需 `asset.write`）、`generate(prompt, options)`、`runTask(options)` / `getTask(taskId)` / `cancelTask(taskId)`（需 `ai.agent_task`）、`launchGame(gameId)`、`composeMessage(text)`、`openExternal(url)`、`asset(name)`、`onDataChange(cb)`、`events(options)` / `ackEvents(ids)`、`emitEvent(type, payload, options)`（需 `events.emit` + owner 声明的 Webhook）；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间（P1）。
 - **`service(name)` 子 API（8 个）**：`.call(tool, args)` / `.callDetailed(tool, args)`（返回 `value` / `cached` / `expires_at`，需 `external.fetch`）、`.image(url)`（需 `external.fetch`）、`.invoke(tool, args, {idempotencyKey, confirmationToken})`（需 `external.write`）、`.operation(opId)`、`.resolveOperation(opId, status, {result, errorMessage})`、`.upload(file, {purpose})`（4 MB 分片会话，宿主流式转扩展）、`.mediaUrl(assetId)`（换 30 分钟短时同源媒体 URL）。
 - **写行**：`updateRow` / `updateRows` / `deleteRow` 走 `PATCH|DELETE /api/apps/{id}/rows/{row_id}`，支持 `expectedVersion` 做 CAS；状态机规则在更新时校验；`row_scope=user` 的表只能改自己创建的行。`updateRows` 逐行提交，返回 `{updated, failed, failures}`，单行失败不影响其它行。
 - **能力清单**：`light_apps.capabilities_json`；旧应用空值 = R1 全开（后续新增能力不自动继承）；新应用默认安全集；显式 `[]` = 页面不能做任何操作。
@@ -543,7 +544,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 
 #### 页面能做什么
 
-- **23 个顶层 SDK 方法 + `service(name)` 的 8 个子方法**（完整清单见 §2.3）；每个方法都对应宿主桥上的一个方法名，桥按能力位放行。
+- **23 个顶层 SDK 方法 + `service(name)` 的 8 个子方法 + `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间**（完整清单见 §2.3）；每个方法都对应宿主桥上的一个方法名，桥按能力位放行。
 - **数据一律走 `listRows()` / `aggregate()`**，不要把行值写死在 HTML 里——写死的数据不会随表更新，也会让公开快照失效。
 - **写操作要带 `row_id` 与 `expectedVersion`**：`listRows()` 返回的 `row_meta` 里有 `row_id` 与 `version`，`updateRow` / `deleteRow` 用它做 CAS。
 - **样式建议**：Dashboard 宿主会额外注入 `APP_HOST_STYLE`（透明滚动条 + `overscroll-behavior: none`），页面自己给 `body` 设背景色即可避免深色桌面里的白边。
@@ -638,7 +639,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `infra/apps/models.py` | Schema/Column/行校验、CSV 序列化、HTML 写入校验、外链/导航扫描 |
 | `infra/apps/capabilities.py` | 能力目录、解析、校验、新应用默认集 |
 | `infra/apps/sandbox.py` | 服务端 CSP、wrapper 文档、WebRTC 冻结、静态 frame 检查、违规 URL 脱敏 |
-| `infra/apps/tools.py` | 42 个 `app_*` LangChain 工具、看板/分享链接载荷 |
+| `infra/apps/tools.py` | 49 个 `app_*` LangChain 工具、看板/分享链接载荷 |
 | `infra/apps/tool_policy.py` | 工具风险分级（read/write/sensitive）、分组与 HITL 集合 |
 | `infra/apps/hitl_preflight.py` | 条件审批预检（哪些调用可以跳过审批卡） |
 | `infra/apps/integration_ops.py` | 集成诊断与运维工具实现 |
@@ -990,7 +991,7 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | 数据 | 外部服务 `light_app_services`（只读） | ✅ | 声明/CRUD/只读调用/TTL 缓存/图片资产/公开缓存调用/Agent 工具已实现；builtin→external promote 待做 |
 | 数据 | 外部写服务 `provider=extension`（V1-B） | ✅ | schema v52：读写工具契约、幂等账本、两阶段确认、`submission_unknown` 对账、分片上传、媒体 Range 代理、动态 CSP |
 | 界面 | 媒体代理 / 分片上传 | ✅ | 50 MB 上限，SDK 4 MB 分片会话；`GET`/`HEAD .../media/{asset_id}` 保留 Range/206；30 分钟短时 token，路径 JWT 豁免 |
-| 界面 | 单文件 HTML + SDK | ✅ | 23 个顶层方法（含 `aggregate` / `updateRow` / `updateRows` / `deleteRow` / `upload` / `onDataChange` / `events` / `emitEvent` / `runTask` / `service`；`service` 含 8 个子方法：`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl`） |
+| 界面 | 单文件 HTML + SDK | ✅ | 23 个顶层方法（含 `aggregate` / `updateRow` / `updateRows` / `deleteRow` / `upload` / `onDataChange` / `events` / `emitEvent` / `runTask` / `service`；`service` 含 8 个子方法：`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl`；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间） |
 | 界面 | 能力清单 | ✅ | 13 执行 + 1 预留（`schedules.manage`） |
 | 界面 | 双层沙箱 + CSP + WebRTC 冻结 | ✅ | P0/P1/WebRTC 已完成 |
 | 界面 | 违规上报 | ✅ | 登录态页面；公开页暂不上报 |
@@ -1246,6 +1247,8 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 
 R2/R3 的共同地基（能力清单）已经就位：`external.fetch`、`external.write`（v52）与 `events.emit` 已接入执行链路，`schedules.manage` 仍是可声明、不可执行的能力名，避免未来端点默认放行。
 
+> 2026-12 起的执行顺序见 [MiniApp 平台蓝图 §6](./miniapp-blueprint.md#6-统一路线图) 与 [产品路线图 §4.0](./miniapp-product-plan.md#40-2026-12-建议路线当前执行顺序)；上表保留为 R1–R3 历史里程碑。
+
 **V1-B 外部写服务（2026-11-23，schema v52）**：R2 的「实时外部服务」从只读升级到可写——`provider=extension` 的 HTTP 扩展声明、幂等账本、两阶段确认、`submission_unknown` 对账、分片上传、媒体 Range 代理与动态 CSP 均已落地，并以 `video-workbench` 系统模板作为参考实现。它是 V2「Bundle v2 / 第三方扩展」的地基，但**跨主机迁移包 v2 与公开看板仍未做**。
 
 **身份 v3 状态（2026-11-22）**：P0/P1 已落地并部署（PR-01~PR-10，schema v47）：`PrincipalDirectory`、`authorize()`、路由 action 注册表、行级 PII、成员 / 邀请 / 加入码、guest 会话与门户、host policy、Dashboard 成员页。P2a（`account_key` / `sender_id`、`ToolScope`、IM 数据工具收口、`/link`）已实现并部署；submission / per-sender actor 仍属 P2b/P3。
@@ -1261,14 +1264,17 @@ R2/R3 的共同地基（能力清单）已经就位：`external.fetch`、`extern
 | `miniapp-creation-modes-design.md` | P0/P1 已实现，云端市场 P2 未做 | ✅ 一致；市场仍是占位 |
 | `miniapp-im-optimization.md` | P0 已落地 | ✅ 一致；P1/P2 部分未做 |
 | `miniapp-sandbox-hardening.md` | P0/P1/WebRTC 已实施 | ✅ 一致；13 个浏览器回归通过 |
+| `miniapp-engine-upgrade-plan.md` | 跨端渲染与 3D 引擎升级（2026-12-05） | ◐ P0 ✅；P1 大部分落地（Form B/设备矩阵签收待做）；P2/P3 未开始 |
+| `miniapp-device-test-plan.md` | 真机测试方案（2026-12-05） | ✅ 设备矩阵、用例、记录表；执行后回填 Gate 1 结论 |
 | `miniapp-platform-roadmap.md` | R1 / R2.0 已实施；R2.1–R2.3 部分/核心实施 | ◐ 部分一致；以 roadmap 状态行为准 |
 | `miniapp-event-api-design.md` | 收件箱 + 出站 Webhook 已实施 | ◐ 部分一致；`app.inbox` + 游标/ack、`events.emit` + outbound webhook 已落地，CloudEvents/ordering 未做；已知缺口见 [event-model.md](./event-model.md) |
 | `miniapp-identity-access-plan.md` | v3 身份/访问设计（2026-11-21） | ✅ P0/P1/P2a 已实现（v48，PR-01~12） |
 | `miniapp-identity-implementation-plan.md` | P0–P2a 实施拆解 | ✅ PR-01~PR-12 已实现；PR-01~PR-10 已部署 |
-| `miniapp-product-plan.md` | 产品定位与路线图（2026-11-15，事实数据同步至 2026-11-24） | ◐ 定位与取舍是当前准绳；§3 的规模数字已对齐 v52，其余阶段表仍是撰写时快照 |
+| `miniapp-product-plan.md` | 产品定位与路线图（2026-11-15；路线图 2026-12-05 重排） | ◐ 定位与取舍是当前准绳；§4.0 为当前执行顺序，阶段 0–6 保留为历史；规模数字以本文为准 |
 | `miniapp-ai-native-plan.md` | AI-native 增强开发计划（2026-11-23 重排） | ◐ P0 / P1a / P1b / P2a / P2b-* 已落地（AI 任务、任务 UI、页面上传、查询下推、任务通知、审核参考应用）；预算预扣/结算（S1）、成本可观察性（S2）待做 |
+| `miniapp-oss-engine-survey.md` | 开源小程序容器/跨端框架调研（2026-12-05） | ✅ 外部方案对比；结论：不替换 HTML 运行时，Dimina 仅作触发式 PoC |
 | `video-workbench-implementation-plan.md` | V1-B 视频审片工作台设计（2026-11-23） | ✅ 已实现（schema v52）：扩展写服务 + 幂等账本 + 两阶段确认 + 分片上传 + 媒体 Range 代理 + 动态 CSP + `video-workbench` 模板 |
-| `docs/architecture-overview.md` | 仍是 2026-11-08 旧数据（35 个工具、50 张表、v29） | ⬜ 待同步；以本文为准 |
+| `docs/architecture-overview.md` | 2026-12-05 已同步 MiniApp 索引与调研入口 | ✅ 索引已同步；其余历史数据以本文为准 |
 
 > 已删除两份已实施且被本文覆盖的设计稿：`light-apps-multi-table-design.md`、`light-apps-assistant-and-import-design.md`；多表、助手与导入内容见 §2.2、§2.6、§2.7。
 
@@ -1492,12 +1498,12 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 ### 7.3 文档漂移
 
 - 已修正：`docs/light-apps-architecture.md` 的“未实施”状态。
-- **待同步**：`docs/architecture-overview.md` 仍是 2026-11-08 旧数据（35 个工具、50 张表、v29）；本文不以其为准。
+- **已同步（2026-12-05）**：`docs/architecture-overview.md` 已更新 MiniApp 现状行（schema v54）与调研入口；其余历史数据仍以本文为准。
 - 已删除：`light-apps-multi-table-design.md`、`light-apps-assistant-and-import-design.md`（内容已并入本文 §2.2 / §2.6 / §2.7），以及过时的演示稿 `miniapp-platform-roadmap.html` / `.pptx`。
 - 所有保留的 MiniApp 设计稿已加统一的“当前实现状态见 `miniapp-overview.md`”指针；设计稿只保留动机、取舍和历史记录。
 - `docs/miniapp-platform-roadmap.md` 的 R1 状态准确；R2 的外部服务/事件/调度、R3 的 IM 公开链接与 owner 身份绑定（D4-lite）已落地；公开看板与迁移包 v2 仍未做。
 - `docs/miniapp-identity-access-plan.md` 是 v3 设计；P0/P1/P2a 已实现（v48，PR-01~12）。
-- **本文已对齐 schema v52**（此前正文停留在 v48/头部停在 v51）：迁移链补到 052，`light_app_service_operations` / `light_app_tasks` 补进表清单，能力位从 12 补到 14，路由数从「约 102」修正为「约 156」，SDK 从 19 个顶层方法修正为 23 个。
+- **本文已对齐 schema v54**（2026-12-05：053 render / 054 artifacts；此前 2026-11-24 对齐到 v52）：迁移链补到 054，`light_apps.render_json` / `light_app_artifacts` 补进表清单，能力位从 12 补到 14，路由数从「约 102」修正为「约 156」，SDK 从 19 个顶层方法修正为 23 个。
 - 本文作为当前状态的单一入口。
 
 ---
