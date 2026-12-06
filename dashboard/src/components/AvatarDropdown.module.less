@@ -139,6 +139,38 @@
   }
 }
 
+.accountRow {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.accountRowCompact {
+  width: auto;
+  display: inline-flex;
+}
+
+/* Upgrade prompt sits just left of the chevron, beside the user name. */
+.accountUpgrade {
+  position: absolute;
+  top: 50%;
+  right: 28px;
+  z-index: 1;
+  display: flex;
+  transform: translateY(-50%);
+}
+
+.accountRow:has([data-update-badge]) .triggerName {
+  padding-right: 14px;
+}
+
+.accountUpgradeCompact {
+  top: auto;
+  right: -2px;
+  bottom: -2px;
+  transform: none;
+}
+
 .triggerExpanded {
   display: flex;
   align-items: center;
@@ -325,4 +357,35 @@
 
 .settingsDivider {
   margin: 16px 0 !important;
+}
+
+.bindCodeBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.bindCodeRow {
+  display: flex;
+  gap: 8px;
+
+  :global(.ant-input) {
+    font-family: var(--fn-font-mono, monospace);
+  }
+}
+
+.bindCodeHint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fn-text-tertiary);
+  margin: 0;
+}
+
+.bindingList {
+  margin-top: 12px;
+}
+
+.bindSubject {
+  word-break: break-all;
 }

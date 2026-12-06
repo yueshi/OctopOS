@@ -24,6 +24,10 @@ HITL_TOOL_EXCLUDE: frozenset[str] = frozenset(
         "memory_save",
         # Knowledge base
         "search_knowledge",
+        # Light apps: read-only discovery helpers
+        "app_list",
+        "app_read_data",
+        "app_inspect_file",
         # Cron
         "cronjob_list",
         "cronjob_get",
@@ -36,7 +40,10 @@ HITL_TOOL_EXCLUDE: frozenset[str] = frozenset(
         "agent_list",
         "ask_agent",
         "call_agent",
+        "call_deferred_tool",
         "acp_runner",
+        # Managed ACP permission fallback. It is not a built-in tool users toggle.
+        "external-agent",
     }
 )
 

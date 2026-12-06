@@ -67,6 +67,46 @@ class ThreadMessageRepo:
             ).fetchone()
         return int(row[0])
 
+    def latest_human_activity(self, agent_id: str) -> int | None:
+        """Latest real human message timestamp (unix seconds) for *agent_id*.
+
+        Excludes synthetic cron prompts (``cron:%``) so scheduled runs and
+        proactive care messages do not distort the user-idle clock.
+        """
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(tm.created_at) "
+                "FROM thread_messages tm "
+                "JOIN threads t ON t.thread_id = tm.thread_id "
+                "WHERE t.agent_id = ? "
+                "AND tm.role IN ('human', 'user') "
+                "AND (tm.message_id IS NULL OR tm.message_id NOT LIKE 'cron:%')",
+                (agent_id,),
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        ts = int(row[0])
+        return ts if ts > 0 else None
+
+    def threads_with_messages(self, thread_ids: Sequence[str]) -> set[str]:
+        """Which of *thread_ids* actually have projected messages.
+
+        The dashboard used to infer this from ``title`` / ``last_active``,
+        which marks threads that were created and named but never received a
+        turn as "has messages" — clicking them opened an empty conversation.
+        """
+        ids = [tid for tid in thread_ids if tid]
+        if not ids:
+            return set()
+        placeholders = ",".join("?" for _ in ids)
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT thread_id FROM thread_messages "  # noqa: S608 - placeholders only
+                f"WHERE thread_id IN ({placeholders})",
+                tuple(ids),
+            ).fetchall()
+        return {str(row[0]) for row in rows}
+
     def range_rows(self, thread_id: str, start: int, end: int) -> list[ThreadMessageRow]:
         """Read an immutable legacy interval without triggering projection backfill."""
         with self._db.connect() as conn:
@@ -85,6 +125,16 @@ class ThreadMessageRepo:
                 "SELECT seq,message_id,role,message_json,created_at FROM thread_messages "
                 "WHERE thread_id=? AND seq>? AND seq<=? ORDER BY seq DESC LIMIT ?",
                 (thread_id, start, end, limit),
+            ).fetchall()
+        return [ThreadMessageRow.from_row(row) for row in rows]
+
+    def rows_containing(self, thread_id: str, marker: str) -> list[ThreadMessageRow]:
+        """Rows whose stored JSON mentions *marker*, oldest first (cheap pre-filter)."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT seq,message_id,role,message_json,created_at FROM thread_messages "
+                "WHERE thread_id=? AND message_json LIKE ? ORDER BY seq",
+                (thread_id, f"%{marker}%"),
             ).fetchall()
         return [ThreadMessageRow.from_row(row) for row in rows]
 

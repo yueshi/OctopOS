@@ -1,11 +1,12 @@
 import { useEffect, useRef } from "react";
 import { pluginsApi } from "../../api/modules/plugins";
-import {
-  ensureBuiltinToolRenderers,
-  loadInstalledPluginUis,
-  setPluginUiToolContext,
-} from "../toolRenderers";
-import { updateToolPluginIndex } from "../toolRenderers/toolPluginIndex";
+// Import the sources directly: going through the folder barrel (./index)
+// makes this module and the barrel mutually dependent, which Rollup turns
+// into a circular chunk with an unsafe execution order.
+import { ensureBuiltinToolRenderers } from "./ensureBuiltins";
+import { setPluginUiToolContext } from "./host";
+import { loadInstalledPluginUis } from "./loader";
+import { updateToolPluginIndex } from "./toolPluginIndex";
 
 /**
  * Load builtin + installed plugin UI modules once per app session, and keep

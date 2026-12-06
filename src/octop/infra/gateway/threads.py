@@ -270,7 +270,14 @@ class ThreadRegistry:
         """IM sessions bound to *thread_id* (excludes dashboard / CLI)."""
         return [row for row in self.sessions_for_thread(thread_id) if self.is_im_session(row)]
 
-    async def rebind(self, *, session_key: str, thread_id: str, agent_id: str) -> None:
+    async def rebind(
+        self,
+        *,
+        session_key: str,
+        thread_id: str,
+        agent_id: str,
+        acting_user_id: int | None = None,
+    ) -> None:
         row = self._threads.get(thread_id)
         if row is None:
             msg = f"thread {thread_id!r} not found"
@@ -281,7 +288,32 @@ class ThreadRegistry:
         async with self._lock:
             session = self._sessions.get(session_key)
             ref = self._sessions.get(row.session_key)
-            if ref is not None:
+            # The session key itself carries the destination channel
+            # (``agent:channel:subject:chat_type``). A dashboard/CLI key must
+            # stay virtual even when it is bound to an IM thread; copying the
+            # thread's original IM identity here made proactive routing send
+            # dashboard turns back to the IM provider.
+            parts = session_key.split(":", 3)
+            key_channel_type = parts[1].strip() if len(parts) == 4 else ""
+            key_subject_id = parts[2] if len(parts) == 4 else ""
+            key_chat_type = parts[3] if len(parts) == 4 else ""
+            if ref is not None and ref.channel_type == key_channel_type:
+                channel_id = ref.channel_id
+                metadata = ref.channel_metadata
+            else:
+                channel_id = None
+                metadata = None
+            if key_channel_type:
+                channel_type = key_channel_type
+                chat_type = key_chat_type or "dm"
+                subject_id = key_subject_id or str(row.user_id)
+                channel_chat_type = chat_type
+                if metadata is None:
+                    metadata = {
+                        "channel_type": channel_type,
+                        "user_id": row.user_id,
+                    }
+            elif ref is not None:
                 channel_type = ref.channel_type
                 chat_type = ref.chat_type
                 subject_id = ref.channel_subject_id
@@ -296,10 +328,14 @@ class ThreadRegistry:
                 metadata = {"channel_type": row.channel_type, "user_id": row.user_id}
                 channel_id = None
             if session is None:
+                session_user_id = acting_user_id if acting_user_id is not None else row.user_id
+                if acting_user_id is not None:
+                    subject_id = str(acting_user_id)
+                    metadata = {"channel_type": channel_type, "user_id": acting_user_id}
                 self._sessions.upsert(
                     session_key=session_key,
                     agent_id=agent_id,
-                    user_id=row.user_id,
+                    user_id=session_user_id,
                     channel_type=channel_type,
                     chat_type=chat_type,
                     thread_id=thread_id,
@@ -436,8 +472,21 @@ class ThreadRegistry:
     def list_threads(self, *, agent_id: str, user_id: int, limit: int = 50) -> list[ThreadRow]:
         return self._threads.list_by_agent_user(agent_id=agent_id, user_id=user_id, limit=limit)
 
+    def list_visible_threads(
+        self, *, agent_id: str, user_id: int, limit: int = 50
+    ) -> list[ThreadRow]:
+        """Threads this user owns, plus ones contributed on the same expert."""
+        return self._threads.list_visible(agent_id=agent_id, user_id=user_id, limit=limit)
+
+    def set_contributed(self, thread_id: str, contributed: bool) -> None:
+        self._threads.set_contributed(thread_id, contributed)
+
     def list_threads_for_session(self, *, session_key: str, limit: int = 50) -> list[ThreadRow]:
         return self._threads.list_by_session(session_key=session_key, limit=limit)
+
+    def latest_active_thread(self, *, session_key: str) -> ThreadRow | None:
+        """Most recent conversation on this channel, ignoring empty threads."""
+        return self._threads.latest_active_for_session(session_key=session_key)
 
     def create_thread(
         self,
@@ -492,8 +541,14 @@ class ThreadRegistry:
     def increment_unread(self, session_key: str, *, delta: int = 1) -> None:
         self._sessions.increment_unread(session_key, delta=delta)
 
+    def touch_session(self, session_key: str) -> None:
+        self._sessions.touch(session_key)
+
     def mark_thread_read(self, thread_id: str) -> None:
         self._sessions.clear_unread_for_thread(thread_id)
+
+    def mark_thread_read_for_user(self, thread_id: str, user_id: int) -> None:
+        self._sessions.clear_unread_for_user_thread(thread_id, user_id)
 
     def mark_agent_read(self, agent_id: str, user_id: int) -> None:
         self._sessions.clear_unread_for_agent(agent_id, user_id)
@@ -507,6 +562,15 @@ class ThreadRegistry:
 
 def _new_thread_id() -> str:
     return f"thr_{new_ulid()}"
+
+
+def thread_visible_to(row: ThreadRow, user_id: int) -> bool:
+    """Owner, or anyone who can open an expert that this thread was contributed to.
+
+    Rows that predate the column, and test fakes, have no ``contributed`` flag.
+    Those stay private to the owner.
+    """
+    return row.user_id == user_id or bool(getattr(row, "contributed", False))
 
 
 def thread_row_has_messages(row: ThreadRow) -> bool:

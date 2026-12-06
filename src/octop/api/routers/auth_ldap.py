@@ -70,7 +70,7 @@ class LdapConfigBody(BaseModel):
     admin_groups: str | None = Field(
         default=None,
         description=(
-            "Comma-separated group CNs or DNs whose members become Octop admins. "
+            "Comma-separated group CNs or DNs whose members become OctopOS admins. "
             "Only applied when the account is first provisioned."
         ),
     )
@@ -79,7 +79,7 @@ class LdapConfigBody(BaseModel):
         description="When set, only members of these groups may sign in through the directory.",
     )
     auto_provision: bool | None = Field(
-        default=None, description="Create an Octop account on a first directory login."
+        default=None, description="Create an OctopOS account on a first directory login."
     )
     timeout_seconds: int | None = Field(default=None, ge=1, le=60)
 
@@ -163,7 +163,7 @@ async def ldap_status(server: Any = Depends(get_server)) -> LdapStatusResponse:
     response_model=LdapConfigResponse,
 )
 async def get_ldap_config(
-    _: Any = Depends(require_permission("sso")), server: Any = Depends(get_server)
+    _: Any = Depends(require_permission("sso_ldap")), server: Any = Depends(get_server)
 ) -> LdapConfigResponse:
     """Return LDAP settings. The bind password is never included."""
     return LdapConfigResponse.model_validate(_service(server).get_config_for_admin())
@@ -176,7 +176,7 @@ async def get_ldap_config(
 )
 async def put_ldap_config(
     body: LdapConfigBody,
-    user: User = Depends(require_permission("sso")),
+    user: User = Depends(require_permission("sso_ldap")),
     server: Any = Depends(get_server),
 ) -> LdapConfigResponse:
     """Create or update LDAP settings. The bind password is write-only.
@@ -200,7 +200,7 @@ async def put_ldap_config(
 )
 async def test_ldap_config(
     request: Request,
-    _: Any = Depends(require_permission("sso")),
+    _: Any = Depends(require_permission("sso_ldap")),
     server: Any = Depends(get_server),
 ) -> LdapTestResponse:
     """Bind with the stored service account and probe the configured user base DN."""

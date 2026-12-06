@@ -6,9 +6,11 @@ import {
   useMemo,
   forwardRef,
   useImperativeHandle,
+  type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { App } from "antd";
+import cx from "classnames";
 
 import { useIsMobile } from "../../../hooks/useIsMobile";
 import {
@@ -18,8 +20,9 @@ import {
 import { useKeepInVisualViewport } from "../../../hooks/useKeepInVisualViewport";
 import { useSlashCommands } from "../../../hooks/useSlashCommands";
 import SlashCommandMenu from "./SlashCommandMenu";
-import { agentChatApi } from "../../../api/modules/agentChat";
+import { textAssistApi } from "../../../api/modules/textAssist";
 import type { ChatAttachment } from "../hooks/useChat";
+import type { AcpSessionMode } from "../../../api/modules/acp";
 import type { ResolvedModel } from "../../../api/types";
 import type { KnowledgeBase } from "../../../api/modules/knowledgeBases";
 import type { SkillSpec } from "../../Agent/Skills/useSkills";
@@ -29,6 +32,7 @@ import MentionPickerMenu from "./MentionPickerMenu";
 import ChatInputPreviewBar from "./ChatInputPreviewBar";
 import ChatInputActionsRow from "./ChatInputActionsRow";
 import ChatQueuedMessages from "./ChatQueuedMessages";
+import TurnInProgressNotice from "./TurnInProgressNotice";
 import { useVoiceInput } from "../../../hooks/useVoiceInput";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { onSteerRestore } from "../hooks/chatStore";
@@ -88,6 +92,8 @@ interface ChatInputProps {
   onStopBrowserRecording?: () => void;
   onReplayBrowserRecording?: () => void;
   isStreaming: boolean;
+  /** Current turn start timestamp for the in-progress reminder. */
+  turnStartedAt?: number | null;
   /**
    * Team members are still producing. Queue the next message instead of
    * starting another host turn on top of them.
@@ -111,8 +117,13 @@ interface ChatInputProps {
   ) => void;
   conversationMode?: "ask" | "plan" | "craft";
   onConversationModeChange?: (mode: "ask" | "plan" | "craft") => void;
+  sessionModes?: AcpSessionMode[];
+  sessionMode?: string;
+  onSessionModeChange?: (modeId: string) => void;
   hitlPolicy?: HitlSessionPolicy;
   onHitlPolicyChange?: (policy: HitlSessionPolicy) => void;
+  /** Shared conversation: model, reasoning, mode, and approval stay with the owner. */
+  lockThreadSettings?: boolean;
   availableConnectors?: {
     mcp_server_name: string;
     label: string;
@@ -139,6 +150,15 @@ interface ChatInputProps {
   contextUsedTokens?: number | null;
   contextMaxTokens?: number;
   decisionSaved?: number;
+  /** Which transport should deliver the next turn on an IM thread. */
+  replyVia?: "im" | "web";
+  /** Channel display name; non-null only for IM threads. */
+  replyViaLabel?: string | null;
+  onReplyViaChange?: (value: "im" | "web") => void;
+  /** Managed experts hide model, connectors, knowledge, and expert pickers. */
+  managed?: boolean;
+  /** Quiet controls sitting on the top edge of the composer. */
+  leading?: ReactNode;
 }
 
 const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
@@ -160,6 +180,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       onStopBrowserRecording,
       onReplayBrowserRecording,
       isStreaming,
+      turnStartedAt = null,
       holdSend = false,
       isTeam = false,
       disabled,
@@ -173,8 +194,12 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       onReasoningChange,
       conversationMode = "craft",
       onConversationModeChange,
+      sessionModes,
+      sessionMode,
+      onSessionModeChange,
       hitlPolicy,
       onHitlPolicyChange,
+      lockThreadSettings = false,
       availableConnectors,
       selectedConnectors = [],
       onConnectorsChange,
@@ -194,7 +219,12 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       defaultModel,
       contextUsedTokens = null,
       contextMaxTokens = 128_000,
+      leading = null,
       decisionSaved = 0,
+      replyVia = "web",
+      replyViaLabel = null,
+      onReplyViaChange,
+      managed = false,
     },
     ref,
   ) {
@@ -481,6 +511,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       mentionItems,
       filesLoading,
       filesError,
+      filesTruncated,
       runSlashCommand,
       matchSlashCommand,
       handleMentionSelect,
@@ -507,6 +538,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       isStreaming,
       onSubmitRef: submitRef,
       enterToSend: !isMobile,
+      slashMenuEnabled: !managed,
     });
 
     const skillTokenRefs = useMemo<SkillTokenRef[]>(
@@ -805,7 +837,14 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         return;
       setPolishing(true);
       try {
-        const result = await agentChatApi.polish(agentId, draft, selectedModel);
+        const modelOverride = resolveTurnModelRef(selectedModel, defaultModel);
+        const result = await textAssistApi.assist({
+          kind: "chat.prompt",
+          text: draft,
+          agent_id: agentId,
+          // Omit model for automatic routing; pass only an explicit picker choice.
+          ...(modelOverride ? { default_model: modelOverride } : {}),
+        });
         const polished = stripThinkingTags(result.text?.trim() ?? "");
         if (!polished) {
           antMessage.error(t("chat.polish.emptyResult"));
@@ -835,6 +874,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       holdSend,
       disabled,
       selectedModel,
+      defaultModel,
       t,
     ]);
 
@@ -849,13 +889,24 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         id="octop-chat-file-drop"
         data-file-drop-target=""
         data-octop-chat-drop="1"
-        className={`${styles.chatInput} ${showDrop ? styles.dropActive : ""}`}
+        className={cx(styles.chatInput, showDrop && styles.dropActive)}
         onDragEnter={handleDragEnter}
         onDragLeave={handleDragLeave}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
       >
+        {leading ? (
+          <div className={styles.composerLeading}>{leading}</div>
+        ) : null}
         <div className={styles.inputWrapper}>
+          {isStreaming || holdSend ? (
+            <TurnInProgressNotice
+              startedAt={isStreaming ? turnStartedAt : null}
+              membersOnly={!isStreaming && holdSend}
+              queuedCount={queuedItems.length}
+              onStop={isStreaming ? onCancel : undefined}
+            />
+          ) : null}
           {showDrop && (
             <div className={styles.dropOverlay} data-testid="chat-drop-overlay">
               {t("upload.dropHint", "Drop files or a folder to upload")}
@@ -869,11 +920,39 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               onSteer={onSteerQueued}
             />
           )}
+          {replyViaLabel && onReplyViaChange ? (
+            <div className={styles.replyViaBar}>
+              <button
+                type="button"
+                className={`${styles.replyViaOption} ${
+                  replyVia === "im" ? styles.replyViaOptionActive : ""
+                }`}
+                aria-pressed={replyVia === "im"}
+                onClick={() => onReplyViaChange("im")}
+              >
+                {t("chat.replyVia.via", {
+                  channel: replyViaLabel,
+                  defaultValue: "Reply via {{channel}}",
+                })}
+              </button>
+              <button
+                type="button"
+                className={`${styles.replyViaOption} ${
+                  replyVia === "web" ? styles.replyViaOptionActive : ""
+                }`}
+                aria-pressed={replyVia === "web"}
+                onClick={() => onReplyViaChange("web")}
+              >
+                {t("chat.replyVia.webOnly", "Web only")}
+              </button>
+            </div>
+          ) : null}
           <ChatInputPreviewBar
             attachments={attachments}
             uploading={uploading}
             selectedConnectors={selectedConnectors}
             selectedModel={selectedModel}
+            availableModels={availableModels}
             availableConnectors={availableConnectors}
             availableKnowledgeBases={availableKnowledgeBases}
             onRemoveAttachment={removeAttachment}
@@ -900,7 +979,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                       "chat.steer.placeholder",
                       "Keep typing to queue a mid-turn steer…",
                     )
-                  : t("chatWelcome.inputPlaceholder", "Message Octop...")
+                  : t("chatWelcome.inputPlaceholder", "Message OctopOS...")
               }
               rows={1}
               disabled={disabled}
@@ -948,6 +1027,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               subagents={availableSubagents}
               filesLoading={filesLoading}
               filesError={filesError}
+              filesTruncated={filesTruncated}
               activeIndex={mentionMenuIndex}
               onSelect={handleMentionSelect}
               onHover={setMentionMenuIndex}
@@ -1016,8 +1096,12 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onReasoningChange={onReasoningChange}
             conversationMode={conversationMode}
             onConversationModeChange={onConversationModeChange}
+            sessionModes={sessionModes}
+            sessionMode={sessionMode}
+            onSessionModeChange={onSessionModeChange}
             hitlPolicy={hitlPolicy}
             onHitlPolicyChange={onHitlPolicyChange}
+            lockThreadSettings={lockThreadSettings}
             defaultModel={defaultModel}
             availableConnectors={availableConnectors}
             selectedConnectors={selectedConnectors}
@@ -1036,6 +1120,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             slashPickerGroups={slashPickerGroups}
             slashMenuItems={slashMenuItems}
             onSlashShortcutSelect={handleSlashSelect}
+            managed={managed}
             onFileSelect={handleFileSelect}
             onFolderSelect={handleFolderSelect}
             onNewChat={onNewChat}

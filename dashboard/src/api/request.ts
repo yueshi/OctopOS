@@ -1,10 +1,92 @@
+import {
+  ApiResponseError,
+  readErrorBody,
+  responseError,
+} from "./responseError";
 import { getApiUrl } from "./config";
+import {
+  isLocalDesktopUser,
+  registerDeviceSession,
+  renewDesktopSession,
+} from "./desktopSession";
 import i18n from "../i18n";
 import { markNavigatingAway } from "../utils/reloadOnStaleChunk";
 
 const AUTH_TOKEN_KEY = "auth_token";
 /** sessionStorage handoff for SSO redirects / popups (default = remember). */
 const AUTH_REMEMBER_PREF_KEY = "auth_remember_pref";
+/** MiniApp-scoped session marker; cleared whenever a normal token is set. */
+const APP_SCOPE_KEY = "octop_app_scope";
+/** Per-app scoped token, keyed by app id and held for this tab only. */
+const APP_TOKEN_PREFIX = "app_token:";
+/** Guest portal session (7d token + 30d rotating refresh token). */
+const GUEST_TOKEN_KEY = "guest_token";
+const GUEST_REFRESH_KEY = "guest_refresh_token";
+const GUEST_EXPIRES_KEY = "guest_token_expires_at";
+const GUEST_REFRESH_EXPIRES_KEY = "guest_refresh_expires_at";
+
+const APP_ROUTE_SEGMENTS = new Set([
+  "access-requests",
+  "boards",
+  "dataset",
+  "from-template",
+  "in-thread",
+  "invites",
+  "join",
+  "quick",
+  "restore",
+  "setup-plans",
+  "templates",
+]);
+
+export type RequestAuthKind = "platform" | "app" | "guest" | "public" | "none";
+
+export interface RequestAuth {
+  kind: RequestAuthKind;
+  token: string;
+  appId?: string;
+}
+
+export interface GuestSessionInput {
+  guestToken: string;
+  refreshToken?: string | null;
+  guestExpiresIn?: number;
+  refreshExpiresIn?: number;
+  remember?: boolean;
+}
+
+export interface AppScopeInfo {
+  app_id: string;
+  /** Unix timestamp when the scoped token expires. */
+  expires_at: number;
+}
+
+/** Remember that this tab holds an app-scoped token (one MiniApp only). */
+export function setAppScope(info: AppScopeInfo | null): void {
+  if (info) {
+    sessionStorage.setItem(APP_SCOPE_KEY, JSON.stringify(info));
+  } else {
+    sessionStorage.removeItem(APP_SCOPE_KEY);
+  }
+}
+
+/** Read the current app-scoped session marker, if any. */
+export function getAppScope(): AppScopeInfo | null {
+  const raw = sessionStorage.getItem(APP_SCOPE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AppScopeInfo>;
+    if (
+      typeof parsed.app_id !== "string" ||
+      typeof parsed.expires_at !== "number"
+    ) {
+      return null;
+    }
+    return { app_id: parsed.app_id, expires_at: parsed.expires_at };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Fired when the session is no longer valid. Cancelable: a listener inside the
@@ -79,6 +161,9 @@ export function setAuthToken(token: string, remember: boolean = true) {
     sessionStorage.setItem(AUTH_TOKEN_KEY, token);
     localStorage.removeItem(AUTH_TOKEN_KEY);
   }
+  // A normal sign-in replaces any previous MiniApp-scoped session marker;
+  // ``AppAccessComplete`` sets it again right after exchanging the code.
+  setAppScope(null);
   clearSetupRequired();
 }
 
@@ -91,13 +176,171 @@ export function getAuthToken(): string {
   );
 }
 
+function readTokenKey(key: string): string {
+  return localStorage.getItem(key) || sessionStorage.getItem(key) || "";
+}
+
+function nowSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/** Persist a guest session; ``remember`` chooses localStorage vs sessionStorage. */
+export function setGuestSession(input: GuestSessionInput): void {
+  clearGuestSession();
+  const store = input.remember === false ? sessionStorage : localStorage;
+  store.setItem(GUEST_TOKEN_KEY, input.guestToken);
+  if (input.refreshToken) {
+    store.setItem(GUEST_REFRESH_KEY, input.refreshToken);
+  }
+  store.setItem(
+    GUEST_EXPIRES_KEY,
+    String(nowSeconds() + (input.guestExpiresIn ?? 7 * 86400)),
+  );
+  store.setItem(
+    GUEST_REFRESH_EXPIRES_KEY,
+    String(nowSeconds() + (input.refreshExpiresIn ?? 30 * 86400)),
+  );
+}
+
+/** Read the guest token, dropping it locally once it has expired. */
+export function getGuestToken(): string {
+  const expiry = readTokenKey(GUEST_EXPIRES_KEY);
+  if (expiry && Number(expiry) <= nowSeconds()) return "";
+  return readTokenKey(GUEST_TOKEN_KEY);
+}
+
+/** Read the opaque refresh token (still useful after the 7-day token expires). */
+export function getGuestRefreshToken(): string {
+  const expiry = readTokenKey(GUEST_REFRESH_EXPIRES_KEY);
+  if (expiry && Number(expiry) <= nowSeconds()) return "";
+  return readTokenKey(GUEST_REFRESH_KEY);
+}
+
+export function hasGuestSession(): boolean {
+  return Boolean(getGuestToken() || getGuestRefreshToken());
+}
+
+/** Whether the guest session was stored with "remember me" (localStorage). */
+export function isGuestSessionRemembered(): boolean {
+  return (
+    localStorage.getItem(GUEST_TOKEN_KEY) != null ||
+    localStorage.getItem(GUEST_REFRESH_KEY) != null
+  );
+}
+
+export function clearGuestSession(): void {
+  for (const store of [localStorage, sessionStorage]) {
+    store.removeItem(GUEST_TOKEN_KEY);
+    store.removeItem(GUEST_REFRESH_KEY);
+    store.removeItem(GUEST_EXPIRES_KEY);
+    store.removeItem(GUEST_REFRESH_EXPIRES_KEY);
+  }
+}
+
+interface StoredAppToken {
+  token: string;
+  expires_at: number;
+}
+
+/** Keep a short-lived app token for one tab and one app id. */
+export function setAppToken(
+  appId: string,
+  token: string,
+  expiresIn = 7200,
+): void {
+  const value: StoredAppToken = {
+    token,
+    expires_at: nowSeconds() + expiresIn,
+  };
+  sessionStorage.setItem(APP_TOKEN_PREFIX + appId, JSON.stringify(value));
+}
+
+/** Read an app token; an expired or malformed value is discarded. */
+export function getAppToken(appId: string): string {
+  const raw = sessionStorage.getItem(APP_TOKEN_PREFIX + appId);
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredAppToken>;
+    if (
+      typeof parsed.token !== "string" ||
+      typeof parsed.expires_at !== "number" ||
+      parsed.expires_at <= nowSeconds()
+    ) {
+      sessionStorage.removeItem(APP_TOKEN_PREFIX + appId);
+      return "";
+    }
+    return parsed.token;
+  } catch {
+    sessionStorage.removeItem(APP_TOKEN_PREFIX + appId);
+    return "";
+  }
+}
+
+export function clearAppToken(appId: string): void {
+  sessionStorage.removeItem(APP_TOKEN_PREFIX + appId);
+}
+
+/** Drop every per-app token in this tab (guest logout / account deletion). */
+export function clearAllAppTokens(): void {
+  const keys: string[] = [];
+  for (let i = 0; i < sessionStorage.length; i += 1) {
+    const key = sessionStorage.key(i);
+    if (key?.startsWith(APP_TOKEN_PREFIX)) keys.push(key);
+  }
+  for (const key of keys) sessionStorage.removeItem(key);
+}
+
+function appResourceId(path: string): string | undefined {
+  const clean = path.split("?")[0];
+  const match = /^\/apps\/([^/]+)/.exec(clean);
+  if (!match) return undefined;
+  const segment = match[1];
+  if (APP_ROUTE_SEGMENTS.has(segment)) return undefined;
+  return segment;
+}
+
+/**
+ * Pick the narrowest credential for a request path.
+ *
+ * App routes prefer the per-app token, then the normal login (a platform
+ * member can call them until the app session is minted), then a guest token.
+ * Public invite / join redemption reuses a guest identity when present.
+ */
+export function resolveRequestAuth(path: string): RequestAuth {
+  const clean = path.split("?")[0];
+  if (clean.startsWith("/guest/")) {
+    return { kind: "guest", token: getGuestToken() };
+  }
+  if (/^\/apps\/(invites|join)\/(preview|redeem)$/.test(clean)) {
+    const auth = getAuthToken();
+    if (auth) return { kind: "platform", token: auth };
+    const guest = getGuestToken();
+    return { kind: "guest", token: guest };
+  }
+  const appId = appResourceId(clean);
+  if (appId) {
+    const appToken = getAppToken(appId);
+    if (appToken) return { kind: "app", token: appToken, appId };
+    const auth = getAuthToken();
+    if (auth) return { kind: "platform", token: auth, appId };
+    // Guest tokens are only valid on `/guest/*`; the runtime mints an
+    // app-scoped token first.
+    return { kind: "none", token: "", appId };
+  }
+  const auth = getAuthToken();
+  return auth ? { kind: "platform", token: auth } : { kind: "none", token: "" };
+}
+
 /** Remove JWT token from both storages. */
 export function clearAuthToken() {
   localStorage.removeItem(AUTH_TOKEN_KEY);
   sessionStorage.removeItem(AUTH_TOKEN_KEY);
   sessionStorage.removeItem(AUTH_REMEMBER_PREF_KEY);
+  sessionStorage.removeItem(APP_SCOPE_KEY);
   localStorage.removeItem("octop:active-agent");
   setActiveAgentId(null);
+  clearGuestSession();
+  clearAllAppTokens();
 }
 
 /** Persist a sliding-renewed access token from an API response, if present. */
@@ -110,6 +353,16 @@ export function applyRenewedAccessToken(response: Response): void {
 
 let _redirectingToSetup = false;
 
+/** Login, setup, invites, and read-only share links stay outside the app shell. */
+function isGuestShellPath(path: string): boolean {
+  return (
+    path.startsWith("/setup") ||
+    path.startsWith("/login") ||
+    path.startsWith("/invite") ||
+    /(?:^|\/)share\/[^/]+/.test(path)
+  );
+}
+
 /**
  * Hard-redirect once when the backend reports the wizard isn't done.
  * The flag prevents N parallel API calls from each issuing a navigate.
@@ -119,12 +372,7 @@ function handleSetupRequired(): void {
   if (_redirectingToSetup) return;
   // Already on a public bootstrap route — a 503 from a background prefetch
   // must not reload the page or we loop forever.
-  const path = window.location.pathname;
-  if (
-    path.startsWith("/setup") ||
-    path.startsWith("/login") ||
-    path.startsWith("/invite")
-  ) {
+  if (isGuestShellPath(window.location.pathname)) {
     return;
   }
   _redirectingToSetup = true;
@@ -163,7 +411,7 @@ async function check503ForSetupRequired(
   if (response.status !== 503) return false;
   let body: unknown = null;
   try {
-    body = await response.clone().json();
+    body = await readErrorBody(response);
   } catch {
     /* not JSON — fall through to the standard error path. */
     return false;
@@ -248,9 +496,9 @@ function buildHeaders(path: string, extra?: HeadersInit): HeadersInit {
 
   // Apply the global JWT first; the caller's `extra` (including a
   // wizard token) can still override it below.
-  const token = getAuthToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
+  const auth = resolveRequestAuth(path);
+  if (auth.token) {
+    headers.Authorization = `Bearer ${auth.token}`;
   }
 
   // Caller-supplied headers win — needed so the setup wizard can pass
@@ -286,9 +534,9 @@ function buildAuthHeaders(path: string): Record<string, string> {
   const headers: Record<string, string> = {
     "Accept-Language": i18n.language?.startsWith("zh") ? "zh" : "en",
   };
-  const token = getAuthToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
+  const auth = resolveRequestAuth(path);
+  if (auth.token) {
+    headers.Authorization = `Bearer ${auth.token}`;
   }
   if (
     activeAgentId &&
@@ -303,7 +551,11 @@ function buildAuthHeaders(path: string): Record<string, string> {
 let _redirectingToLogin = false;
 
 /** 401 codes that mean this Octop session is no longer valid. */
-const SESSION_UNAUTHORIZED_CODES = new Set(["AUTH_FAILED", "TOKEN_EXPIRED"]);
+const SESSION_UNAUTHORIZED_CODES = new Set([
+  "AUTH_FAILED",
+  "MISSING_CREDENTIALS",
+  "TOKEN_EXPIRED",
+]);
 
 /**
  * Send the user to the login screen exactly once, no matter how many parallel
@@ -311,13 +563,7 @@ const SESSION_UNAUTHORIZED_CODES = new Set(["AUTH_FAILED", "TOKEN_EXPIRED"]);
  */
 function handleUnauthorized(): void {
   if (_redirectingToLogin) return;
-  const path = window.location.pathname;
-  if (
-    path.startsWith("/setup") ||
-    path.startsWith("/login") ||
-    path.startsWith("/invite")
-  )
-    return;
+  if (isGuestShellPath(window.location.pathname)) return;
   _redirectingToLogin = true;
 
   const takenOver = !window.dispatchEvent(
@@ -352,6 +598,19 @@ async function throwIfUnauthorized(
   if (response.status !== 401 || path.startsWith("/auth/")) {
     return;
   }
+  const auth = resolveRequestAuth(path);
+  if (auth.kind === "app" || auth.kind === "guest") {
+    // A scoped session expiring is not a dead dashboard login. Let the app /
+    // guest portal refresh or ask for a new join link instead of clearing the
+    // platform token and bouncing to /login.
+    if (auth.kind === "app" && auth.appId) clearAppToken(auth.appId);
+    const text = await response.text().catch(() => "");
+    throw new Error(
+      `Request failed: ${response.status} ${response.statusText}${
+        text ? ` - ${text}` : ""
+      }`,
+    );
+  }
   const code = await errorCodeOf(response);
   // Business 401s (peer login, etc.) are not a dead local session.
   if (
@@ -366,7 +625,7 @@ async function throwIfUnauthorized(
   let message = "Unauthorized";
   if (path.startsWith("/setup/")) {
     try {
-      const body = (await response.clone().json()) as {
+      const body = (await readErrorBody(response)) as {
         error?: { message?: string };
       };
       if (body?.error?.message) {
@@ -379,6 +638,43 @@ async function throwIfUnauthorized(
   throw new Error(message);
 }
 
+/**
+ * Retry a 401 once with a JWT minted by the desktop shell.
+ *
+ * A desktop user has no password to type, so an expired session used to be a
+ * dead end. The shell holds a device credential and can issue a new token; on
+ * the web this returns null immediately and the caller falls through to the
+ * ordinary login redirect.
+ */
+async function retryWithDesktopSession(
+  path: string,
+  url: string,
+  options: RequestInit,
+  response: Response,
+): Promise<Response | null> {
+  if (response.status !== 401) return null;
+  // A rejected login is a credential problem, not an expired session.
+  if (path.startsWith("/auth/login") || path.startsWith("/auth/device/")) {
+    return null;
+  }
+  // Business 401s (peer login, setup guards) would only be retried in vain.
+  const code = await errorCodeOf(response);
+  if (code && !SESSION_UNAUTHORIZED_CODES.has(code)) return null;
+  const current = getAuthToken();
+  // A password account's expired token must land on the login page. Only the
+  // desktop local user is renewed in place.
+  if (current && !isLocalDesktopUser(current)) return null;
+  const issued = await renewDesktopSession();
+  if (!issued?.access_token || !isLocalDesktopUser(issued.access_token)) {
+    return null;
+  }
+  setAuthToken(issued.access_token, !isSessionOnlyAuth());
+  return fetch(url, {
+    ...options,
+    headers: buildHeaders(path, options.headers),
+  });
+}
+
 export async function request<T = unknown>(
   path: string,
   options: RequestInit = {},
@@ -389,10 +685,13 @@ export async function request<T = unknown>(
 
   const headers = buildHeaders(path, options.headers);
 
-  const response = await fetch(url, {
+  let response = await fetch(url, {
     ...options,
     headers,
   });
+
+  const retried = await retryWithDesktopSession(path, url, options, response);
+  if (retried) response = retried;
 
   if (await check503ForSetupRequired(path, response)) {
     throw new SetupRequiredError();
@@ -400,6 +699,9 @@ export async function request<T = unknown>(
 
   await throwIfUnauthorized(path, response);
   applyRenewedAccessToken(response);
+  // Desktop: bind the shell's device credential the first chance we get, so the
+  // next cold start can renew instead of landing on /login.
+  if (response.ok) void registerDeviceSession(getAuthToken());
 
   if (!response.ok) {
     if (response.status === 403 && isAgentScopedPath(path)) {
@@ -407,12 +709,7 @@ export async function request<T = unknown>(
         new CustomEvent(FORBIDDEN_EVENT, { detail: { path } }),
       );
     }
-    const text = await response.text().catch(() => "");
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}${
-        text ? ` - ${text}` : ""
-      }`,
-    );
+    throw await responseError(response);
   }
 
   if (response.status === 204) {
@@ -456,12 +753,7 @@ export async function requestBlob(
   applyRenewedAccessToken(response);
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}${
-        text ? ` - ${text}` : ""
-      }`,
-    );
+    throw await responseError(response);
   }
 
   const total = Number(response.headers.get("content-length")) || 0;
@@ -482,6 +774,38 @@ export async function requestBlob(
   }
 
   return response.blob();
+}
+
+/**
+ * Authenticated GET returning both the response Blob and response Headers
+ * (e.g. for reading export truncation metadata headers).
+ */
+export async function requestBlobWithHeaders(
+  path: string,
+  options: RequestInit = {},
+): Promise<{ blob: Blob; headers: Headers }> {
+  assertNotSetupLocked(path);
+
+  const url = getApiUrl(path);
+  const headers = buildAuthHeaders(path);
+  const response = await fetch(url, {
+    ...options,
+    headers: { ...headers, ...(options.headers as Record<string, string>) },
+  });
+
+  if (await check503ForSetupRequired(path, response)) {
+    throw new SetupRequiredError();
+  }
+
+  await throwIfUnauthorized(path, response);
+  applyRenewedAccessToken(response);
+
+  if (!response.ok) {
+    throw await responseError(response);
+  }
+
+  const blob = await response.blob();
+  return { blob, headers: response.headers };
 }
 
 /**
@@ -509,12 +833,7 @@ export async function probeAuthResource(
   applyRenewedAccessToken(response);
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}${
-        text ? ` - ${text}` : ""
-      }`,
-    );
+    throw await responseError(response);
   }
 
   try {
@@ -549,12 +868,7 @@ export async function requestStream(
   applyRenewedAccessToken(response);
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    throw new Error(
-      `Request failed: ${response.status} ${response.statusText}${
-        text ? ` - ${text}` : ""
-      }`,
-    );
+    throw await responseError(response);
   }
 
   if (!response.body) {
@@ -626,11 +940,29 @@ export async function requestUpload<T = unknown>(
       );
     }
 
+    xhr.onprogress = (event) => {
+      if (xhr.status >= 400 && event.loaded > 16 * 1024) {
+        const requestId =
+          xhr.getResponseHeader("x-request-id") ??
+          xhr.getResponseHeader("x-octop-request-id");
+        reject(new ApiResponseError(xhr.status, null, requestId));
+        xhr.abort();
+      }
+    };
+
     xhr.onload = () => {
       void (async () => {
         const status = xhr.status;
         const responseText = xhr.responseText;
         const responseHeaders = new Headers();
+        for (const key of [
+          "content-type",
+          "x-request-id",
+          "x-octop-request-id",
+        ]) {
+          const value = xhr.getResponseHeader(key);
+          if (value) responseHeaders.set(key, value);
+        }
         const renewed = xhr.getResponseHeader(ACCESS_TOKEN_RESPONSE_HEADER);
         if (renewed) {
           responseHeaders.set(ACCESS_TOKEN_RESPONSE_HEADER, renewed);
@@ -655,14 +987,7 @@ export async function requestUpload<T = unknown>(
         applyRenewedAccessToken(response);
 
         if (!response.ok) {
-          // Same shape as request() so parseApiError() can read the error envelope.
-          reject(
-            new Error(
-              `Upload failed: ${status}${
-                responseText ? ` - ${responseText}` : ""
-              }`,
-            ),
-          );
+          reject(await responseError(response));
           return;
         }
 

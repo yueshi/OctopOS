@@ -7,7 +7,6 @@ Uses ``agent.workspace`` via :mod:`.backend_files` —
 from __future__ import annotations
 
 import base64
-import contextlib
 import json
 import logging
 import mimetypes
@@ -43,7 +42,7 @@ from octop.infra.gateway.media.inbound_store import display_name_from_stored
 
 logger = logging.getLogger(__name__)
 
-_MEDIA_BLOCK_TYPES = frozenset({"image", "video", "audio", "file"})
+_MEDIA_BLOCK_TYPES = ("image", "video", "audio", "file")
 # Only these tools may push media to the user (dashboard attachments / IM).
 # write_file / read_file / browser dumps often look like media and would re-push
 # prior outbound files if every tool_result were treated as a delivery.
@@ -55,6 +54,8 @@ MEDIA_PUSH_TOOL_BASES = frozenset(
         "mobile_screenshot",
         "generate_image",
         "generate_video",
+        "generate_3d",
+        "app_share_link",
     }
 )
 # browser_use / write_file / read_file may embed media-shaped payloads or
@@ -83,6 +84,20 @@ def is_media_push_tool(name: str | None) -> bool:
     return tool_name_base(name or "").lower() in MEDIA_PUSH_TOOL_BASES
 
 
+def _delivers_media(message: Any, *, chunk_name: str | None) -> bool:
+    """Allowlisted tool names, or the managed ``send_file_to_user`` marker.
+
+    An external ACP agent reports its own title for the MCP call. The loopback
+    result still carries ``octop_delivery`` so the file reaches the user.
+    """
+    if is_media_push_tool(tool_message_name(message, chunk_name=chunk_name)):
+        return True
+    for block in iter_media_blocks(extract_message_content(message)):
+        if block.get("octop_delivery") == "send_file_to_user":
+            return True
+    return False
+
+
 def tool_message_name(message: Any, *, chunk_name: str | None = None) -> str | None:
     """Resolve tool name from a ToolMessage / dict, falling back to chunk.name."""
     if isinstance(message, dict):
@@ -98,15 +113,95 @@ def tool_message_name(message: Any, *, chunk_name: str | None = None) -> str | N
     return None
 
 
+def message_tool_call_id(message: Any) -> str | None:
+    """Resolve ``tool_call_id`` from a ToolMessage / dict."""
+    raw = (
+        message.get("tool_call_id")
+        if isinstance(message, dict)
+        else getattr(message, "tool_call_id", None)
+    )
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+def _is_live_tool_message(message: Any, allowed_tool_call_ids: set[str] | None) -> bool:
+    """True when *message* belongs to a tool call made in the current turn."""
+    if allowed_tool_call_ids is None:
+        return True
+    call_id = message_tool_call_id(message)
+    return bool(call_id and call_id in allowed_tool_call_ids)
+
+
+def _message_copy_with_content(message: Any, content: Any) -> Any:
+    """Copy a message with new content; never mutate shared harness state."""
+    if isinstance(message, dict):
+        msg_copy = dict(message)
+        msg_copy["content"] = content
+        return msg_copy
+    copy = getattr(message, "model_copy", None)
+    if callable(copy):
+        return copy(update={"content": content})
+    # Unknown message type: leave the original untouched rather than mutating it.
+    return message
+
+
+def _tool_call_id(message: Any) -> str | None:
+    if isinstance(message, dict):
+        raw = message.get("tool_call_id")
+    else:
+        raw = getattr(message, "tool_call_id", None)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    return text or None
+
+
+def note_live_tool_call(chunk: dict[str, Any], live_ids: set[str]) -> None:
+    """Record a tool-call id opened by this turn's ``tool_call_chunk``."""
+    raw = chunk.get("id")
+    if not isinstance(raw, str) or not raw.strip():
+        raw = chunk.get("tool_call_id")
+    if isinstance(raw, str) and raw.strip():
+        live_ids.add(raw.strip())
+
+
+def select_turn_tool_results(
+    chunk: dict[str, Any],
+    live_ids: set[str],
+    emitted_ids: set[str],
+) -> dict[str, Any] | None:
+    """Keep tool messages invoked this turn and not yet pushed.
+
+    Media offload and ``PatchToolCallsMiddleware`` can hand back the whole
+    thread after a live tool call. Historical ``tool_call_id`` values were
+    never opened by this turn's ``tool_call_chunk``, so they are not deliveries.
+    ``emitted_ids`` then drops a second copy of the same call inside the turn.
+    """
+    if not live_ids:
+        return None
+    messages = chunk.get("messages")
+    if not isinstance(messages, list):
+        return None
+    live_messages: list[Any] = []
+    for msg in messages:
+        call_id = _tool_call_id(msg)
+        if call_id is not None and call_id in live_ids:
+            live_messages.append(msg)
+    if not live_messages:
+        return None
+    selected = (
+        chunk if len(live_messages) == len(messages) else {**chunk, "messages": live_messages}
+    )
+    return dedup_tool_result_messages(selected, emitted_ids)
+
+
 def dedup_tool_result_messages(
     chunk: dict[str, Any],
     emitted_ids: set[str],
 ) -> dict[str, Any] | None:
     """Keep only ``tool_result`` messages not yet emitted in this stream.
 
-    When ``PatchToolCallsMiddleware`` returns ``Overwrite(full_history)`` the
-    chunk can contain every prior ToolMessage. Skip ones whose ``tool_call_id``
-    was already pushed so old files/images are not re-sent.
+    Intra-turn only. A full-history update still looks new on the first pass;
+    :func:`select_turn_tool_results` drops ids that were not called this turn.
 
     Returns the (possibly trimmed) chunk, or ``None`` when all messages are
     duplicates.
@@ -117,9 +212,7 @@ def dedup_tool_result_messages(
 
     new_messages: list[Any] = []
     for msg in messages:
-        msg_id = getattr(msg, "tool_call_id", None) or (
-            msg.get("tool_call_id") if isinstance(msg, dict) else None
-        )
+        msg_id = _tool_call_id(msg)
         if msg_id and msg_id in emitted_ids:
             continue
         new_messages.append(msg)
@@ -138,35 +231,39 @@ def _generated_media_blocks(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, dict):
         return []
     result_type = value.get("type")
+    groups: list[tuple[str, str]]
     if result_type == "image_gen_tool_result":
-        kind, field = "image", "images"
+        groups = [("image", "images")]
     elif result_type == "video_gen_tool_result":
-        kind, field = "video", "videos"
+        groups = [("video", "videos")]
+    elif result_type == "3d_gen_tool_result":
+        groups = [("image", "previews"), ("file", "models")]
     else:
-        return []
-    rows = value.get(field)
-    if not isinstance(rows, list):
         return []
 
     blocks: list[dict[str, Any]] = []
-    for row in rows:
-        if not isinstance(row, dict):
+    for kind, field in groups:
+        rows = value.get(field)
+        if not isinstance(rows, list):
             continue
-        path = row.get("path")
-        if not isinstance(path, str) or not path.strip():
-            continue
-        mime = row.get("mediaType")
-        source: dict[str, Any] = {"type": "url", "url": path}
-        block: dict[str, Any] = {
-            "type": kind,
-            "path": path,
-            "filename": Path(path).name,
-            "source": source,
-        }
-        if isinstance(mime, str) and mime:
-            block["media_type"] = mime
-            source["media_type"] = mime
-        blocks.append(block)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            path = row.get("path")
+            if not isinstance(path, str) or not path.strip():
+                continue
+            mime = row.get("mediaType")
+            source: dict[str, Any] = {"type": "url", "url": path}
+            block: dict[str, Any] = {
+                "type": kind,
+                "path": path,
+                "filename": Path(path).name,
+                "source": source,
+            }
+            if isinstance(mime, str) and mime:
+                block["media_type"] = mime
+                source["media_type"] = mime
+            blocks.append(block)
     return blocks
 
 
@@ -218,6 +315,21 @@ def _block_file_refs(block: dict[str, Any]) -> tuple[str, str, str]:
         mime = str(block.get("media_type") or block.get("mime_type") or "")
     filename = str(block.get("filename") or "")
     return raw_url, mime, filename
+
+
+def _preview_media_source(preview_url: str) -> tuple[str, str]:
+    """Return ``(source, mime_hint)`` from an Octop ``/media/preview`` URL.
+
+    Dashboard preview URLs are relative and JWT-protected, so IM channels must
+    resolve the original ``source`` against the workspace instead of fetching
+    the URL. ``source`` is a ``file://`` URL or workspace-relative path.
+    """
+    if "/media/preview" not in preview_url or "?" not in preview_url:
+        return "", ""
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(preview_url).query)
+    source = (params.get("source") or [""])[0].strip()
+    mime = (params.get("mime_type") or [""])[0].strip()
+    return source, mime
 
 
 def _workspace_rel_from_preview(preview: str) -> str | None:
@@ -381,22 +493,11 @@ def enrich_tool_result_for_dashboard(
 
     out_messages: list[Any] = []
     for message in messages:
-        if isinstance(message, dict):
-            content = message.get("content")
-            enriched = enrich_tool_message_content(content, agent_id=agent_id)
-            if enriched is not content:
-                msg_copy = dict(message)
-                msg_copy["content"] = enriched
-                out_messages.append(msg_copy)
-            else:
-                out_messages.append(message)
-        else:
-            content = getattr(message, "content", None)
-            enriched = enrich_tool_message_content(content, agent_id=agent_id)
-            if enriched is not content:
-                with contextlib.suppress(AttributeError):
-                    message.content = enriched
-            out_messages.append(message)
+        content = extract_message_content(message)
+        enriched = enrich_tool_message_content(content, agent_id=agent_id)
+        out_messages.append(
+            _message_copy_with_content(message, enriched) if enriched is not content else message
+        )
 
     out = dict(chunk)
     out["messages"] = out_messages
@@ -431,14 +532,7 @@ async def enrich_tool_result_with_backend(
                     workspace=workspace,
                 )
                 if plain_enriched != content:
-                    if isinstance(message, dict):
-                        msg_copy = dict(message)
-                        msg_copy["content"] = plain_enriched
-                        out_messages.append(msg_copy)
-                    else:
-                        with contextlib.suppress(AttributeError):
-                            message.content = plain_enriched
-                        out_messages.append(message)
+                    out_messages.append(_message_copy_with_content(message, plain_enriched))
                     continue
 
         enriched = await _amap_content_blocks(
@@ -448,14 +542,7 @@ async def enrich_tool_result_with_backend(
         if enriched is content:
             out_messages.append(message)
             continue
-        if isinstance(message, dict):
-            msg_copy = dict(message)
-            msg_copy["content"] = enriched
-            out_messages.append(msg_copy)
-        else:
-            with contextlib.suppress(AttributeError):
-                message.content = enriched
-            out_messages.append(message)
+        out_messages.append(_message_copy_with_content(message, enriched))
 
     out = dict(chunk)
     out["messages"] = out_messages
@@ -524,12 +611,19 @@ async def _enrich_block_with_backend(
     return _block_with_preview_url(block, url)
 
 
-def enrich_tool_output_string_sync(output: str, *, agent_id: str) -> str:
+def enrich_tool_output_string_sync(
+    output: str,
+    *,
+    agent_id: str,
+    tool_name: str | None = None,
+) -> str:
     """Cheap URL rewrite for history loads — no workspace file import."""
     if not output.strip():
         return output
     stripped = output.strip()
     if stripped[0] not in "{[":
+        if tool_name is not None and not is_media_push_tool(tool_name):
+            return output
         return _enrich_plain_text_tool_media_sync(output, agent_id=agent_id)
     enriched = enrich_tool_message_content(output, agent_id=agent_id)
     return enriched if isinstance(enriched, str) else output
@@ -669,28 +763,27 @@ async def iter_dashboard_attachment_frames(
     *,
     agent_id: str,
     workspace: BackendWorkspace,
-    saw_tool_call: bool,
+    live_tool_call_ids: set[str],
     emitted_media_ids: set[str],
     emitted_attachment_keys: set[str],
+    allowed_tool_call_ids: set[str] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield pushable dashboard attachments for this turn.
 
     Gates (in order):
-    1. At least one ``tool_call_chunk`` this stream (skip historical Overwrite
-       dumps at turn start — same as IM ``saw_tool_call``).
-    2. ``tool_call_id`` not already emitted (Overwrite replay dedup).
+    1. ``tool_call_id`` was opened by a ``tool_call_chunk`` this turn.
+    2. That id was not already emitted (intra-turn replay).
     3. Allowlisted delivery tools inside :func:`attachment_frames_from_tool_result`.
     4. Path / URL / payload key not already pushed (same file, new call id).
     """
-    if not saw_tool_call:
-        return
-    chunk_for_media = dedup_tool_result_messages(chunk, emitted_media_ids)
+    chunk_for_media = select_turn_tool_results(chunk, live_tool_call_ids, emitted_media_ids)
     if chunk_for_media is None:
         return
     async for frame in attachment_frames_from_tool_result(
         chunk_for_media,
         agent_id=agent_id,
         workspace=workspace,
+        allowed_tool_call_ids=allowed_tool_call_ids,
     ):
         key = attachment_frame_dedup_key(frame)
         if key is not None:
@@ -705,11 +798,13 @@ async def attachment_frames_from_tool_result(
     *,
     agent_id: str,
     workspace: BackendWorkspace,
+    allowed_tool_call_ids: set[str] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield dashboard WS attachment frames with workspace download URLs.
 
     Only :data:`MEDIA_PUSH_TOOL_BASES` results produce frames — other tools may
     embed media-shaped payloads without intending a user-facing push.
+    ``allowed_tool_call_ids`` keeps full-history replays from re-pushing files.
     """
     messages = chunk.get("messages")
     if not isinstance(messages, list):
@@ -717,7 +812,9 @@ async def attachment_frames_from_tool_result(
 
     chunk_name = chunk.get("name") if isinstance(chunk.get("name"), str) else None
     for message in messages:
-        if not is_media_push_tool(tool_message_name(message, chunk_name=chunk_name)):
+        if not _delivers_media(message, chunk_name=chunk_name):
+            continue
+        if not _is_live_tool_message(message, allowed_tool_call_ids):
             continue
         for block in iter_media_blocks(extract_message_content(message)):
             preview_url = block.get("preview_url")
@@ -838,6 +935,10 @@ async def block_to_content_part(
     source = block.get("source") or {}
     src_type = source.get("type") or ""
     raw_url, mime, filename = _block_file_refs(block)
+    if not raw_url:
+        raw_url = str(block.get("preview_url") or "")
+    if not raw_url:
+        raw_url = _file_block_path(block, "") or ""
 
     local_path: str | None = None
     url_field = ""
@@ -860,8 +961,40 @@ async def block_to_content_part(
         data_field = base64.b64encode(file_bytes).decode("ascii")
         if not mime:
             mime = mimetypes.guess_type(filename or raw_url)[0] or "application/octet-stream"
-    elif raw_url:
+    elif raw_url.startswith(("http://", "https://")):
         url_field = raw_url
+    elif raw_url:
+        # Dashboard preview URLs are relative + JWT-protected: resolve the
+        # workspace source instead of handing the URL to the IM channel.
+        preview_source, preview_mime = _preview_media_source(raw_url)
+        explicit_path = block.get("path") if isinstance(block.get("path"), str) else None
+        workspace_ref: str | None = None
+        if preview_source:
+            workspace_ref = preview_source
+        elif explicit_path or raw_url.startswith("file://"):
+            workspace_ref = _file_block_path(block, raw_url)
+        else:
+            # History stores ``/generated/…``-style workspace paths; prefer the
+            # workspace key so a leading slash is not read as a host path.
+            workspace_ref = _workspace_media_key(raw_url) or _file_block_path(block, raw_url)
+        if workspace_ref:
+            file_bytes = await read_file_url_bytes(
+                workspace,
+                workspace_ref,
+                filename=filename,
+                mime=mime or preview_mime,
+            )
+            if file_bytes is None:
+                return None
+            data_field = base64.b64encode(file_bytes).decode("ascii")
+            if not mime:
+                mime = (
+                    preview_mime
+                    or mimetypes.guess_type(filename or workspace_ref)[0]
+                    or "application/octet-stream"
+                )
+        else:
+            return None
     else:
         return None
 
@@ -901,17 +1034,27 @@ async def media_events_from_tool_result(
     chunk: dict[str, Any],
     *,
     workspace: BackendWorkspace,
+    allowed_tool_call_ids: set[str] | None = None,
 ) -> AsyncIterator[MessageEvent]:
-    """Yield IM media events from allowlisted delivery-tool results only."""
+    """Yield IM media events from allowlisted delivery-tool results only.
+
+    ``allowed_tool_call_ids`` restricts output to tool calls started in the
+    current turn. Full-history updates (MediaOffload / Overwrite replays) must
+    not re-send media the user already received in earlier turns.
+    """
     messages = chunk.get("messages") or []
     if not isinstance(messages, list):
         return
 
     chunk_name = chunk.get("name") if isinstance(chunk.get("name"), str) else None
     for message in messages:
-        if not is_media_push_tool(tool_message_name(message, chunk_name=chunk_name)):
+        if not _delivers_media(message, chunk_name=chunk_name):
+            continue
+        if not _is_live_tool_message(message, allowed_tool_call_ids):
             continue
         for block in iter_media_blocks(extract_message_content(message)):
+            if block.get("im_safe") is False:
+                continue
             try:
                 part = await block_to_content_part(block, workspace=workspace)
             except (FileNotFoundError, OSError, ValueError) as exc:
@@ -925,6 +1068,99 @@ async def media_events_from_tool_result(
             yield MessageEvent(type=MessageEventType.MESSAGE, content=[part])
 
 
+OUTBOUND_ATTACHMENTS_KEY = "outbound_attachments"
+
+
+def history_attachment_from_block(block: dict[str, Any]) -> dict[str, Any] | None:
+    """One dashboard history attachment. ``workspace_path`` is what refresh reloads."""
+    raw_url, mime, filename = _block_file_refs(block)
+    path = _file_block_path(block, raw_url)
+    if not path:
+        return None
+    btype = str(block.get("type") or "file")
+    if btype not in _MEDIA_BLOCK_TYPES:
+        btype = "file"
+    name = filename.strip() if isinstance(filename, str) else ""
+    item: dict[str, Any] = {
+        "type": btype,
+        "filename": name or Path(path).name or "file",
+        "workspace_path": path,
+    }
+    if mime:
+        item["media_type"] = mime
+    return item
+
+
+def history_attachments_from_message(
+    message: Any,
+    *,
+    chunk_name: str | None = None,
+) -> list[dict[str, Any]]:
+    """Structured file cards for a delivery tool. Other tools stay text-only."""
+    if not _delivers_media(message, chunk_name=chunk_name):
+        return []
+    out: list[dict[str, Any]] = []
+    for block in iter_media_blocks(extract_message_content(message)):
+        item = history_attachment_from_block(block)
+        if item is not None:
+            out.append(item)
+    return out
+
+
+def history_attachments_from_chunk(chunk: dict[str, Any]) -> list[dict[str, Any]]:
+    messages = chunk.get("messages")
+    if not isinstance(messages, list):
+        return []
+    raw_name = chunk.get("name")
+    chunk_name = raw_name if isinstance(raw_name, str) else None
+    out: list[dict[str, Any]] = []
+    for message in messages:
+        out.extend(history_attachments_from_message(message, chunk_name=chunk_name))
+    return out
+
+
+def history_attachments_from_messages(messages: list[Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for message in messages:
+        out.extend(history_attachments_from_message(message))
+    return out
+
+
+def merge_history_attachments(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the first card for each workspace path."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for group in groups:
+        for item in group:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("workspace_path") or "").strip()
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            out.append(item)
+    return out
+
+
+def _workspace_media_key(raw: str) -> str | None:
+    """Workspace-relative key for a schemeless media path.
+
+    ``generated/images/a.jpg`` and ``/generated/images/a.jpg`` both map to
+    ``generated/images/a.jpg``. URLs, host-absolute paths, and ``..`` are rejected.
+    """
+    text = raw.strip()
+    if not text or "://" in text or text.startswith("//") or text.startswith("\\\\"):
+        return None
+    if len(text) >= 2 and text[1] == ":":
+        return None
+    parts = [
+        part for part in text.replace("\\", "/").lstrip("/").split("/") if part not in ("", ".")
+    ]
+    if not parts or any(part == ".." for part in parts):
+        return None
+    return "/".join(parts)
+
+
 __all__ = [
     "MEDIA_PUSH_TOOL_BASES",
     "attachment_frame_dedup_key",
@@ -934,11 +1170,19 @@ __all__ = [
     "enrich_tool_output_string",
     "enrich_tool_result_for_dashboard",
     "enrich_tool_result_with_backend",
+    "OUTBOUND_ATTACHMENTS_KEY",
+    "history_attachment_from_block",
+    "history_attachments_from_chunk",
+    "history_attachments_from_message",
+    "history_attachments_from_messages",
     "is_media_push_tool",
     "iter_dashboard_attachment_frames",
+    "merge_history_attachments",
     "iter_media_blocks",
     "media_events_from_tool_result",
+    "note_live_tool_call",
     "read_media_block_bytes",
+    "select_turn_tool_results",
     "tool_message_name",
     "tool_name_base",
 ]

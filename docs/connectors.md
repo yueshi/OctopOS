@@ -2,7 +2,7 @@
 
 **English** · [中文](#内置连接器)
 
-Octop ships a catalog of OAuth / MCP connectors. Dashboard copy (`name`,
+OctopOS ships a catalog of OAuth / MCP connectors. Dashboard copy (`name`,
 `description`, `auth_hint`, and credential-field labels) is bilingual (`en` /
 `zh`) and follows `Accept-Language`.
 
@@ -15,7 +15,7 @@ You can also add **custom MCP** servers in the dashboard; they are not listed he
 
 [English](#built-in-connectors) · **中文**
 
-Octop 内置一组 OAuth / MCP 连接器。控制台展示的名称、描述、授权提示和凭证字段
+OctopOS 内置一组 OAuth / MCP 连接器。控制台展示的名称、描述、授权提示和凭证字段
 文案支持中英双语，跟随 `Accept-Language`。
 
 **元数据源：** [`src/octop/infra/connectors/catalog.json`](../src/octop/infra/connectors/catalog.json)。
@@ -39,6 +39,7 @@ are updating `catalog.json` in the same change.
 | `tencent-meeting` | Tencent Meeting | 腾讯会议 | office | personal_token | remote |
 | `tencent-news` | Tencent News | 腾讯新闻 | media | api_key | gateway |
 | `wechat-reading` | Weixin Reading | 微信读书 | media | api_key | gateway |
+| `douban` | Douban Books | 豆瓣读书 | media | none | gateway |
 | `tencent-lexiang` | Tencent Lexiang | 腾讯乐享 | office | api_key | remote |
 | `tencent-weiyun` | Tencent Weiyun | 腾讯微云 | office | personal_token | remote |
 | `qq-mail` | Personal Mail | 个人邮箱 | productivity | imap_app_password | gateway |
@@ -61,8 +62,20 @@ are updating `catalog.json` in the same change.
 | `agently-cli` | Agent Mail | Agent Mail | office | custom_fields | gateway |
 | `obsidian-cli` | Obsidian | Obsidian | knowledge | custom_fields | gateway |
 | `yuque-mcp` | Yuque (official MCP) | 语雀（官方 MCP） | knowledge | personal_token | stdio |
+| `ragflow` | ragflow | ragflow | knowledge | custom_fields | gateway |
 | `weknora` | WeKnora | WeKnora | knowledge | custom_fields | gateway |
 | `dify` | Dify | Dify | self_hosted | custom_fields | remote |
+| `http-extract` | HTTP JSON | HTTP 取数 | knowledge | none | gateway |
+| `github` | GitHub | GitHub | professional | personal_token | remote |
+| `gitea` | Gitea | Gitea | professional | custom_fields | gateway |
+| `kdocs` | KDocs (WPS Cloud Docs) | 金山文档 | office | personal_token | remote |
+| `eastmoney-mxds` | Eastmoney Miaoxiang | 东方财富妙想 | professional | api_key | gateway |
+| `cnb` | CNB | CNB 代码托管 | professional | custom_fields | gateway |
+| `wps-knowledgebase` | WPS Knowledge Base | WPS 知识库 | knowledge | custom_fields | gateway |
+
+> `http-extract` 同时是 MiniApp 外部服务的默认公开 HTTP 源：服务声明留空 connector 时，服务端复用或自动创建当前 owner 的实例；提供 `fetch_json` / `fetch_text` / `fetch_html`，必须配置 URL 前缀。服务声明还可设置受限请求头（`User-Agent`、`Referer`、`Accept`、`Accept-Language`）。`public_live` 仍只读缓存、不会发起 live 调用。
+>
+> `douban` 是只读公开书目录取 adapter（`search_books` / `get_book` / `get_cover`）；`reading-tracker` 模板会通过 `services.json` 自动声明它，并复用/自动创建 owner 的豆瓣 connector。
 
 ## MCP modes / MCP 模式
 
@@ -70,7 +83,7 @@ are updating `catalog.json` in the same change.
 |------|---------|------|
 | `remote` | The harness talks to the vendor MCP URL. | Harness 直连厂商 MCP 地址。 |
 | `gateway` | An in-process Python adapter; the harness config is a name-only placeholder. | 进程内 Python 适配器；Harness 配置只占位。 |
-| `internal` | Octop hosts HTTP MCP at `/api/internal/mcp`; the harness loads it over HTTP. | Octop 在 `/api/internal/mcp` 托管 HTTP MCP，Harness 经 HTTP 加载。 |
+| `internal` | OctopOS hosts HTTP MCP at `/api/internal/mcp`; the harness loads it over HTTP. | OctopOS 在 `/api/internal/mcp` 托管 HTTP MCP，Harness 经 HTTP 加载。 |
 
 ## Catalog JSON / 目录 JSON
 
@@ -93,3 +106,4 @@ Optional: `quick_auth_url`, `login_url`, `guide_url`, `manual_url`, `auth_hint`,
 
 - [Agent Mail CLI](connectors-agently-mail.md)
 - [Qichacha / 企查查](connectors-qcc.md)
+- [RAGFlow](connectors-ragflow.md)

@@ -2,14 +2,18 @@ import { useMemo, useState } from "react";
 import { Image, Button } from "antd";
 import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import cx from "classnames";
 import { builtinToolIcon } from "../../../utils/builtinToolIcons";
 import {
   collectToolMediaFromToolData,
   parseStructuredToolOutput,
 } from "../../../utils/toolMediaBlocks";
 import { formatToolArguments } from "../../../utils/formatToolArguments";
+import { fullscreenContainer } from "../../../utils/overlayContainer";
 import {
   useToolDisplayNames,
+  deferredCallTargetName,
+  resolveDeferredToolLabel,
   resolveToolLabel,
 } from "../../../pages/Chat/hooks/toolDisplayNames";
 import {
@@ -27,7 +31,7 @@ function ImageGallery({
   images: Array<{ url: string; filename?: string }>;
 }) {
   return (
-    <Image.PreviewGroup>
+    <Image.PreviewGroup preview={{ getContainer: fullscreenContainer }}>
       {images.map((img, idx) => (
         <Image
           key={`${img.url}-${idx}`}
@@ -112,12 +116,14 @@ export function DefaultToolRenderer({
   const hasMediaPreview =
     structuredOutput.images.length > 0 || structuredOutput.videos.length > 0;
   const hasResult = toolData.output !== undefined;
+  const stopped = status === "cancelled";
   const completed =
     status === "done" ||
     status === "error" ||
     hasResult ||
     (!isStreaming && hasMediaPreview);
-  const running = !completed && (status === "running" || isStreaming);
+  const running =
+    !stopped && !completed && (status === "running" || isStreaming);
   const mediaOnly =
     completed &&
     hasMediaPreview &&
@@ -130,20 +136,27 @@ export function DefaultToolRenderer({
         : null,
     [toolData.arguments, toolName, toolData.output],
   );
-  const statusLabel = completed
+  const statusLabel = stopped
+    ? t("chat.toolStopped", "Stopped")
+    : completed
     ? t("common.done", "Done")
     : running
     ? t("common.running", "Running")
     : t("common.pending", "Pending");
-  const ToolIcon = builtinToolIcon(toolName);
+  const deferredLabel = resolveDeferredToolLabel(toolName, args, displayName);
+  const deferredTarget = deferredCallTargetName(args);
+  const ToolIcon = builtinToolIcon(
+    deferredLabel && deferredTarget ? deferredTarget : toolName,
+  );
 
   return (
     <div className={styles.inlineToolBlock}>
       <button
         type="button"
-        className={`${styles.inlineToolSummary}${
-          running ? ` ${styles.inlineToolSummaryRunning}` : ""
-        }`}
+        className={cx(
+          styles.inlineToolSummary,
+          running && styles.inlineToolSummaryRunning,
+        )}
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
         aria-busy={running || undefined}
@@ -155,23 +168,25 @@ export function DefaultToolRenderer({
           <ToolIcon size={14} strokeWidth={2.2} aria-hidden />
         </span>
         <code className={styles.inlineToolName}>
-          {resolveToolLabel(toolName, displayNameProp, displayName)}
+          {deferredLabel ??
+            resolveToolLabel(toolName, displayNameProp, displayName)}
         </code>
         {running ? (
-          <span className={styles.inlineToolStatusLive} aria-live="polite">
+          <span className={styles.inlineToolLiveDots} aria-hidden>
             <span className={styles.thinkingDot} />
             <span className={styles.thinkingDot} />
             <span className={styles.thinkingDot} />
-            <span>{statusLabel}</span>
           </span>
-        ) : (
-          <span className={styles.inlineToolStatus}>{statusLabel}</span>
-        )}
+        ) : null}
+        <span className={styles.inlineToolStatus} aria-live="polite">
+          {statusLabel}
+        </span>
         <ChevronRight
           size={14}
-          className={`${styles.inlineToolChevron} ${
-            expanded ? styles.inlineToolChevronOpen : ""
-          }`}
+          className={cx(
+            styles.inlineToolChevron,
+            expanded && styles.inlineToolChevronOpen,
+          )}
         />
       </button>
 

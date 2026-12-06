@@ -10,13 +10,13 @@ import {
 
 describe("resolveExpertPalette", () => {
   it("matches exact curated swatches", () => {
-    expect(resolveExpertPalette("#E85D75")).toBe("rose");
+    expect(resolveExpertPalette("#E85D75")).toBe("crimson");
     expect(resolveExpertPalette("#6366F1")).toBe("indigo");
   });
 
-  it("falls back to rose when color is missing", () => {
-    expect(resolveExpertPalette(null)).toBe("rose");
-    expect(resolveExpertPalette(undefined)).toBe("rose");
+  it("falls back to teal when color is missing", () => {
+    expect(resolveExpertPalette(null)).toBe("teal");
+    expect(resolveExpertPalette(undefined)).toBe("teal");
   });
 
   it("snaps nearby template pastels onto the nearest swatch", () => {
@@ -24,14 +24,14 @@ describe("resolveExpertPalette", () => {
   });
 
   it("returns the hex for a palette key", () => {
-    expect(expertPaletteColor("amber")).toBe("#F59E0B");
+    expect(expertPaletteColor("crimson")).toBe("#E85D75");
   });
 });
 
 describe("parseStoredColor", () => {
   it("restores the curated key when the hex matches a swatch exactly", () => {
-    expect(parseStoredColor("#E85D75")).toBe("rose");
-    expect(parseStoredColor("#e85d75")).toBe("rose");
+    expect(parseStoredColor("#E85D75")).toBe("crimson");
+    expect(parseStoredColor("#e85d75")).toBe("crimson");
     expect(parseStoredColor(PALETTE_SWATCH.slate)).toBe("slate");
   });
 

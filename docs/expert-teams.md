@@ -13,7 +13,7 @@
 | 3 | 成员只能是普通专家，不能套团队 |
 | 4 | 可加入：自己的专家 + 分享给自己的专家 |
 | 5 | 分享来的专家可以真正派工；产出进对方工作区/聊天，不能改对方配置 |
-| 6 | 第一版团队不分享，只有创建者能聊、改成员、绑通道 |
+| 6 | 团队按专家的「谁可以用」共享：仅自己、所有人、指定用户分组。被分享的人可以对话，也能让主持人派工给编制里的成员，包括没有单独共享的专家。不能改编制、删除或改配置 |
 | 7 | 有在途派工时，不能移出该成员、不能删除该专家 |
 
 ### 说话与调度
@@ -35,12 +35,12 @@
 | # | 决策 |
 |---|------|
 | 17 | 房间 ID = 主持人 `thread_id`；成员 checkpoint = `主thread~成员id`；网关转播 + `speaker_agent_id` |
-| 18 | 各写各的工作区；团队准则/团体记忆只在主持人侧，派工时写进任务消息 |
+| 18 | 派工这一轮的读写和执行走主持人的 backend，工具名不变；技能、记忆、连接器仍在成员侧。用户明确要求用成员自己的文件工具时，这一轮不切换。云端协同选定本地目录时，同一套覆盖指向该目录，经 Bridge WebSocket 执行。团队准则/团体记忆只在主持人侧，派工时写进任务消息 |
 | 19 | 通道只绑主持人 |
 | 20 | 两边都能看：团队房间转播；成员侧栏多一条「来自团队 XXX」会话 |
 | 21 | 团队出现在现有聊天侧栏，用徽章区分；「我的团队」tab 只做创建和编辑 |
 | 22 | 右侧成员条只放成员，不含主持人 |
-| 23 | 主持人权能只有成员相关工具：`agent_list` + 异步 `ask_agent` + 记忆/时间；不挂文件系统/浏览器/搜索/MCP/技能/插件；创建编辑无 skill / subagent / 插件 / 人格 |
+| 23 | 主持人权能只有成员相关工具：`agent_list` + 异步 `ask_agent` + 记忆/时间 + `send_file_to_user`；不挂文件系统/浏览器/搜索/MCP/技能/插件；创建编辑无 skill / subagent / 插件 / 人格 |
 
 ## 身份模型
 
@@ -50,7 +50,7 @@
 |--|--|--|
 | 工作区 / checkpoint / 记忆 | 有 | 有（团队记忆根） |
 | 系统提示 | 专家模板 | 隐藏调度模板 + 运行时「先消化再改写」约束（用户不可见专家库） |
-| 工具 | 干活用的全套 | 轻量 + `agent_list` + 异步 `ask_agent` |
+| 工具 | 干活用的全套 | 轻量 + `agent_list` + 异步 `ask_agent` + `send_file_to_user` |
 | 可见 peer | 默认同用户其它专家 | 仅 `team_peers` = 团队成员 |
 | 通道 | 可绑（1:1） | 可绑（团队入口） |
 
@@ -87,7 +87,7 @@ octop-harness 增加 `peer_invoke_mode: "sync" | "async" | "both"`（默认 `bot
 - `async`：只注入异步派工（发完即返回）
 - `both`：一个工具两个 mode
 
-Octop 普通专家设 `peer_invoke_mode=sync`（单聊：结果回工具）；团队主持人设 `async` 且 `team_peers` = 成员 id（群聊：上墙）。主持人自己的对话请求也会带上 `peer_invoke_mode=async`。在仍默认 `ask_agent mode=sync` 的运行时上，Octop 会把主持人对成员的 `call_peer` 改写成 inbox `submit_peer`，保证发完即返回。异步管道按 inbox / 房间走群聊双写，不按 `kind=team` 决定要不要上墙。
+OctopOS 普通专家设 `peer_invoke_mode=sync`（单聊：结果回工具）；团队主持人设 `async` 且 `team_peers` = 成员 id（群聊：上墙）。主持人自己的对话请求也会带上 `peer_invoke_mode=async`。在仍默认 `ask_agent mode=sync` 的运行时上，OctopOS 会把主持人对成员的 `call_peer` 改写成 inbox `submit_peer`，保证发完即返回。异步管道按 inbox / 房间走群聊双写，不按 `kind=team` 决定要不要上墙。
 
 inbox 按 callee 并发：同一成员串行，不同成员并行；主持人回叫按源 `thread_id` 串行。
 
@@ -95,19 +95,23 @@ inbox 按 callee 并发：同一成员串行，不同成员并行；主持人回
 
 成员被团队派工时，请求级覆盖 `peer_invoke_mode=sync` 且 `team_peers` 收窄为同事，禁止再异步往群里拉人。成员收到的 Human 是主持人改写后的任务说明书，不是用户原话；群聊记录（用户 / 主持人 / 已上墙成员）只作为 System 背景。成员 checkpoint 仍是 `主thread~成员id`。主持人系统提示会要求先消化再改写，禁止原样转发。
 
-### Octop 主持人装配
+### OctopOS 主持人装配
 
 `_build_harness_config` 在 `kind=team` 时：
 
 - 不挂 cron / knowledge / mobile / plugin / MCP / 技能包
 - 启动时 `init_workspace=False`，不拷贝 harness `_builtin_skills` / 内置 subagent
-- `tools_disabled` 只保留 `agent_list` / `ask_agent` / 记忆 / `current_time`（含原本不可关的文件系统与 `task`）
+- `tools_disabled` 只保留 `agent_list` / `ask_agent` / 记忆 / `current_time` / `send_file_to_user`（含原本不可关的文件系统与 `task`）。`write_todos` 关闭。用户要文件时由成员写入主持人工作区并回报路径，主持人只调用 `send_file_to_user`，不自己写文件或跑命令
 - `team_peers` = 成员
 - 种子写入工作区 `SOUL.md`（主持人人格）+ `AGENTS.md`（协调/派工准则）+ `.octop/manifest.json`（`kind=team` 与 `members`）
 
-成员被派工时仍用自己的工作区。对方 `last_state` 非 running 则 harness 调用失败，主持人走失败回叫。
+成员被派工时，这一轮的 `ls` / `read_file` / `write_file` / `edit_file` / `glob` / `grep` / `delete` / `send_file_to_user` 走主持人的 `BackendWorkspace`，并在任务说明里写明主持人的工作区目录。相对路径在进工具前就按这个目录解析，成员自己的文件系统 guard 在这一轮不再把路径改到成员目录。`execute` 和文件工具走同一个 `BackendWorkspace`。`send_file_to_user` 也从该目录读。主持人的 backend 有 shell 时，`execute` 也在那边执行；对象存储则不要调用 `execute`。技能脚本若只存在于成员自己的 backend，这一轮执行不到。用户明确说用成员自己的工作区或文件工具时，这一轮不切换。托管专家另挂一个 MCP `octop-team-workspace`（含 `send_file_to_user`，不再另挂成员自己的 `octop-files`）。运行器自带的写文件和 shell 这一轮会被拒绝；如果运行器仍执行了它们，结果标成写在运行器自己的工作区，不算所选目录。托管专家沿用自己的审批设置。对方 `last_state` 非 running 则 harness 调用失败，主持人走失败回叫。
 
-停止：Dashboard 取消只取消主持人当前 stream；inbox 里已排队/在跑的成员任务不取消。
+停止：Dashboard 取消只取消主持人当前 stream；inbox 里已排队/在跑的成员任务不取消。自治驱动需要完整停止时走 `POST /api/teams/{team_id}/drive/stop`（停 runtime + 删 legacy 驱动 cron + 排空 inbox + 取消全部未完成任务与 wait，幂等）。
+
+## 看板与驱动（自治闭环）
+
+主持人内置目标/任务工具（`goal_set` / `task_create` / `task_update` / `task_list`，任务状态机在服务端统一校验）。驱动已切换到 v2 runtime（`docs/team-drive-v2.md`）：`team_runtime` 是权威状态，`team_events` 记录控制流，`team_decisions` 保存判断计划，`team_waits` 记录等待/阻塞点；进程级 `team_sweeper` 负责到期、超时、心跳与崩溃回放，团队不再依赖唤醒 cron（启动时会把 legacy `meta.kind=team_drive` cron 折叠进 runtime 并删除）。`drive_enable` 现在启动/更新 runtime；`drive_disable` 仍是 kill switch。autopilot 团队的成员回叫由协调者结算 wait 并关闭任务，不再默认唤醒主持人收口。遇审批或 `ask_creator` 时任务挂起并定向通知创建人。创建人在原生看板页（专家页团队卡片菜单「看板」→ `/teams/{team_id}/board`）按状态泳道查看/拖拽任务（拖拽经 PATCH CAS 写回，冲突 409 提示后刷新），页面显示 runtime 状态并可启动/暂停/恢复/完成；订阅 notifications WS 的 `team.task.updated` / `team.runtime.updated` / `team.decision.updated` / `team.wait.updated` / `team.goal.updated` 实时刷新，`approval_required` 通知点击直达被挂起的会话。设计全文见 `docs/team-autopilot-design.html` 与 `docs/team-drive-v2.md`。
 
 ## 房间与转播
 
@@ -134,17 +138,32 @@ conversation_id = 主持人 thread_id
 | GET | `/api/teams/{team_id}` | 详情 |
 | PATCH | `/api/teams/{team_id}` | 改名称/模型/欢迎语/成员（在途则拒改该成员） |
 | DELETE | `/api/teams/{team_id}` | 删除团队主持人 |
+| GET/POST | `/api/teams/{team_id}/goals` | 目标列表 / 设定活动目标（旧的自动归档，一队一目标） |
+| GET/POST/PATCH | `/api/agents/{agent_id}/goals` | 专家/团队通用目标：标题、背景、验收标准、预期产物；团队目标同步 runtime/ledger |
+| POST/PATCH/DELETE | `/api/agents/{agent_id}/goals/{goal_id}/deliverables` | 产物：预设预期，执行后关联工作区文件/链接/文本 |
+| GET | `/api/teams/{team_id}/tasks` | 任务列表（`?status=` / `?goal_id=`） |
+| PATCH | `/api/teams/{team_id}/tasks/{task_id}` | CAS 更新：`{status?, priority?, due_at?, expected_version}`，版本冲突 409、非法流转 400 |
+| GET | `/api/teams/{team_id}/runtime` | runtime 状态、活动目标/决策、心跳、预算计数、未结算 wait |
+| POST | `/api/teams/{team_id}/drive/start` | 启动/恢复 autopilot（`{heartbeat_interval_sec?, trigger?}`） |
+| POST | `/api/teams/{team_id}/drive/pause` | 用户暂停（`{reason?}`），保留在途与 wait |
+| POST | `/api/teams/{team_id}/drive/resume` | 恢复并重新激活 deferred wait |
+| POST | `/api/teams/{team_id}/drive/finish` | 目标完成，停止接新工作 |
+| GET | `/api/teams/{team_id}/decisions` | 决策审计（`?limit=`） |
+| GET | `/api/teams/{team_id}/waits` | 等待账本（`?status=` / `?limit=`） |
+| POST | `/api/teams/{team_id}/waits/{wait_id}/resolve` | 决策级审批：`{status: approved\|rejected, note?}`；成员 HITL 暂停（`external_ref` 存在）需回会话卡片处理 |
+| POST | `/api/teams/{team_id}/drive/stop` | 驱动全停（停 runtime + 删 legacy cron + 排空 inbox + 取消未完成任务与 wait，幂等） |
 
-`GET /api/agents` 增加 `kind`；团队行带 `member_ids`。`kind=team` 不可 `is_shared`。
+`GET /api/agents` 增加 `kind`；团队行带 `member_ids` 和 `members`。共享走 `agents.is_shared`，用户分组授权与专家相同（`resource_type=expert`）。
 
-错误码：`TEAM_NOT_FOUND`、`TEAM_MEMBERS_TOO_FEW`、`TEAM_MEMBER_INVALID`、`TEAM_MEMBER_BUSY`、`TEAM_NOT_SHAREABLE`。
+错误码：`TEAM_NOT_FOUND`、`TEAM_MEMBERS_TOO_FEW`、`TEAM_MEMBER_INVALID`、`TEAM_MEMBER_BUSY`、`TEAM_NOT_SHAREABLE`、`TEAM_TASK_CONFLICT`、`TEAM_TASK_INVALID_TRANSITION`、`TEAM_WAIT_CONFLICT`。
 
 ## 前端
 
-专家页 tab：`我的专家 | 我的团队 | 专家库 | 市场`。
+专家页 tab：`我的专家 | 我的团队 | 专家市场`。专家市场包含门户目录，以及本实例用户发布的模板。
 
 - 我的专家：过滤 `kind !== team`
 - 我的团队：卡片/空态指引；创建/编辑只要名称、模型、颜色、欢迎语、成员；通道走现有通道配置（绑在主持人）
+- 团队卡片「更多」菜单：「看板」进入 `/teams/{team_id}/board`（状态泳道 + dnd-kit 拖拽 + WS 实时刷新；截止时间按服务器时区渲染；顶部显示 runtime 状态、启动/暂停/恢复/完成按钮，以及决策级待审批条——批准/拒绝直接调用 `waits/{id}/resolve`，成员 HITL 暂停提示回会话卡片处理）
 - 侧栏：团队带团队徽章
 - 团队聊天右侧：成员条（不含主持人）
 - 气泡：`speaker_agent_id` 对应专家头像/名称；主持人用自己的头像
@@ -155,7 +174,7 @@ conversation_id = 主持人 thread_id
 
 ## 非目标（第一版）
 
-- 团队分享、嵌套团队、自动拉起停用成员
+- 嵌套团队、自动拉起停用成员
 - 多个专家共用同一 `threads.thread_id`
 - 成员异步往群里拉人
 - 共享团队工作区

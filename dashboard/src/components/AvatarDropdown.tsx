@@ -1,4 +1,10 @@
-import { useState, useCallback, useEffect, type ReactNode } from "react";
+import {
+  useState,
+  useCallback,
+  useEffect,
+  type ReactNode,
+  type SyntheticEvent,
+} from "react";
 import {
   Drawer,
   Form,
@@ -18,34 +24,38 @@ import {
   ChevronUp,
   Settings,
   Palette,
-  CircleHelp,
   Github,
-  RefreshCw,
   KeyRound,
-  Lock,
-  LockOpen,
+  ShieldCheck,
   SlidersHorizontal,
+  Compass,
+  CircleHelp,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import cx from "classnames";
 import { authApi } from "../api/modules/auth";
+import type { ChannelBindCode, ChannelBinding } from "../api/modules/auth";
 import { preferencesApi } from "../api/modules/preferences";
+import { holdDesktopLocalAutoLogin } from "../api/desktopSession";
 import { clearAuthToken } from "../api/request";
+import { copyText } from "../utils/copyText";
+import { useServerTimezone } from "../hooks/useServerTimezone";
+import { formatServerDateTime } from "../utils/formatMessageTime";
+import { isDesktopShell } from "../utils/desktopBridge";
+
+const HELP_FEEDBACK_URL = "https://octop.cloud";
 import { applyGuestLocale, applyUserLocale } from "../utils/locale";
 import { apiErrorMessage } from "../utils/apiError";
 import { isSsoPopupMessage, openSsoPopup } from "../utils/ssoPopup";
-import {
-  MIN_PASSWORD_LENGTH,
-  passwordPolicyIssue,
-} from "../utils/passwordPolicy";
 import { useUserRole } from "../hooks/useUserRole";
 import { useIsMobile } from "../hooks/useIsMobile";
+import AppVersionBadge from "./AppVersionBadge";
 import ThemeSwitcher from "./ThemeSwitcher";
 import PaletteSwitcher from "./PaletteSwitcher";
 import type { OctopUser } from "../api/modules/auth";
 import { useLayoutMode } from "../context/LayoutModeContext";
 import type { LayoutMode } from "../layouts/layoutModeStorage";
-import { userCan } from "../utils/permissions";
 import feishuIcon from "../assets/channels/feishu.svg";
 import dingtalkIcon from "../assets/channels/dingtalk.svg";
 import wecomIcon from "../assets/channels/wecom.svg";
@@ -53,16 +63,11 @@ import {
   ProfileAvatar,
   ProfileAvatarPicker,
 } from "../pages/Admin/Users/ProfileAvatar";
+import AccountSecurityDrawer from "./AccountSecurityDrawer";
 import styles from "./AvatarDropdown.module.less";
 
-const GITHUB_URL = "https://github.com/TencentCloud/Octop";
-const HELP_FEEDBACK_URL = "https://octop.cloud";
+const GITHUB_URL = "https://github.com/yueshi/OctopOS";
 const APP_OAUTH_KINDS = new Set(["feishu", "dingtalk", "wecom"]);
-
-const PASSWORD_FIELD_ICON_PROPS = {
-  size: 14 as const,
-  style: { color: "var(--fn-text-tertiary)" },
-};
 
 function oauthProviderIcon(kind: string): ReactNode {
   const src =
@@ -87,10 +92,12 @@ interface AvatarDropdownProps {
   placement?: "default" | "sidebar";
   /** When placement is sidebar and true, show avatar only (collapsed rail). */
   compact?: boolean;
-  /** Called before opening settings / password panels (e.g. close mobile nav drawer). */
+  /** Called before opening settings or account security (e.g. close mobile nav drawer). */
   onBeforeOpenSettings?: () => void;
   /** Opens the sidebar layout editor. Omitted when that editor is unavailable. */
   onCustomizeNav?: () => void;
+  /** Reopens the welcome guide. Omitted when the guide is not mounted. */
+  onOpenOnboarding?: () => void;
 }
 
 export default function AvatarDropdown({
@@ -100,6 +107,7 @@ export default function AvatarDropdown({
   compact = false,
   onBeforeOpenSettings,
   onCustomizeNav,
+  onOpenOnboarding,
 }: AvatarDropdownProps) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
@@ -108,27 +116,29 @@ export default function AvatarDropdown({
   const { layoutMode, setLayoutMode } = useLayoutMode();
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [ssoProviders, setSsoProviders] = useState<
     { kind: string; display_name: string; enabled: boolean }[]
   >([]);
   const [ssoBindingKind, setSsoBindingKind] = useState<string | null>(null);
-  const [changingPw, setChangingPw] = useState(false);
+  const [channelBindings, setChannelBindings] = useState<ChannelBinding[]>([]);
+  const [bindCode, setBindCode] = useState<ChannelBindCode | null>(null);
+  const [bindBusy, setBindBusy] = useState(false);
+  const [unbindBusy, setUnbindBusy] = useState<string | null>(null);
+  const serverTimezone = useServerTimezone();
   const [profileForm] = Form.useForm<{ display_name: string }>();
-  const [pwForm] = Form.useForm<{
-    old_password: string;
-    new_password: string;
-    confirm: string;
-  }>();
 
   const handleLogout = useCallback(async () => {
     setMenuOpen(false);
+    if (isDesktopShell() && user?.username === "local") {
+      holdDesktopLocalAutoLogin();
+    }
     await authApi.logout();
     clearAuthToken();
     await applyGuestLocale();
     navigate("/login", { replace: true });
-  }, [navigate]);
+  }, [navigate, user?.username]);
 
   const handleSaveProfile = async (values: { display_name: string }) => {
     setSaving(true);
@@ -142,41 +152,6 @@ export default function AvatarDropdown({
       message.error(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleChangePw = async (values: {
-    old_password: string;
-    new_password: string;
-    confirm: string;
-  }) => {
-    setChangingPw(true);
-    try {
-      await authApi.changePassword(values.old_password, values.new_password);
-      message.success(t("account.passwordChanged"));
-      pwForm.resetFields();
-      setPasswordOpen(false);
-    } catch (e) {
-      message.error(apiErrorMessage(e, t("account.passwordChangeFailed"), t));
-    } finally {
-      setChangingPw(false);
-    }
-  };
-
-  const passwordPolicyMessage = (
-    issue: ReturnType<typeof passwordPolicyIssue>,
-  ) => {
-    switch (issue) {
-      case "same_as_old":
-        return t("account.passwordSameAsOld");
-      case "too_short":
-        return t("account.passwordTooShort", { min: MIN_PASSWORD_LENGTH });
-      case "need_letter_and_digit":
-        return t("account.passwordNeedLetterAndDigit");
-      case "too_common":
-        return t("account.passwordTooCommon");
-      default:
-        return t("account.passwordTooWeak");
     }
   };
 
@@ -277,11 +252,10 @@ export default function AvatarDropdown({
     deferOpen(() => setSettingsOpen(true));
   };
 
-  const openPassword = () => {
+  const openSecurity = () => {
     setMenuOpen(false);
     onBeforeOpenSettings?.();
-    pwForm.resetFields();
-    deferOpen(() => setPasswordOpen(true));
+    deferOpen(() => setSecurityOpen(true));
   };
 
   const openCustomizeNav = () => {
@@ -290,8 +264,65 @@ export default function AvatarDropdown({
     deferOpen(() => onCustomizeNav?.());
   };
 
-  const closeSettings = () => setSettingsOpen(false);
-  const closePassword = () => setPasswordOpen(false);
+  const openOnboarding = () => {
+    setMenuOpen(false);
+    onBeforeOpenSettings?.();
+    deferOpen(() => onOpenOnboarding?.());
+  };
+
+  const closeSettings = () => {
+    setSettingsOpen(false);
+    setBindCode(null);
+  };
+
+  const handleCreateBindCode = async () => {
+    setBindBusy(true);
+    try {
+      setBindCode(await authApi.createChannelBindCode());
+    } catch (e) {
+      message.error(apiErrorMessage(e, t("account.channelBindFailed"), t));
+    } finally {
+      setBindBusy(false);
+    }
+  };
+
+  const handleCopyBindCode = async () => {
+    if (!bindCode) return;
+    if (await copyText(`/bind ${bindCode.code}`)) {
+      message.success(t("account.channelBindCopied"));
+    }
+  };
+
+  const handleUnbindChannel = async (item: ChannelBinding) => {
+    const key = `${item.channel_type}:${item.account_key ?? ""}:${
+      item.subject_id
+    }`;
+    setUnbindBusy(key);
+    try {
+      await authApi.deleteChannelBinding(
+        item.channel_type,
+        item.subject_id,
+        item.account_key,
+      );
+      setChannelBindings((prev) =>
+        prev.filter(
+          (row) =>
+            !(
+              row.channel_type === item.channel_type &&
+              row.subject_id === item.subject_id &&
+              (row.account_key ?? "") === (item.account_key ?? "")
+            ),
+        ),
+      );
+      message.success(t("account.channelBindUnbindSuccess"));
+    } catch (e) {
+      message.error(
+        apiErrorMessage(e, t("account.channelBindUnbindFailed"), t),
+      );
+    } finally {
+      setUnbindBusy(null);
+    }
+  };
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -304,6 +335,10 @@ export default function AvatarDropdown({
       .then((status) =>
         setSsoProviders(status.providers.filter((item) => item.enabled)),
       )
+      .catch(() => undefined);
+    void authApi
+      .listChannelBindings()
+      .then((res) => setChannelBindings(res.identities))
       .catch(() => undefined);
   }, [onUserChange, settingsOpen]);
 
@@ -380,6 +415,17 @@ export default function AvatarDropdown({
         <span>{t("account.helpFeedback")}</span>
       </a>
 
+      {onOpenOnboarding ? (
+        <button
+          type="button"
+          className={styles.menuItem}
+          onClick={openOnboarding}
+        >
+          <Compass size={16} strokeWidth={1.8} />
+          <span>{t("account.onboarding")}</span>
+        </button>
+      ) : null}
+
       <a
         className={styles.menuItem}
         href={GITHUB_URL}
@@ -407,30 +453,16 @@ export default function AvatarDropdown({
         <span>{t("account.settings")}</span>
       </button>
 
-      <button type="button" className={styles.menuItem} onClick={openPassword}>
-        <KeyRound size={16} strokeWidth={1.8} />
-        <span>{t("account.changePassword")}</span>
+      <button type="button" className={styles.menuItem} onClick={openSecurity}>
+        <ShieldCheck size={16} strokeWidth={1.8} />
+        <span>{t("account.security")}</span>
       </button>
-
-      {userCan(user, "update") && (
-        <button
-          type="button"
-          className={styles.menuItem}
-          onClick={() => {
-            setMenuOpen(false);
-            navigate("/admin/advanced?tab=updates");
-          }}
-        >
-          <RefreshCw size={16} strokeWidth={1.8} />
-          <span>{t("account.checkUpdates")}</span>
-        </button>
-      )}
 
       <Divider className={styles.menuDivider} />
 
       <button
         type="button"
-        className={`${styles.menuItem} ${styles.menuItemDanger}`}
+        className={cx(styles.menuItem, styles.menuItemDanger)}
         onClick={() => void handleLogout()}
       >
         <LogOut size={16} strokeWidth={1.8} />
@@ -648,6 +680,87 @@ export default function AvatarDropdown({
         <PaletteSwitcher />
       </section>
 
+      <Divider className={styles.settingsDivider} />
+
+      <section className={styles.settingsSection}>
+        <div className={styles.settingsSectionHead}>
+          <h3 className={styles.settingsSectionTitle}>
+            {t("account.channelBindTitle")}
+          </h3>
+          <p className={styles.settingsSectionDesc}>
+            {t("account.channelBindHint")}
+          </p>
+        </div>
+        {bindCode ? (
+          <div className={styles.bindCodeBox}>
+            <div className={styles.bindCodeRow}>
+              <Input readOnly value={`/bind ${bindCode.code}`} />
+              <Button onClick={() => void handleCopyBindCode()}>
+                {t("account.channelBindCopy")}
+              </Button>
+            </div>
+            <span className={styles.bindCodeHint}>
+              {t("account.channelBindExpires", {
+                minutes: Math.max(
+                  1,
+                  Math.round(
+                    (bindCode.expires_at * 1000 - Date.now()) / 60_000,
+                  ),
+                ),
+              })}
+            </span>
+          </div>
+        ) : null}
+        <Button
+          block
+          type={bindCode ? "default" : "primary"}
+          loading={bindBusy}
+          onClick={() => void handleCreateBindCode()}
+        >
+          {bindCode
+            ? t("account.channelBindRegenerate")
+            : t("account.channelBindGenerate")}
+        </Button>
+        {channelBindings.length > 0 ? (
+          <ul className={`${styles.ssoList} ${styles.bindingList}`}>
+            {channelBindings.map((item) => {
+              const key = `${item.channel_type}:${item.account_key ?? ""}:${
+                item.subject_id
+              }`;
+              return (
+                <li key={key} className={styles.ssoRow}>
+                  <div className={styles.ssoMeta}>
+                    <span className={`${styles.ssoName} ${styles.bindSubject}`}>
+                      {item.channel_type} · {item.subject_id}
+                    </span>
+                    <span className={styles.ssoStatus}>
+                      {t("account.channelBindStatus", {
+                        time: formatServerDateTime(
+                          item.verified_at,
+                          serverTimezone,
+                        ),
+                      })}
+                    </span>
+                  </div>
+                  <Button
+                    size="small"
+                    danger
+                    loading={unbindBusy === key}
+                    onClick={() => void handleUnbindChannel(item)}
+                  >
+                    {t("account.channelBindUnbind")}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className={styles.bindCodeHint} style={{ marginTop: 8 }}>
+            {t("account.channelBindEmpty")}
+          </p>
+        )}
+      </section>
+
       {ssoRows.length > 0 && (
         <>
           <Divider className={styles.settingsDivider} />
@@ -714,120 +827,52 @@ export default function AvatarDropdown({
     </div>
   );
 
-  const passwordBody = (
-    <div className={styles.settingsBody}>
-      <section className={styles.settingsSection}>
-        <div className={styles.settingsSectionHead}>
-          <p className={styles.settingsSectionDesc}>
-            {t("account.changePasswordHint")}
-          </p>
-        </div>
-        <Form
-          form={pwForm}
-          onFinish={handleChangePw}
-          layout="vertical"
-          requiredMark={false}
-          className={styles.settingsForm}
-        >
-          <Form.Item
-            name="old_password"
-            label={t("account.currentPassword")}
-            rules={[
-              {
-                required: true,
-                message: t("account.currentPasswordRequired"),
-              },
-            ]}
-          >
-            <Input.Password
-              autoComplete="current-password"
-              prefix={<Lock {...PASSWORD_FIELD_ICON_PROPS} />}
-            />
-          </Form.Item>
-          <Form.Item
-            name="new_password"
-            label={t("account.newPassword")}
-            dependencies={["old_password"]}
-            rules={[
-              {
-                required: true,
-                message: t("account.newPasswordRequired"),
-              },
-              ({ getFieldValue }) => ({
-                validator(_, value: string) {
-                  if (!value) return Promise.resolve();
-                  const issue = passwordPolicyIssue(
-                    value,
-                    getFieldValue("old_password") as string | undefined,
-                  );
-                  if (issue) {
-                    return Promise.reject(
-                      new Error(passwordPolicyMessage(issue)),
-                    );
-                  }
-                  return Promise.resolve();
-                },
-              }),
-            ]}
-          >
-            <Input.Password
-              autoComplete="new-password"
-              prefix={<Lock {...PASSWORD_FIELD_ICON_PROPS} />}
-            />
-          </Form.Item>
-          <Form.Item
-            name="confirm"
-            label={t("account.confirmPassword")}
-            dependencies={["new_password"]}
-            rules={[
-              {
-                required: true,
-                message: t("account.confirmPasswordRequired"),
-              },
-              ({ getFieldValue }) => ({
-                validator(_, value: string) {
-                  if (!value || getFieldValue("new_password") === value) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(
-                    new Error(t("account.passwordMismatch")),
-                  );
-                },
-              }),
-            ]}
-          >
-            <Input.Password
-              autoComplete="new-password"
-              prefix={<LockOpen {...PASSWORD_FIELD_ICON_PROPS} />}
-            />
-          </Form.Item>
-        </Form>
-      </section>
-    </div>
-  );
+  const stopUpgradeEvent = (event: SyntheticEvent) => {
+    event.stopPropagation();
+  };
 
   return (
     <>
-      <Popover
-        content={menuContent}
-        trigger="click"
-        open={menuOpen}
-        onOpenChange={setMenuOpen}
-        placement="topLeft"
-        arrow={false}
-        overlayClassName={styles.menuPopover}
-        destroyOnHidden
-        getPopupContainer={() => document.body}
+      <div
+        className={cx(
+          placement === "sidebar" && styles.accountRow,
+          placement === "sidebar" && compact && styles.accountRowCompact,
+        )}
       >
-        {triggerButton}
-      </Popover>
+        <Popover
+          content={menuContent}
+          trigger="click"
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          placement="topLeft"
+          arrow={false}
+          overlayClassName={styles.menuPopover}
+          destroyOnHidden
+          getPopupContainer={() => document.body}
+        >
+          {triggerButton}
+        </Popover>
+        {placement === "sidebar" ? (
+          <div
+            className={cx(
+              styles.accountUpgrade,
+              compact && styles.accountUpgradeCompact,
+            )}
+            onClick={stopUpgradeEvent}
+            onMouseDown={stopUpgradeEvent}
+            onPointerDown={stopUpgradeEvent}
+          >
+            <AppVersionBadge isMobile={isMobile} />
+          </div>
+        ) : null}
+      </div>
 
       <Drawer
         title={t("account.settings")}
         open={settingsOpen}
         onClose={closeSettings}
         placement="right"
-        width={isMobile ? "100%" : 480}
+        width={isMobile ? "100%" : 520}
         destroyOnHidden
         className={styles.settingsDrawer}
         footer={
@@ -846,29 +891,10 @@ export default function AvatarDropdown({
         {settingsBody}
       </Drawer>
 
-      <Drawer
-        title={t("account.changePassword")}
-        open={passwordOpen}
-        onClose={closePassword}
-        placement="right"
-        width={isMobile ? "100%" : 420}
-        destroyOnHidden
-        className={styles.settingsDrawer}
-        footer={
-          <div className={styles.settingsDrawerFooter}>
-            <Button onClick={closePassword}>{t("common.cancel")}</Button>
-            <Button
-              type="primary"
-              loading={changingPw}
-              onClick={() => pwForm.submit()}
-            >
-              {t("account.changePassword")}
-            </Button>
-          </div>
-        }
-      >
-        {passwordBody}
-      </Drawer>
+      <AccountSecurityDrawer
+        open={securityOpen}
+        onClose={() => setSecurityOpen(false)}
+      />
     </>
   );
 }

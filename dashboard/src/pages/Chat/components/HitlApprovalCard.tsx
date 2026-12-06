@@ -1,6 +1,6 @@
-import { ChevronDown, ShieldAlert } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Dropdown } from "antd";
+import cx from "classnames";
 import type { HitlActionRequest } from "../../../api/types/hitl";
 import { useToolDisplayNames } from "../hooks/toolDisplayNames";
 import type { HitlRequestResolution } from "../hooks/sseHelpers";
@@ -30,6 +30,16 @@ function uniqueToolNames(actions: HitlActionRequest[]): string[] {
     ),
   ];
 }
+
+/**
+ * MiniApp setup tools whose per-thread allow is honored by the backend.
+ * Keep in sync with `APP_SETUP_HITL_TOOLS` in infra/apps/tool_policy.py.
+ */
+const MINIAPP_SETUP_TOOLS = [
+  "app_import_rows",
+  "app_add_service",
+  "app_remove_service",
+] as const;
 
 export default function HitlApprovalCard({
   actions,
@@ -67,15 +77,21 @@ export default function HitlApprovalCard({
         : t("chat.hitl.allowedTool", "Allowed this tool for this chat")
       : t("chat.hitl.approved", "Approved");
 
+  const title =
+    actions.length > 1
+      ? t("chat.hitl.titleMultiple", {
+          count: actions.length,
+          defaultValue: "Confirm {{count}} actions",
+        })
+      : t("chat.hitl.title", "Confirm this action");
+
   return (
     <div className={styles.card} role="status">
       <div className={styles.titleRow}>
         <span className={styles.iconWrap} aria-hidden="true">
           <ShieldAlert size={18} strokeWidth={2} />
         </span>
-        <div className={styles.title}>
-          {t("chat.hitl.title", "Confirm this action")}
-        </div>
+        <div className={styles.title}>{title}</div>
       </div>
       {speakerName ? (
         <p className={styles.member}>
@@ -115,72 +131,93 @@ export default function HitlApprovalCard({
         );
       })}
       {interactive ? (
-        <div className={styles.actions}>
-          <button
-            type="button"
-            className={`${styles.actionButton} ${styles.primaryAction}`}
-            onClick={() => emit(actions.map(() => ({ type: "approve" })))}
-          >
-            {t("chat.hitl.approve", "Approve")}
-          </button>
-          <Dropdown
-            trigger={["click"]}
-            menu={{
-              items: [
-                { key: "allow_tools", label: allowToolsLabel },
-                {
-                  key: "allow_all",
-                  label: t("chat.hitl.allowAll", "Allow all for this chat"),
-                },
-              ],
-              onClick: ({ key }) => {
-                if (key === "allow_all") {
-                  emit(
-                    actions.map(() => ({ type: "approve" })),
-                    {
-                      mode: "allow_all",
-                    },
-                  );
-                  return;
-                }
+        <>
+          <div className={styles.actions}>
+            <button
+              type="button"
+              className={cx(styles.actionButton, styles.primaryAction)}
+              onClick={() => emit(actions.map(() => ({ type: "approve" })))}
+            >
+              {t("chat.hitl.approve", "Approve")}
+            </button>
+            <button
+              type="button"
+              className={cx(styles.actionButton, styles.secondaryAction)}
+              title={allowToolsLabel}
+              onClick={() =>
                 emit(
                   actions.map(() => ({ type: "approve" })),
                   {
                     mode: "allow_tools",
-                    tools: toolNames,
+                    tools: actions.some((action) =>
+                      MINIAPP_SETUP_TOOLS.includes(action.name as never),
+                    )
+                      ? [...MINIAPP_SETUP_TOOLS]
+                      : toolNames,
                   },
-                );
-              },
-            }}
-          >
+                )
+              }
+            >
+              {t("chat.hitl.allowSession", "Allow for this chat")}
+            </button>
             <button
               type="button"
-              className={`${styles.actionButton} ${styles.secondaryAction}`}
+              className={cx(styles.actionButton, styles.dangerAction)}
+              onClick={() =>
+                emit(
+                  actions.map(() => ({
+                    type: "reject",
+                    message: t("chat.hitl.rejected", "Rejected by user"),
+                  })),
+                )
+              }
             >
-              {t("chat.hitl.allowMenu", "Allow")}
-              <ChevronDown size={14} />
+              {t("chat.hitl.reject", "Reject")}
             </button>
-          </Dropdown>
+          </div>
           <button
             type="button"
-            className={`${styles.actionButton} ${styles.dangerAction}`}
+            className={styles.allowAllLink}
             onClick={() =>
               emit(
-                actions.map(() => ({
-                  type: "reject",
-                  message: t("chat.hitl.rejected", "Rejected by user"),
-                })),
+                actions.map(() => ({ type: "approve" })),
+                {
+                  mode: "allow_all",
+                },
               )
             }
           >
-            {t("chat.hitl.reject", "Reject")}
+            {t("chat.hitl.allowAllLink", "Allow all tools in this chat")}
           </button>
-        </div>
+          {actions.some((action) =>
+            MINIAPP_SETUP_TOOLS.includes(action.name as never),
+          ) ? (
+            <button
+              type="button"
+              className={styles.allowAllLink}
+              onClick={() =>
+                emit(
+                  actions.map(() => ({ type: "approve" })),
+                  {
+                    mode: "allow_tools",
+                    tools: [...MINIAPP_SETUP_TOOLS],
+                  },
+                )
+              }
+            >
+              {t(
+                "chat.hitl.allowAppSetupLink",
+                "Allow MiniApp setup tools for this chat",
+              )}
+            </button>
+          ) : null}
+        </>
       ) : status !== "pending" ? (
         <div
-          className={`${styles.resolved} ${
-            status === "approved" ? styles.approved : styles.rejected
-          }`}
+          className={cx(
+            styles.resolved,
+            status === "approved" ? styles.approved : styles.rejected,
+          )}
         >
           {resolvedLabel}
         </div>

@@ -23,6 +23,13 @@ describe("sidebarNav", () => {
     expect(isGroupedNavKey("experts")).toBe(false);
   });
 
+  it("opens the workbench on the all-apps page", () => {
+    const apps = buildNavSections(adminUser, { mobileEnabled: true })
+      .flatMap((section) => section.items)
+      .find((item) => item.key === "apps");
+    expect(apps?.path).toBe("/apps/all");
+  });
+
   it("places grouped keys only under sections with groupKey", () => {
     const sections = buildNavSections(adminUser, { mobileEnabled: true });
     const flatKeys = new Set(
@@ -56,6 +63,42 @@ describe("sidebarNav", () => {
       "settings",
       "control",
       "admin",
+    ]);
+  });
+
+  it("keeps the workbench for browser access but not a terminal-only grant", () => {
+    const navKeys = (user: OctopUser) =>
+      buildNavSections(user).flatMap((section) =>
+        section.items.map((item) => item.key),
+      );
+    const terminalOnly = {
+      ...adminUser,
+      role: "user" as const,
+      permissions: ["terminal"],
+    };
+    const browserOnly = {
+      ...adminUser,
+      role: "user" as const,
+      permissions: ["browser"],
+    };
+
+    expect(navKeys(terminalOnly)).not.toContain("workbench");
+    expect(navKeys(browserOnly)).toContain("workbench");
+  });
+
+  it("opens Memory through Personalization for users with memory access", () => {
+    const user = {
+      ...adminUser,
+      role: "user" as const,
+      permissions: ["memory"],
+    };
+    const items = buildNavSections(user).flatMap((section) => section.items);
+
+    expect(items.map(({ key, path }) => [key, path])).toEqual([
+      ["chat", "/chat"],
+      ["apps", "/apps/all"],
+      ["personalization", "/personalization/memory"],
+      ["external-events", "/external-events"],
     ]);
   });
 });

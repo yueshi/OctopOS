@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -49,7 +49,7 @@ def _refuse_postgres_portable(server: Any, agent_id: str) -> None:
     different migration model.
 
     SQLite: one file per agent — pack/adopt moves that file's contents between
-    hosts (Octop / OpenClaw / hermes).
+    hosts (OctopOS / OpenClaw / hermes).
 
     PostgreSQL: all agents share fixed tables in the ``octop_memory`` schema,
     isolated by a ``namespace`` column. There is no per-agent file to pack, and
@@ -201,8 +201,8 @@ async def adopt_agent_memory(
     pkg_file: UploadFile = File(..., description=".hmpkg 文件"),
     target_host: str = Form(default="agent", description="目标宿主"),
     target_namespace: str | None = Form(default=None),
-    on_conflict: str = Form(default="skip"),
-    host_rewrite: str = Form(default="keep"),
+    on_conflict: Literal["skip", "replace", "raise"] = Form(default="skip"),
+    host_rewrite: Literal["keep", "target"] = Form(default="keep"),
     dry_run: bool = Form(default=False),
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -57,6 +57,11 @@ class ChatTurnBody(BaseModel):
         default=None,
         description="Turn permission mode: ask (read-only), plan (write plans/*.md), craft (default).",
     )
+    session_mode: str | None = Field(
+        default=None,
+        max_length=64,
+        description="ACP session mode id for a managed expert, such as plan or bypassPermissions.",
+    )
     hitl_policy: HitlSessionPolicyBody | None = Field(
         default=None,
         description="Thread-scoped tool-approval bypass for this turn (does not change global HITL).",
@@ -64,6 +69,13 @@ class ChatTurnBody(BaseModel):
     target_agent_ids: list[str] | None = Field(
         default=None,
         description="Optional agent ids to involve via @mention (same user only).",
+    )
+    device_tools: list[str] | None = Field(
+        default=None,
+        description=(
+            "Device tools the phone offers on this turn (catalog names). Omit or "
+            "send [] to clear the previous offer for the thread."
+        ),
     )
     locale: str | None = Field(
         default=None,
@@ -81,6 +93,13 @@ class ChatTurnBody(BaseModel):
     expected_turn_id: str | None = Field(
         default=None,
         description="Active turn_id from turn.started / turn.resumed (required while busy).",
+    )
+    reply_via: Literal["im", "web"] = Field(
+        default="web",
+        description=(
+            "Where the assistant reply should go for an IM thread. "
+            "'im' sends it through the thread's primary IM channel; 'web' keeps it in the dashboard."
+        ),
     )
 
     @classmethod
@@ -117,12 +136,20 @@ class ChatTurnBody(BaseModel):
             conversation_mode=payload.get("conversation_mode")
             if payload.get("conversation_mode") in ("ask", "plan", "craft")
             else None,
+            session_mode=str(payload["session_mode"]).strip()
+            if isinstance(payload.get("session_mode"), str) and str(payload["session_mode"]).strip()
+            else None,
             hitl_policy=payload.get("hitl_policy")
             if isinstance(payload.get("hitl_policy"), dict)
             else None,
             target_agent_ids=(
                 [str(x) for x in payload["target_agent_ids"]]
                 if isinstance(payload.get("target_agent_ids"), list)
+                else None
+            ),
+            device_tools=(
+                [str(x) for x in payload["device_tools"]]
+                if isinstance(payload.get("device_tools"), list)
                 else None
             ),
             text=text or None,
@@ -137,6 +164,10 @@ class ChatTurnBody(BaseModel):
             if isinstance(payload.get("expected_turn_id"), str)
             and str(payload["expected_turn_id"]).strip()
             else None,
+            reply_via=cast(
+                Literal["im", "web"],
+                payload.get("reply_via") if payload.get("reply_via") in ("im", "web") else "web",
+            ),
         )
 
 
@@ -152,15 +183,18 @@ class UserTurnWsFrame(BaseModel):
     reasoning_mode: Literal["auto", "enabled", "disabled"] | None = None
     reasoning_effort: str | None = None
     conversation_mode: Literal["ask", "plan", "craft"] | None = None
+    session_mode: str | None = None
     hitl_policy: HitlSessionPolicyBody | None = None
     mcp_servers: list[str] | None = None
     knowledge_base_ids: list[str] | None = None
     skills: list[str] | None = None
     messages: list[dict[str, Any]] | None = None
     target_agent_ids: list[str] | None = None
+    device_tools: list[str] | None = None
     delivery: Literal["auto", "steer", "follow_up"] | None = None
     client_pending_id: str | None = None
     expected_turn_id: str | None = None
+    reply_via: Literal["im", "web"] | None = None
 
     def to_turn_body(self) -> ChatTurnBody:
         return ChatTurnBody.from_ws_payload(self.model_dump(exclude_none=True))
@@ -194,10 +228,19 @@ class ForkThreadBody(BaseModel):
 class RenameThreadBody(BaseModel):
     title: str | None = None
     pinned: bool | None = None
+    contributed: bool | None = Field(
+        default=None,
+        description="Share this conversation with other users of the expert.",
+    )
     model_ref: str | None = None
     reasoning_mode: Literal["auto", "enabled", "disabled"] | None = None
     reasoning_effort: str | None = None
     conversation_mode: Literal["ask", "plan", "craft"] | None = None
+    session_mode: str | None = Field(
+        default=None,
+        max_length=64,
+        description="ACP session mode id for a managed expert.",
+    )
     hitl_policy: HitlSessionPolicyBody | None = None
 
 

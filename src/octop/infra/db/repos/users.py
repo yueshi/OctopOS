@@ -61,9 +61,15 @@ class UserRow:
     preferences_json: str = "{}"
     login_failed_count: int = 0
     login_locked_until: int = 0
+    mfa_version: int = 0
+    mfa_failed_count: int = 0
+    mfa_locked_until: int = 0
+    password_version: int = 0
     permissions: builtins.list[str] = field(default_factory=list)
     role_name: str | None = None
     avatar_icon: str | None = None
+    kind: str = "member"
+    last_login_at: int | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> UserRow:
@@ -72,6 +78,8 @@ class UserRow:
         role_name = str(raw_name).strip() if isinstance(raw_name, str) else ""
         raw_icon = r["avatar_icon"] if "avatar_icon" in keys else None
         avatar_icon = str(raw_icon).strip() if isinstance(raw_icon, str) else ""
+        raw_kind = r["kind"] if "kind" in keys else None
+        kind = str(raw_kind).strip() if isinstance(raw_kind, str) else ""
         return cls(
             id=r["id"],
             username=r["username"],
@@ -84,12 +92,20 @@ class UserRow:
             preferences_json=str(r["preferences_json"] or "{}"),
             login_failed_count=int(r["login_failed_count"] or 0),
             login_locked_until=int(r["login_locked_until"] or 0),
+            mfa_version=int(r["mfa_version"] or 0) if "mfa_version" in keys else 0,
+            mfa_failed_count=int(r["mfa_failed_count"] or 0) if "mfa_failed_count" in keys else 0,
+            mfa_locked_until=int(r["mfa_locked_until"] or 0) if "mfa_locked_until" in keys else 0,
+            password_version=int(r["password_version"] or 0) if "password_version" in keys else 0,
             email=r["email"] if "email" in keys else None,
             sso_provider_id=r["sso_provider_id"] if "sso_provider_id" in keys else None,
             sso_subject=r["sso_subject"] if "sso_subject" in keys else None,
             permissions=_parse_permissions(r["permissions"] if "permissions" in keys else None),
             role_name=role_name or None,
             avatar_icon=avatar_icon or None,
+            kind=kind or "member",
+            last_login_at=(
+                int(r["last_login_at"]) if "last_login_at" in keys and r["last_login_at"] else None
+            ),
         )
 
 
@@ -110,6 +126,7 @@ class UserRepo:
         sso_subject: str | None = None,
         permissions: builtins.list[str] | None = None,
         role_name: str | None = None,
+        kind: str = "member",
     ) -> int:
         perms_json = json.dumps(permissions or [], ensure_ascii=False)
         with self._db.transaction() as conn:
@@ -117,8 +134,8 @@ class UserRepo:
                 conn,
                 "INSERT INTO users(username, password_hash, role, display_name, locale, "
                 "email, sso_provider_id, sso_subject, disabled, created_at, permissions, "
-                "role_name) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                "role_name, kind) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
                 (
                     username,
                     password_hash,
@@ -131,6 +148,7 @@ class UserRepo:
                     now_ts(),
                     perms_json,
                     role_name,
+                    kind,
                 ),
             )
 
@@ -143,6 +161,11 @@ class UserRepo:
         with self._db.connect() as conn:
             r = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
         return UserRow.from_row(r) if r else None
+
+    def get_member_by_username(self, username: str) -> UserRow | None:
+        """Resolve a platform member; guests share the username namespace but are not members."""
+        row = self.get_by_username(username)
+        return row if row is not None and row.kind == "member" else None
 
     def get_by_sso(self, provider_id: int, subject: str) -> UserRow | None:
         with self._db.connect() as conn:
@@ -164,6 +187,33 @@ class UserRepo:
         row = UserRow.from_row(r)
         self.upsert_sso_identity(row.id, provider_id=provider_id, subject=subject)
         return row
+
+    def list_directory_reservations(
+        self, provider_id: int, username: str
+    ) -> builtins.list[UserRow]:
+        """Passwordless accounts reserved for this directory provider.
+
+        A reservation is an admin-created account with no local password and no
+        subject link yet. Matching is case-insensitive so ``Alice`` and ``alice``
+        name the same login. More than one row means the caller must not guess.
+        """
+        text = username.strip()
+        if not text:
+            return []
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT u.* FROM users u "
+                "WHERE u.sso_provider_id = ? "
+                "AND u.password_hash IS NULL "
+                "AND (u.sso_subject IS NULL OR u.sso_subject = '') "
+                "AND lower(u.username) = lower(?) "
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM user_sso_identities i "
+                "WHERE i.user_id = u.id AND i.provider_id = ?"
+                ")",
+                (provider_id, text, provider_id),
+            ).fetchall()
+        return map_rows(rows, UserRow)
 
     def list_sso_identities(self, user_id: int) -> builtins.list[UserSsoIdentityRow]:
         with self._db.connect() as conn:
@@ -263,13 +313,25 @@ class UserRepo:
         with self._db.transaction() as conn:
             conn.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", params)
 
-    def list(self, *, include_disabled: bool = False) -> builtins.list[UserRow]:
-        sql = "SELECT * FROM users"
+    def list(
+        self,
+        *,
+        include_disabled: bool = False,
+        kind: str | None = None,
+    ) -> builtins.list[UserRow]:
+        clauses: list[str] = []
+        params: list[object] = []
         if not include_disabled:
-            sql += " WHERE disabled = 0"
+            clauses.append("disabled = 0")
+        if kind is not None:
+            clauses.append("kind = ?")
+            params.append(kind)
+        sql = "SELECT * FROM users"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY username"
         with self._db.connect() as conn:
-            rows = conn.execute(sql).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return map_rows(rows, UserRow)
 
     def set_disabled(self, user_id: int, disabled: bool) -> None:
@@ -284,9 +346,11 @@ class UserRepo:
             conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
 
     def set_password_hash(self, user_id: int, password_hash: str) -> None:
+        """Store a new password hash and invalidate outstanding access tokens."""
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE users SET password_hash = ? WHERE id = ?",
+                "UPDATE users SET password_hash = ?, password_version = password_version + 1 "
+                "WHERE id = ?",
                 (password_hash, user_id),
             )
 
@@ -338,9 +402,16 @@ class UserRepo:
         with self._db.transaction() as conn:
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
-    def count(self) -> int:
+    def count(self, *, kind: str | None = None) -> int:
         with self._db.connect() as conn:
-            return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+            if kind is None:
+                return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+            return int(
+                conn.execute("SELECT COUNT(*) FROM users WHERE kind = ?", (kind,)).fetchone()[0]
+            )
+
+    def count_by_kind(self, kind: str) -> int:
+        return self.count(kind=kind)
 
     def count_by_role(self, role: str) -> int:
         with self._db.connect() as conn:
@@ -354,6 +425,86 @@ class UserRepo:
                 "UPDATE users SET login_failed_count = 0, login_locked_until = 0 WHERE id = ?",
                 (user_id,),
             )
+
+    def touch_last_login(self, user_id: int, *, now: int | None = None) -> None:
+        """Record a successful sign-in. ``now`` is unix seconds."""
+        ts = now if now is not None else now_ts()
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET last_login_at = ? WHERE id = ?",
+                (ts, user_id),
+            )
+
+    def bump_mfa_version(self, user_id: int) -> int:
+        """Increment ``mfa_version`` and clear MFA throttle. Returns the new version."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET mfa_version = mfa_version + 1, "
+                "mfa_failed_count = 0, mfa_locked_until = 0 WHERE id = ?",
+                (user_id,),
+            )
+            row = conn.execute(
+                "SELECT mfa_version FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+        if row is None:
+            raise RuntimeError(f"user {user_id} missing after mfa_version bump")
+        return int(row["mfa_version"] or 0)
+
+    def clear_mfa_throttle(self, user_id: int) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET mfa_failed_count = 0, mfa_locked_until = 0 WHERE id = ?",
+                (user_id,),
+            )
+
+    def record_mfa_failure(
+        self,
+        user_id: int,
+        *,
+        max_attempts: int = 5,
+        lockout_seconds: int = 900,
+        now: int | None = None,
+    ) -> int:
+        """Increment MFA failure count; lock when threshold reached.
+
+        Does **not** touch ``login_locked_until``. Returns retry_after seconds if locked.
+        """
+        ts = now if now is not None else now_ts()
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT mfa_failed_count, mfa_locked_until FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return 0
+            locked_until = int(row["mfa_locked_until"] or 0)
+            if locked_until > ts:
+                return locked_until - ts
+            failed = int(row["mfa_failed_count"] or 0) + 1
+            new_locked_until = 0
+            retry_after = 0
+            if failed >= max_attempts:
+                new_locked_until = ts + lockout_seconds
+                retry_after = lockout_seconds
+                failed = 0
+            conn.execute(
+                "UPDATE users SET mfa_failed_count = ?, mfa_locked_until = ? WHERE id = ?",
+                (failed, new_locked_until, user_id),
+            )
+        return retry_after
+
+    def mfa_retry_after(self, user_id: int, *, now: int | None = None) -> int:
+        ts = now if now is not None else now_ts()
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT mfa_locked_until FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+        if row is None:
+            return 0
+        locked_until = int(row["mfa_locked_until"] or 0)
+        return max(0, locked_until - ts)
 
     def record_failed_login(
         self,

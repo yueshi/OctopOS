@@ -32,6 +32,12 @@ export interface HitlPendingPayload {
 
 /** Tool whose HITL pause is a question for the user, not an approval. */
 export const ASK_USER_TOOL_NAME = "ask_user_question";
+/** Team-host escalation pause rides the same ask-card channel. */
+export const ASK_CREATOR_TOOL_NAME = "ask_creator";
+export const ASK_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ASK_USER_TOOL_NAME,
+  ASK_CREATOR_TOOL_NAME,
+]);
 
 export interface AskOption {
   label: string;
@@ -51,6 +57,99 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function nextNonSpaceIndex(text: string, start: number): number {
+  let idx = start;
+  while (idx < text.length && /\s/.test(text[idx]!)) idx += 1;
+  return idx;
+}
+
+function isLikelyJsonValueStart(ch: string | undefined): boolean {
+  if (!ch) return false;
+  return (
+    ch === '"' ||
+    ch === "{" ||
+    ch === "[" ||
+    ch === "}" ||
+    ch === "]" ||
+    ch === "-" ||
+    (ch >= "0" && ch <= "9") ||
+    ch === "t" ||
+    ch === "f" ||
+    ch === "n"
+  );
+}
+
+/**
+ * Escape unescaped double quotes inside JSON string literals, e.g.
+ * `{"label": "就叫"新闻猎手""}` -> `{"label": "就叫\"新闻猎手\""}`.
+ */
+function repairUnescapedJsonQuotes(text: string): string {
+  const stack: Array<"{" | "["> = [];
+  let inString = false;
+  let isKeyString = false;
+  let expectingKey = false;
+  let out = "";
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === "\\") {
+        out += ch;
+        if (i + 1 < text.length) {
+          out += text[i + 1]!;
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        const nextIdx = nextNonSpaceIndex(text, i + 1);
+        const nextCh = text[nextIdx];
+        const closesString = isKeyString
+          ? nextCh === ":"
+          : nextCh === undefined ||
+            nextCh === "}" ||
+            nextCh === "]" ||
+            (nextCh === "," &&
+              isLikelyJsonValueStart(
+                text[nextNonSpaceIndex(text, nextIdx + 1)],
+              ));
+        if (closesString) {
+          inString = false;
+          out += '"';
+        } else {
+          out += '\\"';
+        }
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      isKeyString = stack[stack.length - 1] === "{" && expectingKey;
+      out += ch;
+      continue;
+    }
+    if (ch === "{") {
+      stack.push("{");
+      expectingKey = true;
+    } else if (ch === "[") {
+      stack.push("[");
+      expectingKey = false;
+    } else if (ch === "}" || ch === "]") {
+      stack.pop();
+      expectingKey = false;
+    } else if (ch === ":") {
+      expectingKey = false;
+    } else if (ch === ",") {
+      expectingKey = stack[stack.length - 1] === "{";
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function parseJsonObject(raw: unknown): unknown {
   if (typeof raw !== "string") return raw;
   const text = raw.trim();
@@ -58,7 +157,11 @@ function parseJsonObject(raw: unknown): unknown {
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    return raw;
+    try {
+      return JSON.parse(repairUnescapedJsonQuotes(text)) as unknown;
+    } catch {
+      return raw;
+    }
   }
 }
 
@@ -138,7 +241,7 @@ export function extractAskQuestions(
 ): AskQuestion[] {
   if (!actions?.length) return [];
   for (const action of actions) {
-    if (action.name !== ASK_USER_TOOL_NAME) continue;
+    if (!ASK_TOOL_NAMES.has(action.name)) continue;
     const args = parseActionArgs(action.args);
     const questions = questionsFromUnknown(args.questions ?? args);
     if (questions.length > 0) return questions;
@@ -147,5 +250,5 @@ export function extractAskQuestions(
 }
 
 export function isAskHitl(actions: HitlActionRequest[] | undefined): boolean {
-  return Boolean(actions?.some((a) => a.name === ASK_USER_TOOL_NAME));
+  return Boolean(actions?.some((a) => ASK_TOOL_NAMES.has(a.name)));
 }

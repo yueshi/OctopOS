@@ -1,24 +1,28 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Globe, TerminalSquare } from "lucide-react";
+import { Globe, Server, TerminalSquare } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import { usePathTabs } from "../../../hooks/usePathTabs";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { useAgent } from "../../../context/AgentContext";
 import { userCan } from "../../../utils/permissions";
 import TerminalPage from "../Terminal";
 import RemoteBrowserPage from "../RemoteBrowser";
+import CloudHostsPage from "../CloudHosts";
 import styles from "./index.module.less";
 
-export type WorkbenchTab = "terminal" | "browser";
+export type WorkbenchTab = "terminal" | "browser" | "cloud";
 
 const WORKBENCH_TABS = [
   "browser",
   "terminal",
+  "cloud",
 ] as const satisfies readonly WorkbenchTab[];
 
 const TAB_ICONS = {
   browser: Globe,
   terminal: TerminalSquare,
+  cloud: Server,
 } as const;
 
 interface WorkbenchPageProps {
@@ -31,13 +35,23 @@ export default function WorkbenchPage({
 }: WorkbenchPageProps) {
   const { t } = useTranslation();
   const user = useCurrentUser();
-  const isAllowed = useCallback(
-    (tab: WorkbenchTab) => userCan(user, tab),
-    [user],
+  const { activeAgentId, agents } = useAgent();
+  const activeAgent = useMemo(
+    () => agents.find((agent) => agent.agent_id === activeAgentId) ?? null,
+    [agents, activeAgentId],
   );
-  const defaultTab: WorkbenchTab = userCan(user, "browser")
-    ? "browser"
-    : "terminal";
+  // Admins may only open terminals for experts they created.
+  const terminalAllowed =
+    user?.role === "admin" && Boolean(activeAgent?.is_owner);
+  const isAllowed = useCallback(
+    (tab: WorkbenchTab) =>
+      tab === "terminal" ? terminalAllowed : userCan(user, tab),
+    [terminalAllowed, user],
+  );
+  const defaultTab: WorkbenchTab =
+    (["browser", "terminal", "cloud"] as const).find((tab) =>
+      userCan(user, tab),
+    ) ?? "browser";
 
   const { activeTab, handleTabChange, isMounted } = usePathTabs({
     basePath: "/workbench",
@@ -57,7 +71,7 @@ export default function WorkbenchPage({
           return {
             value,
             label: t(`workbench.tabs.${value}`),
-            icon: <Icon size={14} strokeWidth={2} />,
+            icon: <Icon size={14} strokeWidth={1.75} />,
           };
         },
       ),
@@ -95,6 +109,15 @@ export default function WorkbenchPage({
             aria-hidden={activeTab !== "terminal"}
           >
             <TerminalPage embedded isVisible={terminalVisible} />
+          </div>
+        )}
+        {isMounted("cloud") && (
+          <div
+            className={styles.panel}
+            style={{ display: activeTab === "cloud" ? "flex" : "none" }}
+            aria-hidden={activeTab !== "cloud"}
+          >
+            <CloudHostsPage isVisible={isVisible && activeTab === "cloud"} />
           </div>
         )}
       </div>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -84,6 +85,13 @@ def test_format_hitl_card_contains_commands() -> None:
     assert "/approve" in text
     assert "/reject" in text
     assert "ab12" in text
+    zh = format_hitl_card(
+        [{"name": "execute", "args": {"command": "echo hi"}}],
+        pending_id="ab12",
+        locale="zh",
+    )
+    assert "批准" in zh
+    assert "本对话都允许" in zh
 
 
 @pytest.mark.asyncio
@@ -394,6 +402,37 @@ def test_hitl_store_resolve_pending_for_thread() -> None:
     assert store.resolve_pending_for_thread("thr-a", agent_id="agent1", user_id=2) is None
     assert store.pending_thread_ids(agent_id="agent1", user_id=1) == frozenset({"thr-a", "thr-b"})
     assert store.pending_thread_ids(agent_id="agent1", user_id=2) == frozenset()
+    assert store.pending_thread_ids(agent_id="agent1", user_id=2, any_user=True) == frozenset(
+        {"thr-a", "thr-b"}
+    )
+    assert store.resolve_pending_for_thread("thr-a", agent_id="agent1", user_id=None) is pending
+
+
+def test_hitl_store_other_thread_does_not_expire_pending() -> None:
+    """Same dashboard session_key, different threads, stay pending together."""
+    store = HitlPendingStore()
+    ask_a = [{"name": "ask_user_question", "args": {"questions": [{"question": "A?"}]}}]
+    ask_b = [{"name": "ask_user_question", "args": {"questions": [{"question": "B?"}]}}]
+    first = store.register(
+        thread_id="thr-a",
+        agent_id="agent1",
+        user_id=1,
+        session_key="dash:1:agent1",
+        channel_type="dashboard",
+        action_requests=ask_a,
+        review_configs=None,
+    )
+    second = store.register(
+        thread_id="thr-b",
+        agent_id="agent1",
+        user_id=1,
+        session_key="dash:1:agent1",
+        channel_type="dashboard",
+        action_requests=ask_b,
+        review_configs=None,
+    )
+    assert store.get(first.pending_id).status == "pending"  # type: ignore[union-attr]
+    assert store.get(second.pending_id).status == "pending"  # type: ignore[union-attr]
 
 
 def test_hitl_store_reuses_equivalent_pending() -> None:
@@ -467,6 +506,49 @@ async def test_session_auto_approve_resumes_without_yielding_the_card() -> None:
     ]
     assert [chunk.get("type") for chunk in chunks] == ["state_update", "token"]
     assert resumed == [[{"type": "approve"}]]
+
+
+@pytest.mark.asyncio
+async def test_session_auto_approve_never_resumes_mandatory_delete() -> None:
+    from octop.infra.agents.security.hitl_session import (
+        HitlSessionPolicy,
+        HitlSessionPolicyStore,
+    )
+    from octop.infra.gateway.hitl.coordinator import iter_with_session_auto_approve
+
+    policies = HitlSessionPolicyStore()
+    policies.set("thr-a", HitlSessionPolicy(mode="allow_all"))
+    resumed: list[list[dict[str, object]]] = []
+
+    async def first_turn():
+        yield {
+            "type": "hitl_required",
+            "request": {
+                "action_requests": [{"name": "app_delete", "args": {"app_id": "app_1"}}],
+                "review_configs": [
+                    {
+                        "action_name": "app_delete",
+                        "allowed_decisions": ["approve", "reject"],
+                    },
+                ],
+            },
+        }
+
+    async def resume(decisions: list[dict[str, object]]):
+        resumed.append(decisions)
+        yield {"type": "token", "content": "should-not-run"}
+
+    chunks = [
+        chunk
+        async for chunk in iter_with_session_auto_approve(
+            first_turn(),
+            thread_id="thr-a",
+            policies=policies,
+            resume=resume,
+        )
+    ]
+    assert [chunk.get("type") for chunk in chunks] == ["hitl_required"]
+    assert resumed == []
 
 
 @pytest.mark.asyncio
@@ -707,3 +789,923 @@ async def test_slash_outcome_completed_turn() -> None:
     ):
         pass
     assert outcome.completed_turn is True
+
+
+# ---------------------------------------------------------------------------
+# Durable hitl_pending mirror (dual-write + boot recovery)
+# ---------------------------------------------------------------------------
+
+
+def _hitl_repo(tmp_path):
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import SqlitePool
+    from octop.infra.db.repos.hitl import HitlPendingRepo
+
+    pool = SqlitePool(tmp_path / "hitl.db")
+    run_migrations(pool)
+    return HitlPendingRepo(pool)
+
+
+def _ask_actions(task_id: str = "t1") -> list[dict]:
+    return [
+        {
+            "name": "ask_creator",
+            "args": {"questions": [{"question": "A or B?"}], "task_id": task_id},
+        }
+    ]
+
+
+def test_store_dual_writes_and_resolves(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    repo = _hitl_repo(tmp_path)
+    store = HitlPendingStore(repo=repo)
+    ctx = SimpleNamespace(
+        thread_id="thr-1",
+        agent_id="team-01",
+        user_id=1,
+        session_key="team-01:dashboard:1:dm",
+        channel_type="dashboard",
+    )
+    record = HitlChannelCoordinator(store).register_from_request(
+        {"action_requests": _ask_actions("t1")}, ctx=ctx
+    )
+    assert record.row_pk is not None
+    rows = repo.list_pending()
+    assert len(rows) == 1
+    assert rows[0].task_id == "t1"
+    assert rows[0].kind == "ask"
+    assert rows[0].payload["agent_id"] == "team-01"
+    assert rows[0].payload["pending_id"] == record.pending_id
+
+    store.mark_resolved(record.pending_id, "approved")
+    assert repo.list_pending() == []
+    row = repo.get(record.row_pk)
+    assert row is not None and row.status == "approved"
+
+
+def test_store_register_dedup_creates_one_row(tmp_path) -> None:
+    store = HitlPendingStore(repo=_hitl_repo(tmp_path))
+    kwargs = {
+        "thread_id": "thr-1",
+        "agent_id": "team-01",
+        "user_id": 1,
+        "session_key": "team-01:dashboard:1:dm",
+        "channel_type": "dashboard",
+        "action_requests": _ask_actions("t1"),
+        "review_configs": None,
+    }
+    first = store.register(**kwargs)
+    again = store.register(**kwargs)
+    assert again.pending_id == first.pending_id
+    assert len(store.repo.list_pending()) == 1  # type: ignore[union-attr]
+
+
+def test_store_boot_recovery_rehydrates_pending(tmp_path) -> None:
+    repo = _hitl_repo(tmp_path)
+    row = repo.create(
+        session_key="team-01:dashboard:1:dm",
+        thread_id="thr-9",
+        kind="ask",
+        payload={
+            "agent_id": "team-01",
+            "user_id": 1,
+            "channel_type": "dashboard",
+            "action_requests": _ask_actions("t1"),
+        },
+        created_by_agent="team-01",
+        task_id="t1",
+    )
+
+    store = HitlPendingStore(repo=repo)
+    store.load_persisted()
+    record = store.resolve_pending_for_thread("thr-9", agent_id="team-01", user_id=1)
+    assert record is not None
+    assert record.task_id == "t1"
+    assert record.row_pk == row.pk
+    assert record.pending_id != row.payload.get("pending_id")  # fresh nonce
+    # No duplicate rows were created by the recovery pass.
+    assert [r.pk for r in repo.list_pending()] == [row.pk]
+
+
+def test_store_boot_recovery_keeps_pending_id_answerable(tmp_path) -> None:
+    """A recovered approval must stay answerable with the id on its card.
+
+    The card projected into the thread history carries the original
+    ``pending_id``; a recovery pass that mints a fresh nonce leaves the card
+    permanently unanswerable (the resume route reports ``hitl.expired``).
+    """
+    repo = _hitl_repo(tmp_path)
+    row = repo.create(
+        session_key="k",
+        thread_id="thr-keep",
+        kind="approval",
+        payload={
+            "pending_id": "orig-1",
+            "agent_id": "a1",
+            "user_id": 1,
+            "action_requests": _ask_actions("t1"),
+        },
+        created_by_agent="a1",
+        task_id="t1",
+    )
+
+    store = HitlPendingStore(repo=repo)
+    store.load_persisted()
+
+    # The id the card carries must still resolve to a live record.
+    record = store.resolve_pending_for_thread(
+        "thr-keep", agent_id="a1", user_id=1, pending_id="orig-1"
+    )
+    assert record is not None
+    assert record.pending_id == "orig-1"
+    assert record.row_pk == row.pk
+
+
+def test_store_boot_recovery_expires_stale_rows(tmp_path) -> None:
+    repo = _hitl_repo(tmp_path)
+    row = repo.create(
+        session_key="k",
+        thread_id="thr-old",
+        kind="approval",
+        payload={"agent_id": "a1", "user_id": 1, "action_requests": []},
+    )
+    with repo._db.connect() as conn:  # noqa: SLF001
+        conn.execute(
+            "UPDATE hitl_pending SET created_at = ? WHERE id = ?",
+            (1, row.pk),
+        )
+
+    store = HitlPendingStore(repo=repo, ttl_seconds=30 * 60)
+    store.load_persisted()
+    assert store.resolve_pending_for_thread("thr-old", agent_id="a1", user_id=1) is None
+    assert repo.list_pending() == []
+    stale = repo.get(row.pk)
+    assert stale is not None and stale.status == "expired"
+
+
+def test_store_load_persisted_noop_without_repo(tmp_path) -> None:
+    store = HitlPendingStore()
+    store.load_persisted()  # must not raise
+    assert store._records == {}
+
+
+def test_hitl_store_expire_for_task_only_matching_pauses() -> None:
+    store = HitlPendingStore()
+    first = store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="dashboard",
+        action_requests=[{"name": "ask_creator", "args": {"task_id": "t1"}}],
+        review_configs=None,
+    )
+    second = store.register(
+        thread_id="thr2",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk2",
+        channel_type="dashboard",
+        action_requests=[{"name": "ask_creator", "args": {"task_id": "t2"}}],
+        review_configs=None,
+    )
+
+    assert store.expire_for_task("t1") == 1
+    assert first.status == "expired"
+    assert second.status == "pending"
+    assert store.resolve_pending_for_thread("thr2", agent_id="agent1") is not None
+
+
+def test_hitl_store_attach_task_links_pause() -> None:
+    store = HitlPendingStore()
+    record = store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="dashboard",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    assert record.task_id is None
+    store.attach_task(record.pending_id, "t1")
+    assert record.task_id == "t1"
+    assert store.expire_for_task("t1") == 1
+
+
+def test_concurrent_creates_bind_their_own_row(tmp_path) -> None:
+    """Each inserted pause must own its primary key.
+
+    The old code read ``SELECT MAX(id)`` *after* the insert, outside its
+    transaction, so a concurrent register could bind this record to another
+    row's pk: resolving one pause resolved the other and the loser stayed
+    pending forever.
+
+    Caveat: SQLite's ``BEGIN IMMEDIATE`` serialises the write transactions,
+    so this test cannot reliably interleave two ``create`` calls and does not
+    by itself prove the fix — the race is real under PostgreSQL with a
+    connection pool, where the post-insert SELECT is not ordered against the
+    other connection's INSERT. ``RETURNING id`` removes the window entirely;
+    that is the actual guarantee.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import SqlitePool
+    from octop.infra.db.repos.hitl import HitlPendingRepo
+
+    path = tmp_path / "hitl.db"
+    run_migrations(SqlitePool(path))
+    # One connection per writer: a shared pool would serialise them and hide
+    # the interleaving this test exists to catch.
+    repos = [HitlPendingRepo(SqlitePool(path)) for _ in range(4)]
+
+    def _create(i: int) -> tuple[int, object]:
+        return i, repos[i].create(
+            session_key=f"s{i}",
+            thread_id=f"t{i}",
+            kind="approval",
+            payload={"n": i},
+        )
+
+    for round_no in range(8):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(_create, range(4)))
+        for i, row in results:
+            assert row.session_key == f"s{i}", f"round {round_no}: row {i} bound a foreign pk"
+            assert row.thread_id == f"t{i}", f"round {round_no}: row {i} bound a foreign pk"
+
+
+def _event_text(events: list[MessageEvent]) -> str:
+    return "".join(
+        c.text for e in events if e.content for c in e.content if isinstance(c, TextContent)
+    )
+
+
+def _approval_ctx() -> MagicMock:
+    ctx = MagicMock()
+    ctx.session_key = "sk1"
+    ctx.agent_id = "agent1"
+    ctx.user_id = 1
+    ctx.channel_type = "feishu"
+    ctx.thread_registry = MagicMock()
+    return ctx
+
+
+@pytest.mark.asyncio
+async def test_utterance_approves_latest_pending_only() -> None:
+    from octop.infra.gateway.hitl.phrases import ApprovalUtterance
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    older = store.register(
+        thread_id="thr-old",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "write_file", "args": {}}],
+        review_configs=None,
+        resume_agent_id="member",
+    )
+    older.created_at = time.time()
+    latest = store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    latest.created_at = time.time() + 1
+
+    async def _resume(*_args: object, **_kwargs: object):
+        yield {"type": "token", "content": "done", "node": "agent"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    events: list[MessageEvent] = []
+    async for ev in coordinator.iter_utterance_resolution(
+        ApprovalUtterance(kind="once"),
+        _approval_ctx(),
+        agent_manager=agent_manager,
+        locale="zh",
+    ):
+        events.append(ev)
+
+    assert "已批准" in _event_text(events)
+    assert "done" in _event_text(events)
+    assert store.get(latest.pending_id) is not None
+    assert store.get(latest.pending_id).status == "approved"  # type: ignore[union-attr]
+    assert store.get(older.pending_id) is not None
+    assert store.get(older.pending_id).status == "pending"  # type: ignore[union-attr]
+    assert coordinator.session_policies.get("thr1").mode == "ask"
+
+
+@pytest.mark.asyncio
+async def test_utterance_allow_tool_and_allow_all_stick() -> None:
+    from octop.infra.gateway.hitl.phrases import ApprovalUtterance
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}, {"name": "write_file", "args": {}}],
+        review_configs=None,
+    )
+
+    async def _resume(*_args: object, **_kwargs: object):
+        yield {"type": "token", "content": "done", "node": "agent"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    async for _ in coordinator.iter_utterance_resolution(
+        ApprovalUtterance(kind="tool"),
+        _approval_ctx(),
+        agent_manager=agent_manager,
+        locale="en",
+    ):
+        pass
+    policy = coordinator.session_policies.get("thr1")
+    assert policy.mode == "allow_tools"
+    assert policy.tools == ("execute", "write_file")
+
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    events: list[MessageEvent] = []
+    async for ev in coordinator.iter_utterance_resolution(
+        ApprovalUtterance(kind="all"),
+        _approval_ctx(),
+        agent_manager=agent_manager,
+        locale="en",
+    ):
+        events.append(ev)
+    assert coordinator.session_policies.get("thr1").mode == "allow_all"
+    assert "Later tool approvals" in _event_text(events)
+
+
+@pytest.mark.asyncio
+async def test_utterance_allow_all_skips_followup_tool_but_not_question() -> None:
+    from octop.infra.gateway.hitl.phrases import ApprovalUtterance
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    calls = {"n": 0}
+
+    async def _resume(*_args: object, **_kwargs: object):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield {
+                "type": "hitl_required",
+                "request": {"action_requests": [{"name": "execute", "args": {"command": "ls"}}]},
+            }
+            return
+        yield {"type": "token", "content": "done", "node": "agent"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    events: list[MessageEvent] = []
+    async for ev in coordinator.iter_utterance_resolution(
+        ApprovalUtterance(kind="all"),
+        _approval_ctx(),
+        agent_manager=agent_manager,
+        locale="en",
+    ):
+        events.append(ev)
+    text = _event_text(events)
+    assert "done" in text
+    assert "Tool approval required" not in text
+    assert calls["n"] == 2
+
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+
+    async def _ask(*_args: object, **_kwargs: object):
+        yield {
+            "type": "hitl_required",
+            "request": {
+                "action_requests": [
+                    {
+                        "name": "ask_user_question",
+                        "args": {"questions": [{"question": "Which DB?"}]},
+                    }
+                ]
+            },
+        }
+
+    agent_manager.resume_hitl = _ask
+    events = []
+    async for ev in coordinator.iter_utterance_resolution(
+        ApprovalUtterance(kind="once"),
+        _approval_ctx(),
+        agent_manager=agent_manager,
+        locale="en",
+    ):
+        events.append(ev)
+    assert "Which DB?" in _event_text(events)
+
+
+def test_owned_tool_approval_ignores_other_user_and_questions() -> None:
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    assert coordinator.owned_tool_approval("sk1", agent_id="agent1", user_id=1) is None
+    assert coordinator.owned_tool_approval("sk1", agent_id="agent1", user_id=7) is not None
+
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[
+            {"name": "ask_user_question", "args": {"questions": [{"question": "Which?"}]}}
+        ],
+        review_configs=None,
+    )
+    assert coordinator.owned_tool_approval("sk1", agent_id="agent1", user_id=7) is None
+
+
+@pytest.mark.asyncio
+async def test_im_phrase_approves_without_slash() -> None:
+    from types import SimpleNamespace
+
+    from octop_gateway.models import ChannelSubject, InboundMessage
+
+    from octop.infra.gateway.process.processor import GlobalProcessor
+    from octop.infra.gateway.slash.dispatcher import SlashDispatcher
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    resumed: list[list[dict[str, str]]] = []
+
+    async def _resume(
+        _agent_id: str, _thread_id: str, decisions: list[dict[str, str]], **_kwargs: object
+    ):
+        resumed.append(decisions)
+        yield {"type": "token", "content": "done", "node": "agent"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    agent_manager.octop_config = SimpleNamespace(default_timezone="Asia/Shanghai")
+    thread_registry = MagicMock()
+    thread_registry.get_bound_thread_id = MagicMock(return_value="thr1")
+    processor = GlobalProcessor(
+        agent_manager=agent_manager,
+        thread_registry=thread_registry,
+        audit_repo=MagicMock(),
+        agent_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(user_id=1))),
+        user_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(locale="zh"))),
+        connector_repo=MagicMock(),
+        dispatcher=SlashDispatcher(),
+        hitl=coordinator,
+    )
+    msg = InboundMessage(
+        channel_id="c1",
+        channel_type="feishu",
+        tenant_id="agent1",
+        channel_subject=ChannelSubject(subject_id="1"),
+        content=[TextContent(text="本对话都允许")],
+        metadata={"session_key": "sk1"},
+    )
+    events: list[MessageEvent] = []
+    async for ev in processor(msg):
+        events.append(ev)
+    assert resumed == [[{"type": "approve"}]]
+    assert agent_manager.stream.called is False
+    assert coordinator.session_policies.get("thr1").mode == "allow_all"
+    assert "自动通过" in _event_text(events)
+    assert store.resolve_for_session("sk1") is None
+
+
+@pytest.mark.asyncio
+async def test_im_phrase_does_not_steal_question_answer() -> None:
+    from types import SimpleNamespace
+
+    from octop_gateway.models import ChannelSubject, InboundMessage
+
+    from octop.infra.gateway.process.processor import GlobalProcessor
+    from octop.infra.gateway.slash.dispatcher import SlashDispatcher
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[
+            {
+                "name": "ask_user_question",
+                "args": {"questions": [{"question": "用哪个库?"}]},
+            }
+        ],
+        review_configs=None,
+    )
+    resumed: list[list[dict[str, str]]] = []
+
+    async def _resume(
+        _agent_id: str, _thread_id: str, decisions: list[dict[str, str]], **_kwargs: object
+    ):
+        resumed.append(decisions)
+        yield {"type": "token", "content": "ok", "node": "agent"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    agent_manager.octop_config = SimpleNamespace(default_timezone="Asia/Shanghai")
+    thread_registry = MagicMock()
+    thread_registry.get_bound_thread_id = MagicMock(return_value="thr1")
+    processor = GlobalProcessor(
+        agent_manager=agent_manager,
+        thread_registry=thread_registry,
+        audit_repo=MagicMock(),
+        agent_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(user_id=1))),
+        user_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(locale="zh"))),
+        connector_repo=MagicMock(),
+        dispatcher=SlashDispatcher(),
+        hitl=coordinator,
+    )
+    msg = InboundMessage(
+        channel_id="c1",
+        channel_type="feishu",
+        tenant_id="agent1",
+        channel_subject=ChannelSubject(subject_id="1"),
+        content=[TextContent(text="同意")],
+        metadata={"session_key": "sk1"},
+    )
+    async for _ in processor(msg):
+        pass
+    assert resumed
+    assert resumed[0][0]["type"] == "respond"
+    assert "同意" in resumed[0][0]["message"]
+    assert coordinator.session_policies.get("thr1").mode == "ask"
+
+
+def _phrase_processor(
+    coordinator: HitlChannelCoordinator,
+    agent_manager: MagicMock,
+) -> tuple[object, MagicMock]:
+    from types import SimpleNamespace
+
+    from octop.infra.gateway.process.processor import GlobalProcessor
+    from octop.infra.gateway.slash.dispatcher import SlashDispatcher
+
+    thread_registry = MagicMock()
+    thread_registry.get_bound_thread_id = MagicMock(return_value="thr1")
+    thread_registry.get_thread = MagicMock(return_value=None)
+    processor = GlobalProcessor(
+        agent_manager=agent_manager,
+        thread_registry=thread_registry,
+        audit_repo=MagicMock(),
+        agent_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(user_id=1, kind=None))),
+        user_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(locale="zh"))),
+        connector_repo=MagicMock(),
+        dispatcher=SlashDispatcher(),
+        hitl=coordinator,
+    )
+    agent_manager.octop_config = SimpleNamespace(default_timezone="Asia/Shanghai")
+    return processor, thread_registry
+
+
+def _phrase_message(text: str) -> object:
+    from octop_gateway.models import ChannelSubject, InboundMessage
+
+    return InboundMessage(
+        channel_id="c1",
+        channel_type="feishu",
+        tenant_id="agent1",
+        channel_subject=ChannelSubject(subject_id="1"),
+        content=[TextContent(text=text)],
+        metadata={"session_key": "sk1"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_sticky_policy_rolls_back_when_resume_fails() -> None:
+    from octop.infra.gateway.hitl.phrases import ApprovalUtterance
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    coordinator.session_policies.set("thr1", {"mode": "allow_tools", "tools": ["write_file"]})
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+
+    async def _fail(*_args: object, **_kwargs: object):
+        raise RuntimeError("boom")
+        yield  # pragma: no cover
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _fail
+    async for _ in coordinator.iter_utterance_resolution(
+        ApprovalUtterance(kind="all"),
+        _approval_ctx(),
+        agent_manager=agent_manager,
+        locale="zh",
+    ):
+        pass
+    restored = coordinator.session_policies.get("thr1")
+    assert restored.mode == "allow_tools"
+    assert restored.tools == ("write_file",)
+    assert store.resolve_for_session("sk1") is not None
+
+
+@pytest.mark.asyncio
+async def test_sticky_restore_keeps_a_reset_made_during_resume() -> None:
+    from octop.infra.gateway.hitl.phrases import ApprovalUtterance
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    coordinator.session_policies.set("thr1", {"mode": "allow_all"})
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+
+    async def _fail(*_args: object, **_kwargs: object):
+        coordinator.clear_bypass(["thr1"])
+        raise RuntimeError("boom")
+        yield  # pragma: no cover
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _fail
+    async for _ in coordinator.iter_utterance_resolution(
+        ApprovalUtterance(kind="all"),
+        _approval_ctx(),
+        agent_manager=agent_manager,
+        locale="zh",
+    ):
+        pass
+    assert coordinator.session_policies.get("thr1").mode == "ask"
+
+
+@pytest.mark.asyncio
+async def test_im_approval_resume_records_turn_duration() -> None:
+    import json
+    from types import SimpleNamespace
+
+    from octop.infra.gateway.process.processor import GlobalProcessor
+    from octop.infra.gateway.slash.dispatcher import SlashDispatcher
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+
+    async def _resume(
+        _agent_id: str, _thread_id: str, _decisions: list[dict[str, str]], **_kwargs: object
+    ):
+        yield {"type": "token", "content": "done", "node": "agent"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    appended: list[list[object]] = []
+    thread_message_repo = MagicMock()
+    thread_message_repo.append_if_ready.side_effect = lambda _thread_id, inputs: appended.append(
+        list(inputs)
+    )
+    thread_registry = MagicMock()
+    thread_registry.get_bound_thread_id = MagicMock(return_value="thr1")
+    thread_registry.get_thread = MagicMock(return_value=None)
+    processor = GlobalProcessor(
+        agent_manager=agent_manager,
+        thread_registry=thread_registry,
+        audit_repo=MagicMock(),
+        agent_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(user_id=1, kind=None))),
+        user_repo=MagicMock(get=MagicMock(return_value=SimpleNamespace(locale="zh"))),
+        connector_repo=MagicMock(),
+        dispatcher=SlashDispatcher(),
+        thread_message_repo=thread_message_repo,
+        hitl=coordinator,
+    )
+    agent_manager.octop_config = SimpleNamespace(default_timezone="Asia/Shanghai")
+    _ = [event async for event in processor(_phrase_message("本对话都允许"))]
+    assert appended
+    duration = None
+    for item in appended[0]:
+        wire = json.loads(item.message_json)
+        data = wire.get("data") if isinstance(wire, dict) else None
+        extra = data.get("additional_kwargs") if isinstance(data, dict) else None
+        if isinstance(extra, dict) and isinstance(extra.get("turn_duration_ms"), int):
+            duration = extra["turn_duration_ms"]
+    assert isinstance(duration, int)
+    assert duration >= 0
+
+
+@pytest.mark.asyncio
+async def test_sticky_policy_rolls_back_when_member_job_is_gone() -> None:
+    from octop.infra.gateway.hitl.phrases import ApprovalUtterance
+
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    record = store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    record.resume_agent_id = "member"
+    record.resume_thread_id = "thr1~member"
+    coordinator.session_policies.set("thr1", {"mode": "allow_tools", "tools": ["write_file"]})
+
+    async for _ in coordinator.iter_utterance_resolution(
+        ApprovalUtterance(kind="all"),
+        _approval_ctx(),
+        agent_manager=MagicMock(),
+        locale="zh",
+        member_hitl=lambda _pending_id, _decisions: False,
+    ):
+        pass
+    restored = coordinator.session_policies.get("thr1")
+    assert restored.mode == "allow_tools"
+    assert restored.tools == ("write_file",)
+    assert coordinator.session_policies.get("thr1~member").mode == "ask"
+
+
+@pytest.mark.asyncio
+async def test_cli_phrase_approves_without_starting_a_new_turn() -> None:
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    resumed: list[list[dict[str, str]]] = []
+
+    async def _resume(
+        _agent_id: str, _thread_id: str, decisions: list[dict[str, str]], **_kwargs: object
+    ):
+        resumed.append(decisions)
+        yield {"type": "token", "content": "done", "node": "agent"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    processor, _registry = _phrase_processor(coordinator, agent_manager)
+    chunks = [chunk async for chunk in processor.iter_turn_chunks(_phrase_message("本对话都允许"))]
+    assert resumed == [[{"type": "approve"}]]
+    assert agent_manager.stream.called is False
+    assert coordinator.session_policies.get("thr1").mode == "allow_all"
+    assert store.resolve_for_session("sk1") is None
+    assert any(chunk.get("type") == "done" for chunk in chunks)
+    text = "".join(str(chunk.get("content") or "") for chunk in chunks)
+    assert "自动通过" in text
+
+
+@pytest.mark.asyncio
+async def test_reset_phrase_clears_bypass_and_leaves_pending() -> None:
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    coordinator.session_policies.set("thr1", {"mode": "allow_all"})
+    coordinator.session_policies.set("thr1~member", {"mode": "allow_all"})
+    store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    agent_manager = MagicMock()
+    processor, _registry = _phrase_processor(coordinator, agent_manager)
+    events = [ev async for ev in processor(_phrase_message("恢复每次审批"))]
+    assert agent_manager.resume_hitl.called is False
+    assert agent_manager.stream.called is False
+    assert coordinator.session_policies.get("thr1").mode == "ask"
+    assert coordinator.session_policies.get("thr1~member").mode == "ask"
+    assert store.resolve_for_session("sk1") is not None
+    assert "当前这条" in _event_text(events)
+
+
+@pytest.mark.asyncio
+async def test_reset_phrase_without_pending_clears_bypass() -> None:
+    coordinator = HitlChannelCoordinator()
+    coordinator.session_policies.set("thr1", {"mode": "allow_all"})
+    agent_manager = MagicMock()
+    processor, _registry = _phrase_processor(coordinator, agent_manager)
+    events = [ev async for ev in processor(_phrase_message("ask again"))]
+    assert agent_manager.stream.called is False
+    assert coordinator.session_policies.get("thr1").mode == "ask"
+    assert "已恢复为每次审批" in _event_text(events)
+
+
+@pytest.mark.asyncio
+async def test_guard_approval_is_never_auto_approved() -> None:
+    """A security (command-guard) approval must reach the human in an allow-all chat."""
+    from octop.infra.agents.security.hitl_session import (
+        HitlSessionPolicy,
+        HitlSessionPolicyStore,
+    )
+    from octop.infra.gateway.hitl.coordinator import iter_with_session_auto_approve
+
+    policies = HitlSessionPolicyStore()
+    policies.set("thr-a", HitlSessionPolicy(mode="allow_all"))
+    resumed: list[list[dict[str, object]]] = []
+
+    async def first_turn():
+        yield {
+            "type": "hitl_required",
+            "request": {
+                "action_requests": [
+                    {
+                        "name": "execute",
+                        "args": {"command": "systemctl restart svc"},
+                        "description": (
+                            "Tool call requires approval (command guard detected risky parameters)."
+                        ),
+                    }
+                ],
+                "review_configs": [
+                    {"action_name": "execute", "allowed_decisions": ["approve", "reject"]}
+                ],
+            },
+        }
+
+    async def resume(decisions: list[dict[str, object]]):
+        resumed.append(decisions)
+        yield {"type": "token", "content": "should-not-happen"}
+
+    chunks = [
+        chunk
+        async for chunk in iter_with_session_auto_approve(
+            first_turn(),
+            thread_id="thr-a",
+            policies=policies,
+            resume=resume,
+        )
+    ]
+    assert [chunk.get("type") for chunk in chunks] == ["hitl_required"]
+    assert resumed == []

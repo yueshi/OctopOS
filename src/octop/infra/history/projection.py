@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from langchain_core.messages import AIMessage, convert_to_messages, message_to_dict
@@ -21,9 +22,84 @@ from octop.infra.gateway.process.message_keys import (
 
 _USER_ROLES = frozenset({"human", "user"})
 _ASSISTANT_ROLES = frozenset({"ai", "assistant"})
+_TURN_DURATION_KEY = "turn_duration_ms"
+_UTF16_SURROGATE = re.compile(r"[\ud800-\udfff]")
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+def _repair_surrogates(text: str) -> str:
+    """Rejoin split surrogate pairs and replace unpaired halves with U+FFFD."""
+    if _UTF16_SURROGATE.search(text) is None:
+        return text
+    return text.encode("utf-16-le", errors="surrogatepass").decode("utf-16-le", errors="replace")
+
+
+def _compact(text: str) -> str:
+    return "".join(text.split())
+
+
+def _assistant_visible(text: str) -> str:
+    """Spoken text, without the reasoning block stored beside it."""
+    return _THINK_BLOCK.sub(" ", text)
+
+
+def _stamp_duration(items: list[ThreadMessageInput], duration_ms: int) -> list[ThreadMessageInput]:
+    """Put the turn wall time on the last assistant reply in this projection."""
+    fallback: int | None = None
+    for index in range(len(items) - 1, -1, -1):
+        item = items[index]
+        if item.role not in _ASSISTANT_ROLES:
+            continue
+        try:
+            wire = json.loads(item.message_json)
+        except json.JSONDecodeError:
+            return items
+        data = wire.get("data") if isinstance(wire, dict) else None
+        if not isinstance(data, dict):
+            return items
+        if data.get("tool_calls"):
+            if fallback is None:
+                fallback = index
+            continue
+        fallback = index
+        break
+    if fallback is None:
+        return items
+    item = items[fallback]
+    wire = json.loads(item.message_json)
+    data = wire["data"]
+    extra = data.get("additional_kwargs")
+    if not isinstance(extra, dict):
+        extra = {}
+        data["additional_kwargs"] = extra
+    extra[_TURN_DURATION_KEY] = duration_ms
+    items[fallback] = replace(
+        item,
+        message_json=json.dumps(wire, ensure_ascii=False, default=str),
+    )
+    return items
+
+
+# deepagents ``read_file`` on an image or video answers with a ToolMessage plus a
+# synthetic HumanMessage carrying the media for the model. That message is not
+# the user speaking: it must not start a turn or show up as a user bubble.
+_TOOL_MEDIA_SOURCES = frozenset({"read_file_media"})
+_TOOL_MEDIA_ROLE = "tool_media"
+
+
+def _is_tool_media(message: Any) -> bool:
+    if isinstance(message, dict):
+        inner = message.get("data")
+        data: dict[str, Any] = inner if isinstance(inner, dict) else message
+        extra = data.get("additional_kwargs")
+    else:
+        extra = getattr(message, "additional_kwargs", None)
+    return isinstance(extra, dict) and extra.get("lc_source") in _TOOL_MEDIA_SOURCES
 
 
 def _role(message: Any) -> str:
+    if _is_tool_media(message):
+        return _TOOL_MEDIA_ROLE
     if isinstance(message, dict):
         return str(message.get("role") or message.get("type") or "").lower()
     return str(getattr(message, "type", None) or getattr(message, "role", "")).lower()
@@ -67,13 +143,16 @@ def message_input(message: Any) -> ThreadMessageInput | None:
         converted = _convert_message(message)
         wire = message_to_dict(converted)
         role = _role(converted)
-        if role in ("", "system"):
+        if role in ("", "system", _TOOL_MEDIA_ROLE):
             return None
         ts_ms = checkpoint_ts_ms(converted)
+        # Repair after assembly so paired halves from different deltas survive
+        # as one character and the projected JSON can be stored as UTF-8.
+        message_json = _repair_surrogates(json.dumps(wire, ensure_ascii=False, default=str))
         return ThreadMessageInput(
             message_id=str(getattr(converted, "id", "") or "") or None,
             role=role,
-            message_json=json.dumps(wire, ensure_ascii=False, default=str),
+            message_json=message_json,
             created_at=(ts_ms // 1000) if ts_ms is not None else now_ts(),
         )
     except Exception:
@@ -151,16 +230,39 @@ def _wire_text(item: ThreadMessageInput) -> str:
     return ""
 
 
+# A runaway stream (or a provider echoing its own prompt) must not grow one
+# history row to hundreds of KB. Keep the most recent slice, which is what the
+# user was actually waiting for.
+MAX_STREAM_TEXT_CHARS = 32_000
+MAX_STREAM_REASONING_CHARS = 32_000
+
+
+def _clip_stream(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return "… (truncated)\n" + text[-limit:]
+
+
 @dataclass
 class TurnHistoryTracker:
     """Keep only the current user turn from replay-prone state chunks."""
 
     seed_messages: list[Any] = field(default_factory=list)
+    # Set by the turn recorder before ``inputs`` is read. Complete turns trust
+    # the checkpoint; only interrupted turns need the synthetic stream row.
+    completed: bool = False
+    started_at_ms: int = field(default_factory=lambda: int(time.time() * 1000), init=False)
     _state_messages: list[Any] = field(default_factory=list, init=False)
     _stream_text: str = field(default="", init=False)
     _reasoning_text: str = field(default="", init=False)
     _error_message: str = field(default="", init=False)
     _error_code: str | None = field(default=None, init=False)
+    _turn_duration_ms: int | None = field(default=None, init=False)
+
+    def note_turn_duration(self, duration_ms: int) -> None:
+        if duration_ms < 0:
+            return
+        self._turn_duration_ms = int(duration_ms)
 
     @classmethod
     def from_request(cls, request: dict[str, Any]) -> TurnHistoryTracker:
@@ -199,10 +301,22 @@ class TurnHistoryTracker:
     def _stream_message(self) -> ThreadMessageInput | None:
         if not self._stream_text and not self._reasoning_text:
             return None
+        content = _clip_stream(self._stream_text, MAX_STREAM_TEXT_CHARS)
         extra: dict[str, Any] = {}
         if self._reasoning_text:
-            extra["reasoning_content"] = self._reasoning_text
-        return live_message_input(AIMessage(content=self._stream_text, additional_kwargs=extra))
+            extra["reasoning_content"] = _clip_stream(
+                self._reasoning_text, MAX_STREAM_REASONING_CHARS
+            )
+        digest = hashlib.sha256(f"{self.started_at_ms}:{self._stream_text}".encode()).hexdigest()[
+            :32
+        ]
+        return live_message_input(
+            AIMessage(
+                content=content,
+                id=f"stream:{digest}",
+                additional_kwargs=extra,
+            )
+        )
 
     def _error_input(self) -> ThreadMessageInput | None:
         if not self._error_message:
@@ -213,12 +327,31 @@ class TurnHistoryTracker:
         return live_message_input(AIMessage(content=self._error_message, additional_kwargs=extra))
 
     def _inputs_cover_stream(self, items: list[ThreadMessageInput]) -> bool:
-        if not self._stream_text:
+        """True when the streamed tokens are already in the checkpoint messages.
+
+        A host turn speaks once, calls a tool, then speaks again. No single
+        assistant row contains the whole stream, so appending it would store
+        a second copy of the same reply.
+        """
+        stream_text = _repair_surrogates(self._stream_text)
+        stream = _compact(stream_text)
+        if not stream:
             return False
-        return any(
-            item.role in _ASSISTANT_ROLES and self._stream_text in _wire_text(item)
-            for item in items
-        )
+        visible: list[str] = []
+        for item in items:
+            if item.role not in _ASSISTANT_ROLES:
+                continue
+            text = _wire_text(item)
+            if stream_text in text:
+                return True
+            piece = _compact(_assistant_visible(text))
+            if piece:
+                visible.append(piece)
+                # The checkpoint row may hold only the last preamble while the
+                # raw stream concatenated every round; a suffix still covers it.
+                if stream.endswith(piece):
+                    return True
+        return bool(visible) and stream in "".join(visible)
 
     @property
     def inputs(self) -> list[ThreadMessageInput]:
@@ -230,11 +363,21 @@ class TurnHistoryTracker:
             source,
             dedupe_missing_ids=True,
         )
-        if not self._inputs_cover_stream(items):
-            streamed = self._stream_message()
-            if streamed is not None:
-                items.append(streamed)
+        has_state_answer = any(
+            item.role in _ASSISTANT_ROLES and _wire_text(item).strip() for item in items
+        )
+        if self.completed and has_state_answer:
+            # The checkpoint is authoritative for a finished turn. The raw
+            # stream may include preambles or replay text the state already
+            # represents; appending it duplicated the answer and its thinking.
+            streamed = None
+        else:
+            streamed = None if self._inputs_cover_stream(items) else self._stream_message()
+        if streamed is not None:
+            items.append(streamed)
         error = self._error_input()
         if error is not None:
             items.append(error)
+        if isinstance(self._turn_duration_ms, int):
+            items = _stamp_duration(items, self._turn_duration_ms)
         return items

@@ -18,8 +18,9 @@ import pytest
 
 from octop.config import OctopConfig
 from octop.i18n.domains.agents import NO_MODELS_CONFIGURED, format_agent_start_error
-from octop.infra.agents.experts.catalog import default_library_root
-from octop.infra.agents.manager import AgentManager, _memory_extract_settings
+from octop.infra.agents.manager import AgentManager, _memory_extract_settings, is_state_replay_chunk
+from octop.infra.apps.prompt import light_app_system_prompt
+from octop.infra.apps.tools import APP_TOOL_NAMES
 from octop.infra.backend.resolver import default_agent_backend_spec
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
@@ -52,7 +53,11 @@ def _expected_default_backend(manager: AgentManager, agent_id: str) -> dict[str,
 
 
 @pytest.fixture
-def manager(tmp_path: Path) -> AgentManager:
+def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentManager:
+    from octop_harness.plugins.registry import PluginRegistry
+
+    # Other test modules can leave tools in the process-wide plugin registry.
+    monkeypatch.setattr(PluginRegistry, "_instance", None)
     paths = PathLayout(tmp_path / ".octop")
     paths.ensure_root()
     db = SqlitePool(paths.db)
@@ -256,7 +261,25 @@ def test_apply_team_host_config_forces_async_ask_agent(manager: AgentManager) ->
     assert "ask_agent" not in disabled
     assert "agent_list" not in disabled
     assert out.bootstrap_enabled is False
+    if hasattr(out, "todos_enabled"):
+        assert out.todos_enabled is False
     assert "Host dispatch" in (out.system_prompt or "") or "主持人调度" in (out.system_prompt or "")
+
+
+def test_apply_team_host_config_registers_ask_creator_interrupt(
+    manager: AgentManager,
+) -> None:
+    """ask_creator rides the interrupt channel respond-only, always on for hosts."""
+    from dataclasses import replace as dc_replace
+
+    from octop_harness.config import HarnessAgentConfig
+
+    manager._teams.member_ids = MagicMock(return_value=["mem-a"])  # type: ignore[method-assign]
+    cfg = HarnessAgentConfig(workspace_dir=manager.paths.ensure_agent_workspace("host"))
+    out = manager._apply_team_host_config(cfg, dc_replace(_row(agent_id="host"), kind="team"))
+    entry = (getattr(out, "interrupt_on", None) or {}).get("ask_creator")
+    assert entry is not None
+    assert entry["allowed_decisions"] == ["respond"]
 
 
 def test_apply_expert_config_forces_sync_ask_agent(manager: AgentManager) -> None:
@@ -414,6 +437,77 @@ async def test_install_team_host_dispatch_stream_skips_unknown_job_id(
 
 
 @pytest.mark.asyncio
+async def test_invoke_peer_followup_prefers_streamed_answer(manager: AgentManager) -> None:
+    from dataclasses import replace as dc_replace
+
+    from langchain_core.messages import AIMessage
+    from octop_harness.messages import extract_call_response
+
+    seen: dict[str, object] = {}
+
+    async def build_peer_request(
+        *,
+        from_agent_id: str,
+        to_agent_id: str,
+        message: str,
+        user_id: str | int,
+        source: str,
+        source_thread_id: str | None,
+        source_session_key: str | None,
+    ) -> SimpleNamespace:
+        return SimpleNamespace(thread_id="t~child")
+
+    async def stream_peer(
+        request: object,
+        *,
+        room_thread_id: str,
+        speaker_id: str,
+    ) -> dict[str, object]:
+        del request, room_thread_id, speaker_id
+        return {
+            "messages": [AIMessage(content="checkpoint fragment")],
+            "stream_text": "live conclusion",
+            "team_live_streamed": True,
+        }
+
+    async def after_peer(call: object, thread_id: str, payload: dict[str, object]) -> None:
+        del call, thread_id
+        seen["fan_in"] = payload["messages"]
+
+    team = MagicMock()
+    team.enabled = True
+    team.call_peer = AsyncMock()
+    team.submit_peer = MagicMock()
+    team._invoke_peer = AsyncMock()
+    team._build_peer_request = build_peer_request
+    team._enrich_request = None
+    team._after_peer = after_peer
+    manager._harness_manager = SimpleNamespace(team=team)
+    manager._team_processor = SimpleNamespace(
+        take_team_peer_prompt=MagicMock(return_value=None),
+        stream_team_peer_to_room=stream_peer,
+    )
+    manager.get_row = MagicMock(  # type: ignore[method-assign]
+        return_value=dc_replace(_row(agent_id="host"), kind="team")
+    )
+    manager._install_team_host_dispatch()
+    _request, payload = await team._invoke_peer(
+        from_agent_id="host",
+        to_agent_id="child",
+        message="go",
+        user_id=1,
+        source="inbox",
+        source_thread_id="t",
+        source_session_key="sk",
+        job_id="job-1",
+    )
+    fan_in = seen["fan_in"]
+    assert isinstance(fan_in, list)
+    assert fan_in[0].content == "checkpoint fragment"
+    assert extract_call_response(payload) == "live conclusion"
+
+
+@pytest.mark.asyncio
 async def test_install_async_dispatch_streams_non_team_inbox(manager: AgentManager) -> None:
     seen: dict[str, object] = {}
 
@@ -495,10 +589,11 @@ async def test_install_team_host_enrich_uses_host_assignment(manager: AgentManag
     manager._install_team_host_dispatch()
     req = SimpleNamespace(thread_id="t~child", messages="我最近总失眠")
     out = await team._enrich_request("child", req)
-    assert isinstance(out.messages[0], SystemMessage)
-    assert isinstance(out.messages[1], HumanMessage)
-    assert out.messages[1].content == "请给出可执行的睡眠建议，聚焦作息而不是诊断"
-    assert "团队派工" in out.messages[0].content
+    assert not any(isinstance(m, SystemMessage) for m in out.messages)
+    assert len(out.messages) == 1
+    assert isinstance(out.messages[0], HumanMessage)
+    assert out.messages[0].content == "请给出可执行的睡眠建议，聚焦作息而不是诊断"
+    assert "团队派工" in out.configurable["octop_team_dispatch_briefing"]
 
 
 @pytest.mark.asyncio
@@ -627,6 +722,39 @@ def test_format_agent_start_error_no_enabled_models_message() -> None:
 def test_format_agent_start_error_unknown_passthrough() -> None:
     exc = RuntimeError("disk full")
     assert format_agent_start_error(exc) == "disk full"
+
+
+@pytest.mark.parametrize("key", ["memory_capture_enabled", "memory_recall_inject_enabled"])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_memory_runtime_switches_reach_harness_config(
+    manager: AgentManager, key: str, enabled: bool
+) -> None:
+    memory = {key: enabled}
+    assert _memory_extract_settings({"memory": memory}) == memory
+    cfg = manager._build_harness_config(_row(config_json=json.dumps({"memory": memory})))
+    assert getattr(cfg, key) is enabled
+
+
+@pytest.mark.parametrize("key", ["memory_capture_enabled", "memory_recall_inject_enabled"])
+@pytest.mark.parametrize("value", [None, "false", 0, 1])
+def test_memory_runtime_switches_ignore_non_booleans(key: str, value: Any) -> None:
+    assert _memory_extract_settings({"memory": {key: value}}) == {}
+
+
+def test_memory_runtime_switches_skip_unsupported_harness_fields() -> None:
+    memory = {"memory_capture_enabled": False, "memory_recall_inject_enabled": False}
+    assert _memory_extract_settings({"memory": memory}, supported_fields=frozenset()) == {}
+
+
+def test_memory_runtime_switches_advertise_only_supported_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.agents import manager as module
+
+    monkeypatch.setattr(
+        module, "_HARNESS_AGENT_CONFIG_FIELDS", frozenset({"memory_capture_enabled"})
+    )
+    assert module.memory_extract_supported_options() == ["memory_capture_enabled"]
 
 
 def test_memory_extract_settings_supports_legacy_harness(caplog: pytest.LogCaptureFixture) -> None:
@@ -884,18 +1012,129 @@ def test_build_harness_config_includes_cronjob_tools_when_cron_manager_set(
         "cronjob_delete",
         "cronjob_run_now",
         "search_knowledge",
+        "octop_api",
+        "app_inspect_file",
+        "app_propose_plan",
+        "app_get_plan",
+        "app_cancel_plan",
+        "app_list",
+        "app_list_bindings",
+        "app_add_service",
+        "app_list_services",
+        "app_remove_service",
+        "app_open",
+        "app_share_link",
+        "app_create",
+        "app_create_from_template",
+        "app_add_table",
+        "app_update_schema",
+        "app_alter_schema",
+        "app_set_table_visibility",
+        "app_set_capabilities",
+        "app_write_html",
+        "app_read_data",
+        "app_append_row",
+        "app_update_row",
+        "app_delete_row",
+        "app_import_rows",
+        "app_save_asset",
+        "app_set_preview",
+        "app_integration_list",
+        "app_integration_health",
+        "app_integration_trace",
+        "app_integration_create_ingress",
+        "app_integration_update_ingress",
+        "app_integration_delete_ingress",
+        "app_integration_test_ingress",
+        "app_integration_create_webhook",
+        "app_integration_update_webhook",
+        "app_integration_delete_webhook",
+        "app_integration_test_webhook",
+        "app_delete",
+        "app_run_task",
+        "app_get_task",
+        "app_list_tasks",
+        "app_cancel_task",
     }
 
 
 def test_build_harness_config_includes_search_knowledge_without_cron(
     manager: AgentManager,
 ) -> None:
+    from octop.infra.agents.middleware.channel_context import ChannelContextMiddleware
     from octop.infra.knowledge.hint import KnowledgeSearchHintMiddleware
 
     cfg = manager._build_harness_config(_row(agent_id="AGT001"))
     assert cfg.tools is not None
-    assert {t.name for t in cfg.tools} == {"search_knowledge"}
+    assert {t.name for t in cfg.tools} == {
+        "search_knowledge",
+        "octop_api",
+        "app_inspect_file",
+        "app_propose_plan",
+        "app_get_plan",
+        "app_cancel_plan",
+        "app_list",
+        "app_list_bindings",
+        "app_add_service",
+        "app_list_services",
+        "app_remove_service",
+        "app_open",
+        "app_share_link",
+        "app_create",
+        "app_create_from_template",
+        "app_add_table",
+        "app_update_schema",
+        "app_alter_schema",
+        "app_set_table_visibility",
+        "app_set_capabilities",
+        "app_write_html",
+        "app_read_data",
+        "app_append_row",
+        "app_update_row",
+        "app_delete_row",
+        "app_import_rows",
+        "app_save_asset",
+        "app_set_preview",
+        "app_integration_list",
+        "app_integration_health",
+        "app_integration_trace",
+        "app_integration_create_ingress",
+        "app_integration_update_ingress",
+        "app_integration_delete_ingress",
+        "app_integration_test_ingress",
+        "app_integration_create_webhook",
+        "app_integration_update_webhook",
+        "app_integration_delete_webhook",
+        "app_integration_test_webhook",
+        "app_delete",
+        "app_run_task",
+        "app_get_task",
+        "app_list_tasks",
+        "app_cancel_task",
+    }
     assert any(isinstance(item, KnowledgeSearchHintMiddleware) for item in (cfg.middleware or []))
+    assert any(isinstance(item, ChannelContextMiddleware) for item in (cfg.middleware or []))
+
+
+def test_build_harness_config_keeps_opt_in_skills_off(manager: AgentManager) -> None:
+    default = manager._build_harness_config(_row(agent_id="AGT001"))
+    assert "office-documents" in default.skills_disabled
+
+    opted = manager._build_harness_config(
+        _row(agent_id="AGT001", config_json=json.dumps({"skills_enabled": ["office-documents"]}))
+    )
+    assert "office-documents" not in opted.skills_disabled
+
+
+def test_build_harness_config_softens_mcp_output_schema_errors(manager: AgentManager) -> None:
+    from octop.infra.agents.middleware.mcp_output_schema import (
+        McpOutputSchemaMiddleware,
+        harness_handles_mcp_tool_errors,
+    )
+
+    cfg = manager._build_harness_config(_row(agent_id="AGT001"))
+    mounted = any(isinstance(item, McpOutputSchemaMiddleware) for item in (cfg.middleware or []))
+    assert mounted is not harness_handles_mcp_tool_errors()
 
 
 def test_build_harness_config_defaults_local_shell_backend(manager: AgentManager) -> None:
@@ -968,6 +1207,34 @@ async def test_shutdown_drains_sqlite_worker_before_returning(manager: AgentMana
         else:
             await manager.shutdown()
         await asyncio.to_thread(conn._thread.join, 5)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_idle_reclaim_sweep(manager: AgentManager) -> None:
+    """The freelist scan uses the control-plane connection from a worker thread."""
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_scan() -> int:
+        entered.set()
+        assert release.wait(5)
+        return 0
+
+    manager._queue_bloated_sqlite_stores = slow_scan  # type: ignore[method-assign]
+    manager.schedule_idle_reclaim_sweep()
+    closing = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        closing = asyncio.create_task(manager.shutdown())
+        await asyncio.sleep(0.05)
+        assert not closing.done()
+        release.set()
+        await asyncio.wait_for(closing, timeout=5)
+    finally:
+        release.set()
+        if closing is not None:
+            await closing
+        else:
+            await manager.shutdown()
 
 
 def test_build_harness_config_enables_bootstrap_for_expert_template(manager: AgentManager) -> None:
@@ -1048,6 +1315,26 @@ def test_build_harness_config_keeps_memory_after_bootstrap(
     assert cfg.memory is None
 
 
+def test_build_harness_config_language_follows_owner_locale(manager: AgentManager) -> None:
+    from dataclasses import replace
+
+    user_id = manager._repos.user_repo.create(
+        username="en-owner", password_hash="x", role="user", locale="en"
+    )
+    agent_id = "AGT_LOCALE"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        user_id=user_id,
+        config_json=json.dumps({"backend": _fs_backend(ws)}),
+    )
+    assert manager._build_harness_config(row).language == "en"
+
+    missing = replace(row, user_id=None)
+    assert manager._build_harness_config(missing).language == "zh"
+
+
 def test_build_harness_config_keeps_system_prompt_after_bootstrap(
     manager: AgentManager,
 ) -> None:
@@ -1062,7 +1349,66 @@ def test_build_harness_config_keeps_system_prompt_after_bootstrap(
         config_json=json.dumps({"backend": _fs_backend(ws)}),
     )
     cfg = manager._build_harness_config(row)
+    # The light-app rules are appended to the persona, not swapped for it.
+    assert cfg.system_prompt is not None
+    assert cfg.system_prompt.startswith("MBTI persona prompt")
+    assert light_app_system_prompt("zh") in cfg.system_prompt
+
+
+def test_build_harness_config_adds_light_app_prompt_for_bootstrapped_agent(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    agent_id = "AGT_APPS"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        config_json=json.dumps({"backend": _fs_backend(ws)}),
+    )
+    cfg = manager._build_harness_config(row)
+    assert cfg.system_prompt is not None
+    assert "octopApp" in cfg.system_prompt
+
+
+def test_build_harness_config_skips_light_app_prompt_when_app_tools_disabled(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    agent_id = "AGT_NOAPP"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        system_prompt="MBTI persona prompt",
+        config_json=json.dumps(
+            {"backend": _fs_backend(ws), "tools_disabled": list(APP_TOOL_NAMES)},
+        ),
+    )
+    cfg = manager._build_harness_config(row)
     assert cfg.system_prompt == "MBTI persona prompt"
+
+
+def test_build_harness_config_keeps_light_app_prompt_when_one_app_tool_disabled(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    agent_id = "AGT_PART"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        system_prompt="MBTI persona prompt",
+        config_json=json.dumps(
+            {"backend": _fs_backend(ws), "tools_disabled": ["app_delete"]},
+        ),
+    )
+    cfg = manager._build_harness_config(row)
+    assert cfg.system_prompt is not None
+    assert light_app_system_prompt("zh") in cfg.system_prompt
 
 
 def test_bootstrap_complete_defers_graph_refresh(manager: AgentManager) -> None:
@@ -1146,10 +1492,11 @@ async def test_delete_thread_checkpoint_also_clears_configured_store(
     harness_manager = MagicMock()
     harness_manager.get_agent.return_value = MagicMock(agent=agent)
     manager._harness_manager = harness_manager
-    seen: dict[str, str] = {}
+    seen: dict[str, Any] = {}
 
     def _capture(**kwargs: Any) -> None:
         seen["thread_id"] = kwargs["thread_id"]
+        seen["reclaim"] = kwargs["reclaim"]
 
     monkeypatch.setattr(
         "octop.infra.agents.memory.thread_cleanup.delete_thread_from_agent_stores",
@@ -1160,6 +1507,28 @@ async def test_delete_thread_checkpoint_also_clears_configured_store(
 
     agent.adelete_thread.assert_awaited_once_with("thr_1")
     assert seen["thread_id"] == "thr_1"
+    assert seen["reclaim"] is True
+
+
+@pytest.mark.asyncio
+async def test_delete_thread_checkpoint_can_skip_sqlite_reclaim(
+    manager: AgentManager, monkeypatch: Any
+) -> None:
+    user_id = manager._repos.user_repo.create(username="alice", password_hash="x", role="admin")
+    manager._repos.agent_repo.create(agent_id="AGT1", user_id=user_id, name="a")
+    seen: dict[str, bool] = {}
+
+    def _capture(**kwargs: Any) -> None:
+        seen["reclaim"] = kwargs["reclaim"]
+
+    monkeypatch.setattr(
+        "octop.infra.agents.memory.thread_cleanup.delete_thread_from_agent_stores",
+        _capture,
+    )
+
+    await manager.delete_thread_checkpoint("AGT1", "thr_1", reclaim=False)
+
+    assert seen["reclaim"] is False
 
 
 @pytest.mark.asyncio
@@ -1248,6 +1617,110 @@ async def test_stream_applies_bootstrap_refresh_after_turn(manager: AgentManager
     assert chunks == [{"type": "token", "content": "hi"}]
     agent._init_graph.assert_called_once()
     assert agent_id not in manager._bootstrap_graph_refresh_pending
+
+
+@pytest.mark.parametrize(
+    ("chunk", "expected"),
+    [
+        (
+            {"type": "token", "content": "old", "node": "PatchToolCallsMiddleware.before_agent"},
+            True,
+        ),
+        (
+            {"type": "reasoning", "content": "old", "node": "PIIMiddleware[api_key].after_model"},
+            True,
+        ),
+        (
+            {
+                "type": "usage",
+                "usage": {"input_tokens": 10},
+                "node": "SummarizationMiddleware.before_model",
+            },
+            True,
+        ),
+        (
+            {
+                "type": "tool_result",
+                "messages": [],
+                "node": "PatchToolCallsMiddleware.before_agent",
+            },
+            True,
+        ),
+        ({"type": "token", "content": "new", "node": "model"}, False),
+        ({"type": "tool_result", "messages": [], "node": "tools"}, False),
+        (
+            {
+                "type": "tool_result",
+                "messages": [],
+                "node": "HumanInTheLoopMiddleware.wrap_tool_call",
+            },
+            False,
+        ),
+        ({"type": "state_update", "node": "PatchToolCallsMiddleware.before_agent"}, False),
+        ({"type": "token", "content": "x"}, False),
+        ("not-a-dict", False),
+    ],
+)
+def test_is_state_replay_chunk(chunk: Any, expected: bool) -> None:
+    assert is_state_replay_chunk(chunk) is expected
+
+
+@pytest.mark.asyncio
+async def test_stream_drops_state_replay_chunks(manager: AgentManager) -> None:
+    agent_id = "AGT_REPLAY"
+    harness_manager = MagicMock()
+    replay = {
+        "type": "token",
+        "content": "old answer",
+        "node": "PatchToolCallsMiddleware.before_agent",
+    }
+    real = {"type": "token", "content": "new answer", "node": "model"}
+    replay_usage = {
+        "type": "usage",
+        "usage": {"input_tokens": 10},
+        "node": "PatchToolCallsMiddleware.before_agent",
+    }
+    replay_tool = {
+        "type": "tool_result",
+        "messages": [],
+        "node": "PatchToolCallsMiddleware.before_agent",
+    }
+    done = {"type": "done"}
+
+    async def fake_stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        for chunk in (replay, real, replay_usage, replay_tool, done):
+            yield chunk
+
+    harness_manager.stream = fake_stream
+    manager._harness_manager = harness_manager
+
+    chunks = [chunk async for chunk in manager.stream(agent_id, {"thread_id": "thr-replay"})]
+
+    assert chunks == [real, done]
+
+
+@pytest.mark.asyncio
+async def test_resume_hitl_drops_state_replay_chunks(manager: AgentManager) -> None:
+    agent_id = "AGT_REPLAY"
+    harness_manager = MagicMock()
+    replay = {
+        "type": "token",
+        "content": "old answer",
+        "node": "PatchToolCallsMiddleware.before_agent",
+    }
+    real = {"type": "token", "content": "new answer", "node": "model"}
+    done = {"type": "done"}
+
+    async def fake_resume(*_args: Any, **_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        for chunk in (replay, real, done):
+            yield chunk
+
+    harness_manager.resume_hitl = fake_resume
+    manager._harness_manager = harness_manager
+
+    chunks = [chunk async for chunk in manager.resume_hitl(agent_id, "thr-replay", [])]
+
+    assert chunks == [real, done]
 
 
 @pytest.mark.asyncio
@@ -1470,13 +1943,18 @@ async def test_delete_stops_memory_maintenance_before_close(manager: AgentManage
 
 
 @pytest.mark.asyncio
-async def test_delete_removes_persisted_workspace_dir(
+async def test_delete_keeps_caller_workspace_and_removes_managed_dirs(
     manager: AgentManager, tmp_path: Path
 ) -> None:
+    """A workspace the caller chose stays; directories Octop allocated are removed."""
     agent_id = "AGT_DELETE_CUSTOM"
     custom = tmp_path / "custom-ws"
     custom.mkdir()
     (custom / "SOUL.md").write_text("keep", encoding="utf-8")
+    managed = manager._paths.ensure_agent_workspace(agent_id)
+    (managed / "MEMORY.md").write_text("managed", encoding="utf-8")
+    scoped = manager._paths.root / "workspaces" / agent_id
+    scoped.mkdir(parents=True)
     manager._repos.agent_repo.create(
         agent_id=agent_id,
         user_id=None,
@@ -1490,7 +1968,9 @@ async def test_delete_removes_persisted_workspace_dir(
     await manager.delete(agent_id)
 
     assert manager.get_row(agent_id) is None
-    assert not custom.exists()
+    assert (custom / "SOUL.md").read_text(encoding="utf-8") == "keep"
+    assert not managed.exists()
+    assert not scoped.exists()
 
 
 @pytest.mark.asyncio
@@ -1538,6 +2018,26 @@ def test_build_harness_config_respects_config_json_backend(manager: AgentManager
         _row(config_json=json.dumps({"backend": custom})),
     )
     assert cfg.backend == custom
+
+
+def test_cube_spec_uses_persisted_owner_and_host_connection_settings(manager: AgentManager) -> None:
+    row = _row(agent_id="cube-agent")
+    spec = {
+        "type": "cubesandbox",
+        "template": "workspace",
+        "octop_user": "another-user",
+        "octop_agent": "another-agent",
+        "api_url": "https://untrusted.example",
+        "api_key": "untrusted",
+        "lock_dsn": "untrusted",
+    }
+
+    assert manager._prepare_cube_backend(spec, row) == {
+        "type": "cubesandbox",
+        "template": "workspace",
+        "octop_user": "1",
+        "octop_agent": "cube-agent",
+    }
 
 
 def test_backend_spec_for_row_neutralizes_host_root_on_windows(
@@ -1588,11 +2088,74 @@ def test_build_harness_config_keeps_fs_permissions_for_local_shell_guard(
     assert not any(isinstance(item, FilesystemGuardMiddleware) for item in (cfg.middleware or []))
 
 
+def test_build_harness_config_denies_app_dir_writes(manager: AgentManager) -> None:
+    from octop_harness.middleware.filesystem_guard import filesystem_guard_block_reason
+
+    cfg = manager._build_harness_config(
+        _row(config_json=json.dumps({"backend": {"type": "local_shell", "virtual_mode": True}})),
+    )
+    assert cfg.permissions
+    assert filesystem_guard_block_reason(
+        cfg.permissions,
+        tool_name="write_file",
+        params={"file_path": "apps/app_abc123/app.html"},
+    )
+    assert (
+        filesystem_guard_block_reason(
+            cfg.permissions,
+            tool_name="read_file",
+            params={"file_path": "apps/app_abc123/app.html"},
+        )
+        is None
+    )
+
+
 def test_build_harness_config_without_default_model(manager: AgentManager) -> None:
     cfg = manager._build_harness_config(_row())
     assert cfg.name == "agent_01AGENT"
     assert cfg.system_prompt is None
     assert cfg.backend == _expected_default_backend(manager, "01AGENT")
+
+
+def test_build_harness_config_conditionally_requests_app_approval(
+    manager: AgentManager,
+) -> None:
+    cfg = manager._build_harness_config(_row())
+    assert cfg.interrupt_on is not None
+    # Share links are owner/admin checked and audited by the tool; the
+    # channel-bound personal link must not require a second approval.
+    assert "app_share_link" not in cfg.interrupt_on
+
+    def when(tool_name: str, args: dict[str, object]) -> bool:
+        predicate = cfg.interrupt_on[tool_name].get("when")
+        assert callable(predicate)
+        return bool(predicate(SimpleNamespace(tool_call={"name": tool_name, "args": args})))
+
+    assert when("app_set_table_visibility", {"app_id": "app_1", "public": False}) is False
+    assert when("app_set_table_visibility", {"app_id": "app_1", "public": True}) is True
+    assert (
+        when(
+            "app_integration_update_webhook",
+            {"app_id": "app_1", "webhook_id": "wh_1", "enabled": False},
+        )
+        is False
+    )
+    assert (
+        when(
+            "app_integration_update_webhook",
+            {"app_id": "app_1", "webhook_id": "wh_1", "enabled": True},
+        )
+        is True
+    )
+
+    # Owner-reversible or non-mutating tools leave the forced HITL tier.
+    for name in (
+        "app_set_capabilities",
+        "app_integration_delete_ingress",
+        "app_integration_delete_webhook",
+        "app_integration_test_webhook",
+    ):
+        assert name not in cfg.interrupt_on
 
 
 @pytest.mark.asyncio
@@ -1699,6 +2262,58 @@ def test_host_model_sdk_errors_keep_original_retry_budget(
         retry.wrap_model_call(None, handler)
     assert caught.value is error
     assert handler.call_count == cfg.model_retry_max_retries + 1
+
+
+def test_build_harness_config_applies_per_expert_retry_and_tool_cap(manager: AgentManager) -> None:
+    from langchain.agents.middleware import ModelRetryMiddleware, ToolRetryMiddleware
+
+    from octop.infra.agents.middleware.consecutive_tool_call import (
+        ConsecutiveToolCallMiddleware,
+    )
+
+    cfg = manager._build_harness_config(
+        _row(
+            config_json=json.dumps(
+                {
+                    "tool_call_run_limit": 12,
+                    "model_retry_max_retries": 4,
+                    "model_retry_initial_delay": 0.25,
+                    "tool_retry_max_retries": 1,
+                }
+            )
+        )
+    )
+    limit = next(
+        item for item in cfg.middleware or [] if isinstance(item, ConsecutiveToolCallMiddleware)
+    )
+    tool_retry = next(
+        item for item in cfg.middleware or [] if isinstance(item, ToolRetryMiddleware)
+    )
+    model_retry = next(
+        item for item in cfg.middleware or [] if isinstance(item, ModelRetryMiddleware)
+    )
+    assert limit.limit == 12
+    assert tool_retry.max_retries == 1
+    assert model_retry.max_retries == 4
+    assert model_retry.initial_delay == 0.25
+    assert not cfg.model_retry_enabled
+
+    disabled = manager._build_harness_config(
+        _row(
+            config_json=json.dumps(
+                {
+                    "tool_call_limit_enabled": False,
+                    "tool_retry_enabled": False,
+                    "model_retry_enabled": False,
+                }
+            )
+        )
+    )
+    assert not any(
+        isinstance(item, ConsecutiveToolCallMiddleware | ToolRetryMiddleware | ModelRetryMiddleware)
+        for item in (disabled.middleware or [])
+    )
+    assert not disabled.model_retry_enabled
 
 
 def test_runtime_uses_health_aware_model_failover(manager: AgentManager) -> None:
@@ -2232,17 +2847,33 @@ def test_resolve_workspace_dir_backfills_legacy_row(manager: AgentManager) -> No
 
 
 @pytest.mark.asyncio
-async def test_templated_agent_keeps_expert_soul_on_reload(manager: AgentManager) -> None:
+async def test_templated_agent_keeps_expert_soul_on_reload(
+    manager: AgentManager, tmp_path: Path
+) -> None:
     """Reload must not overwrite expert template SOUL.md with persona defaults."""
     from octop_harness import HarnessAgentManager
 
     from octop.infra.agents.experts.catalog import ExpertCatalog
     from octop.infra.agents.manager import AgentCreateSpec
 
-    catalog = ExpertCatalog(default_library_root())
+    expected_soul = "# Expert soul\n"
+    expert_dir = tmp_path / "demo"
+    expert_dir.mkdir()
+    (expert_dir / "SOUL.md").write_text(expected_soul, encoding="utf-8")
+    (expert_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "demo",
+                "label": {"zh": "演示", "en": "Demo"},
+                "description": {"zh": "", "en": ""},
+                "prompt_files": ["SOUL.md"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    catalog = ExpertCatalog(tmp_path)
     catalog.refresh()
-    ga = catalog.get("general-assistant")
-    assert ga is not None
+    assert catalog.get("demo") is not None
 
     manager._expert_catalog = catalog
     _seed_test_provider(manager)
@@ -2253,14 +2884,11 @@ async def test_templated_agent_keeps_expert_soul_on_reload(manager: AgentManager
     row = await manager.create(
         AgentCreateSpec(
             name="tpl-bot",
-            template_name="general-assistant",
+            template_name="demo",
             config=dict(_MEMORY_OFF),
         ),
     )
     agent = manager.get_agent(row.agent_id)
-    expected_soul = (default_library_root() / "general-assistant" / "SOUL.md").read_text(
-        encoding="utf-8"
-    )
     soul_text = agent.workspace.read_text("SOUL.md") or ""
     assert expected_soul.strip() in soul_text.strip()
 
@@ -2445,6 +3073,71 @@ async def test_update_config_json_cannot_move_the_workspace(
 
 
 @pytest.mark.asyncio
+async def test_update_config_json_keeps_host_root_workspace(
+    manager: AgentManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chosen host-root workspace stays put after create, even if a patch names another path."""
+    from octop.infra.agents.manager import AgentCreateSpec
+
+    monkeypatch.setattr(manager, "_schedule_reload", lambda _aid: None)
+    row = await manager.create(
+        AgentCreateSpec(
+            name="wsdir-fixed-host",
+            config={
+                **_MEMORY_OFF,
+                "backend": {"type": "local_shell", "root_dir": "/", "virtual_mode": True},
+            },
+        ),
+        defer_bootstrap=True,
+    )
+    stored = manager.get_config(row.agent_id).get("workspace_dir")
+    await manager.update_config_json(
+        row.agent_id,
+        json.dumps(
+            {**manager.get_config(row.agent_id), "workspace_dir": str(tmp_path / "elsewhere")}
+        ),
+    )
+    assert manager.get_config(row.agent_id).get("workspace_dir") == stored
+
+
+@pytest.mark.asyncio
+async def test_update_config_json_keeps_scoped_workspace(
+    manager: AgentManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scoped root keeps its workspace even if the patch names another directory."""
+    from octop.infra.agents.manager import AgentCreateSpec
+
+    monkeypatch.setattr(manager, "_schedule_reload", lambda _aid: None)
+    jail = tmp_path / "jail"
+    jail.mkdir()
+    row = await manager.create(
+        AgentCreateSpec(
+            name="wsdir-scoped",
+            config={
+                **_MEMORY_OFF,
+                "backend": {
+                    "type": "filesystem",
+                    "root_dir": str(jail),
+                    "virtual_mode": True,
+                },
+            },
+        ),
+        defer_bootstrap=True,
+    )
+    stored = manager.get_config(row.agent_id).get("workspace_dir")
+    await manager.update_config_json(
+        row.agent_id,
+        json.dumps(
+            {
+                **manager.get_config(row.agent_id),
+                "workspace_dir": str(tmp_path / "elsewhere"),
+            }
+        ),
+    )
+    assert manager.get_config(row.agent_id).get("workspace_dir") == stored
+
+
+@pytest.mark.asyncio
 async def test_internal_persist_can_still_set_the_workspace(manager: AgentManager) -> None:
     """The internal writer must keep writing ``workspace_dir`` (no over-pinning)."""
     from octop.infra.agents.manager import AgentCreateSpec
@@ -2511,7 +3204,10 @@ async def test_reload_agent_does_not_block_event_loop(
 
     ticker_task = asyncio.create_task(ticker())
     await registry.update(row.agent_id, name="block-test-v2")
-    await asyncio.wait_for(tick.wait(), timeout=1.0)
+    # Reload still builds harness config on the loop before the off-thread
+    # rebuild. Windows CI can spend several seconds there; the assertion below
+    # is what proves the rebuild itself yielded.
+    await asyncio.wait_for(tick.wait(), timeout=15.0)
     assert not rebuild_finished.is_set()
     await asyncio.wait_for(post_start_finished.wait(), timeout=1.0)
     await ticker_task
@@ -2519,7 +3215,7 @@ async def test_reload_agent_does_not_block_event_loop(
 
 def test_build_mcp_configs_registers_gateway_without_transport(manager: AgentManager) -> None:
     """Gateway connectors register a name-only placeholder; tools inject in-process."""
-    from octop.infra.connectors.builder import mcp_server_name
+    from octop.infra.connectors.builder import _harness_supports_mcp_meta_key, mcp_server_name
     from octop.infra.connectors.crypto import encrypt_credentials
     from octop.infra.utils.ulid import new_ulid
 
@@ -2547,7 +3243,12 @@ def test_build_mcp_configs_registers_gateway_without_transport(manager: AgentMan
 
     configs = manager._build_harness_config(manager.get_row(agent_id) or _row()).mcp_server_configs
     assert mcp_name in configs
-    assert configs[mcp_name] == {}
+    assert "transport" not in configs[mcp_name]
+    if _harness_supports_mcp_meta_key("display_name"):
+        assert configs[mcp_name].get("display_name") == "IMA"
+        assert "腾讯 IMA" in str(configs[mcp_name].get("server_description") or "")
+    else:
+        assert configs[mcp_name] == {}
 
 
 def test_build_mcp_configs_shared_agent_uses_connector_user_override(manager: AgentManager) -> None:
@@ -2606,6 +3307,182 @@ def test_mcp_tool_filter_uses_server_prefix(manager: AgentManager) -> None:
         active_servers=[mcp_name],
     )
     assert len(filtered) == 2
+
+
+def _seed_user(manager: AgentManager, username: str) -> int:
+    with manager._repos.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO users(username, password_hash, role, created_at) VALUES (?, ?, ?, 0)",
+            (username, "h", "user"),
+        )
+        row = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+@pytest.mark.asyncio
+async def test_prepare_chat_mcp_loads_shared_server_as_owner(
+    manager: AgentManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A viewer's catalog name loads the owner's tools under the harness short name."""
+    owner_id = _seed_user(manager, "mcp-owner")
+    viewer_id = _seed_user(manager, "mcp-viewer")
+    manager._connector_svc.put_custom_servers(
+        owner_id,
+        {
+            "doris": {
+                "transport": "streamable_http",
+                "url": "https://doris.example.com/mcp",
+                "shared": True,
+            }
+        },
+    )
+    manager._connector_svc.put_custom_servers(
+        viewer_id,
+        {
+            "doris": {
+                "transport": "streamable_http",
+                "url": "https://viewer.example.com/mcp",
+            }
+        },
+    )
+    shared_name = next(iter(manager._connector_svc.shared_custom_harness_aliases(owner_id)))
+    agent_id = manager._repos.agent_repo.create(
+        agent_id="SHAREDMCP",
+        user_id=owner_id,
+        name="shared",
+        mcp_servers='["doris"]',
+    )
+    agent = MagicMock()
+    agent._mcp_tools = []
+    agent._mcp_tool_name_set = frozenset()
+    agent.config.mcp_server_configs = {"doris": {}}
+    loaded: list[tuple[int, str]] = []
+
+    def _tool_names() -> frozenset[str]:
+        return frozenset(
+            str(getattr(tool, "name", ""))
+            for tool in agent._mcp_tools
+            if getattr(tool, "name", None)
+        )
+
+    def _append(tools: list[Any]) -> None:
+        agent._mcp_tools = list(tools) + list(agent._mcp_tools)
+        agent._mcp_tool_name_set = _tool_names()
+
+    def _replace(tools: list[Any]) -> None:
+        agent._mcp_tools = list(tools)
+        agent._mcp_tool_name_set = _tool_names()
+
+    agent.append_mcp_tools = MagicMock(side_effect=_append)
+    agent.replace_mcp_tools = MagicMock(side_effect=_replace)
+
+    async def fake_load(user_id: int, server_name: str, _spec: dict[str, Any]) -> list[Any]:
+        loaded.append((user_id, server_name))
+        tool = MagicMock()
+        tool.name = f"{server_name}_ping_{user_id}"
+        return [tool]
+
+    monkeypatch.setattr(manager, "get_agent", lambda _agent_id: agent)
+    monkeypatch.setattr(manager, "_get_or_load_mcp_tools", fake_load)
+
+    missing = await manager.prepare_chat_mcp(
+        agent_id,
+        [shared_name],
+        connector_user_id=viewer_id,
+    )
+    assert missing == []
+    assert loaded == [(owner_id, "doris")]
+    agent.append_mcp_tools.assert_called_once()
+    agent.replace_mcp_tools.assert_not_called()
+
+    # The owner's tools stay on the running expert. The viewer's own server
+    # must replace that slot instead of looking "already loaded".
+    missing_own = await manager.prepare_chat_mcp(
+        agent_id,
+        ["doris"],
+        connector_user_id=viewer_id,
+    )
+    assert missing_own == []
+    assert loaded == [(owner_id, "doris"), (viewer_id, "doris")]
+    assert agent._mcp_tool_name_set == {f"doris_ping_{viewer_id}"}
+    agent.replace_mcp_tools.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_prepare_chat_mcp_reports_failure_in_caller_name(
+    manager: AgentManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner_id = _seed_user(manager, "mcp-owner-2")
+    viewer_id = _seed_user(manager, "mcp-viewer-2")
+    manager._connector_svc.put_custom_servers(
+        owner_id,
+        {
+            "doris": {
+                "transport": "streamable_http",
+                "url": "https://doris.example.com/mcp",
+                "shared": True,
+            }
+        },
+    )
+    shared_name = next(iter(manager._connector_svc.shared_custom_harness_aliases(owner_id)))
+    agent_id = manager._repos.agent_repo.create(
+        agent_id="SHAREFAIL",
+        user_id=owner_id,
+        name="shared",
+    )
+    agent = MagicMock()
+    agent._mcp_tool_name_set = frozenset()
+    agent.config.mcp_server_configs = {}
+
+    async def fake_load(_user_id: int, _server_name: str, _spec: dict[str, Any]) -> list[Any]:
+        raise RuntimeError("mcp down")
+
+    monkeypatch.setattr(manager, "get_agent", lambda _agent_id: agent)
+    monkeypatch.setattr(manager, "_get_or_load_mcp_tools", fake_load)
+    monkeypatch.setattr(manager, "reload_connectors", AsyncMock())
+
+    missing = await manager.prepare_chat_mcp(
+        agent_id,
+        [shared_name, "notes"],
+        connector_user_id=viewer_id,
+    )
+    assert shared_name in missing
+    assert "doris" not in missing
+    assert "notes" in missing
+
+
+async def test_prepare_chat_mcp_stops_at_a_connector_that_lost_authorization(
+    manager: AgentManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = _seed_user(manager, "mcp-reauth")
+    svc = manager._connector_svc
+    svc.put_custom_servers(
+        user_id,
+        {"wiki": {"transport": "streamable_http", "url": "https://wiki.example.com/mcp"}},
+    )
+    servers = dict(svc.get_custom_servers(user_id))
+    servers["wiki"] = {**servers["wiki"], "oauth": {"required": True, "expired": True}}
+    svc._save_custom_servers(user_id, servers)
+    agent_id = manager._repos.agent_repo.create(agent_id="REAUTH", user_id=user_id, name="a")
+    agent = MagicMock()
+    # The tools are still cached on the agent from before the token lapsed.
+    agent._mcp_tool_name_set = frozenset({"wiki_search"})
+    agent._mcp_attached_user = {"wiki": user_id}
+    agent.config.mcp_server_configs = {}
+    load = AsyncMock()
+    monkeypatch.setattr(manager, "get_agent", lambda _agent_id: agent)
+    monkeypatch.setattr(manager, "_get_or_load_mcp_tools", load)
+
+    missing = await manager.prepare_chat_mcp(agent_id, ["wiki"], connector_user_id=user_id)
+
+    assert missing == ["wiki"]
+    load.assert_not_awaited()
+    blocked = await manager.connector_auth_blocked(user_id, missing)
+    assert [(b["server"], b["auth_status"]) for b in blocked] == [("wiki", "expired")]
 
 
 def test_prepare_stream_request_maps_max_iters_to_recursion_limit(
@@ -2864,3 +3741,123 @@ async def test_restore_respects_runtime_capability_and_expert_scope(
     finally:
         for row in rows:
             await manager.stop(row.agent_id)
+
+
+@pytest.mark.asyncio
+async def test_delete_refuses_while_the_agent_owns_light_apps(manager: AgentManager) -> None:
+    agent_id = "AGT_APPS"
+    manager._repos.agent_repo.create(agent_id=agent_id, user_id=None, name="apps")
+    owner_id = manager._repos.user_repo.create(username="app-owner", password_hash="h", role="user")
+    manager._repos.light_app_repo.create(
+        app_id="app_ABC123",
+        agent_id=agent_id,
+        owner_user_id=owner_id,
+        name="Tracker",
+        description="",
+    )
+    harness_manager = MagicMock()
+    harness_manager.aremove_agent = AsyncMock()
+    manager._harness_manager = harness_manager
+
+    with pytest.raises(OctopError) as exc:
+        await manager.delete(agent_id)
+    assert exc.value.code is ErrorCode.AGENT_HAS_APPS
+    assert exc.value.details["count"] == 1
+    assert manager.get_row(agent_id) is not None
+
+    # Forcing the delete goes through.
+    await manager.delete(agent_id, force=True)
+    assert manager.get_row(agent_id) is None
+
+
+def test_build_harness_config_applies_app_tool_risk_limit(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    from octop.infra.apps.tool_policy import APP_TOOL_RISKS, RISK_READ
+
+    agent_id = "AGT_READONLY_APPS"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        config_json=json.dumps(
+            {
+                "backend": _fs_backend(ws),
+                "app_tool_max_risk": "read",
+            }
+        ),
+    )
+    cfg = manager._build_harness_config(row)
+    assert cfg.tools is not None
+    app_tools = [tool for tool in cfg.tools if tool.name in APP_TOOL_RISKS]
+    assert app_tools
+    assert all(APP_TOOL_RISKS[tool.name] == RISK_READ for tool in app_tools)
+    assert "app_append_row" not in {tool.name for tool in app_tools}
+
+
+def test_hitl_resume_context_restores_weixin_session(manager: AgentManager) -> None:
+    user_id = manager._repos.user_repo.create(username="bound", password_hash="h", role="user")
+    agent_id = "AGT_BOUND"
+    manager._repos.agent_repo.create(agent_id=agent_id, user_id=user_id, name="bound-bot")
+    channel_id = "CH_BOUND"
+    manager._repos.channel_repo.create(
+        channel_id=channel_id,
+        agent_id=agent_id,
+        user_id=user_id,
+        kind="weixin",
+        name="weixin",
+        config_json=json.dumps({}),
+    )
+    session_key = f"{agent_id}:weixin:wx-bound:dm"
+    manager._repos.session_repo.upsert(
+        session_key=session_key,
+        agent_id=agent_id,
+        user_id=user_id,
+        channel_type="weixin",
+        chat_type="dm",
+        thread_id="thr_bound",
+        channel_subject_id="wx-bound",
+        channel_chat_type="dm",
+        channel_id=channel_id,
+    )
+    manager._repos.hitl_repo.create(
+        session_key=session_key,
+        thread_id="thr_bound",
+        kind="approval",
+        payload={"channel_type": "weixin", "user_id": user_id},
+    )
+
+    context = manager._hitl_resume_context("thr_bound")
+
+    assert context == {
+        "source": f"weixin/{channel_id}",
+        "session_key": session_key,
+        "chat_type": "dm",
+        "identity_verified": False,
+        "owner_verified": False,
+        "sender_user_id": None,
+        "sender_id": "wx-bound",
+        "account_key": channel_id,
+    }
+
+    # A /bind-verified owner keeps the flag across HITL resume.
+    bound = manager._repos.channel_identity_repo.bind(
+        channel_type="weixin",
+        sender_id="wx-bound",
+        user_id=user_id,
+    )
+    assert bound is not None
+    context = manager._hitl_resume_context("thr_bound")
+    assert context["identity_verified"] is True
+    assert context["owner_verified"] is True
+    assert context["sender_user_id"] == user_id
+
+    # An approval by a different user must not inherit the owner's identity.
+    context = manager._hitl_resume_context("thr_bound", acting_user_id=user_id + 1)
+    assert context["identity_verified"] is False
+    assert context["owner_verified"] is False
+    # An admin approval from the dashboard is a trusted source, so the IM
+    # tool gate does not block the tool that was approved.
+    assert context["source"] == f"dashboard/{user_id + 1}"

@@ -17,7 +17,12 @@ from langchain_core.runnables import RunnableConfig
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
 from octop.i18n.domains.attachment import attachment_empty_image
 from octop.infra.agents.threads.context_breakdown import usage_dict_from_message
+from octop.infra.gateway.media.tool_media import (
+    OUTBOUND_ATTACHMENTS_KEY,
+    history_attachments_from_message,
+)
 from octop.infra.gateway.process.message_keys import (
+    AUTHOR_USER_ID_KEY,
     CHECKPOINT_TS_KEY,
     COMPOSER_CTX_KEY,
     INBOUND_ATTACHMENTS_KEY,
@@ -25,7 +30,12 @@ from octop.infra.gateway.process.message_keys import (
     STREAM_ERROR_FLAG,
     parse_checkpoint_ts_ms,
 )
-from octop.infra.utils.llm_text import strip_thinking as _strip_thinking
+from octop.infra.utils.llm_text import (
+    strip_internal_payloads,
+)
+from octop.infra.utils.llm_text import (
+    strip_thinking as _strip_thinking,
+)
 from octop.infra.utils.locale import normalize_locale
 
 logger = logging.getLogger(__name__)
@@ -52,6 +62,15 @@ _OFFLOAD_PLACEHOLDER_RE = re.compile(
 
 HISTORY_DEFAULT_LIMIT = 25
 HISTORY_MAX_LIMIT = 200
+# Old projection rows may carry a whole-history reasoning replay; keep the
+# dashboard render bounded even before those rows are cleaned up.
+MAX_HISTORY_REASONING_CHARS = 32_000
+
+
+def _clip_history_reasoning(text: str) -> str:
+    if len(text) <= MAX_HISTORY_REASONING_CHARS:
+        return text
+    return "… (truncated)\n" + text[-MAX_HISTORY_REASONING_CHARS:]
 
 
 def _clamp_history_limit(limit: int) -> int:
@@ -449,6 +468,7 @@ def _load_projected_thread_messages(
     *,
     user: Any,
     offset: int = 0,
+    include_tool_media: bool = True,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Read one page without touching the agent checkpoint database."""
     rows, has_more = server.services.thread_message_repo.page(
@@ -473,9 +493,14 @@ def _load_projected_thread_messages(
             message,
             user=user,
             fallback_created_at=row.created_at,
+            # Synthetic stream rows have no LangGraph id. Use the immutable
+            # projection seq so dashboard ids stay stable across pages.
+            fallback_id=f"row:{row.seq}",
         )
         if entry is not None:
             out.append(entry)
+    if not include_tool_media:
+        return out, has_more
     return _enrich_history_tool_media(out, agent_id=agent_id), has_more
 
 
@@ -487,11 +512,6 @@ async def _backfill_thread_projection(
     user: Any,
 ) -> None:
     """Decode one legacy checkpoint off-request and atomically publish it."""
-    from octop.infra.history.service import HistoryArchive  # noqa: PLC0415
-
-    archive = getattr(server.app_runtime, "history_archive", None)
-    if isinstance(archive, HistoryArchive):
-        raise ValueError("History backfill is disabled while versioned history is in use")
     repo = server.services.thread_message_repo
     registry = server.app_runtime.agent_registry
     reserve = getattr(registry, "try_begin_history_backfill", None)
@@ -572,7 +592,13 @@ def _enrich_history_tool_media(
             if not isinstance(output, str) or not output.strip():
                 blocks.append(block)
                 continue
-            new_output = enrich_tool_output_string_sync(output, agent_id=media_agent)
+            raw_name = block.get("name")
+            tool_name = raw_name if isinstance(raw_name, str) else ""
+            new_output = enrich_tool_output_string_sync(
+                output,
+                agent_id=media_agent,
+                tool_name=tool_name,
+            )
             if new_output != output:
                 blocks.append({**block, "output": new_output})
                 changed = True
@@ -872,16 +898,20 @@ def _content_blocks_from_raw(
     if isinstance(additional_kwargs, dict):
         reasoning = additional_kwargs.get("reasoning_content")
         if isinstance(reasoning, str) and reasoning.strip():
-            blocks.append({"type": "thinking", "thinking": reasoning.strip()})
+            blocks.append(
+                {"type": "thinking", "thinking": _clip_history_reasoning(reasoning.strip())}
+            )
 
     if isinstance(content, str):
+        content = strip_internal_payloads(content)
         if content.strip():
             blocks.extend(_split_string_thinking(content))
     elif isinstance(content, list):
         for block in content:
             if isinstance(block, str):
-                if block.strip():
-                    blocks.append({"type": "text", "text": block})
+                text = strip_internal_payloads(block)
+                if text.strip():
+                    blocks.append({"type": "text", "text": text})
                 continue
             if not isinstance(block, dict):
                 continue
@@ -889,9 +919,14 @@ def _content_blocks_from_raw(
             if btype in ("thinking", "reasoning"):
                 thinking = block.get("thinking") or block.get("reasoning") or block.get("text")
                 if isinstance(thinking, str) and thinking.strip():
-                    blocks.append({"type": "thinking", "thinking": thinking.strip()})
+                    blocks.append(
+                        {
+                            "type": "thinking",
+                            "thinking": _clip_history_reasoning(thinking.strip()),
+                        }
+                    )
             elif btype == "text":
-                text = str(block.get("text") or "")
+                text = strip_internal_payloads(str(block.get("text") or ""))
                 if text:
                     blocks.append({"type": "text", "text": text})
             else:
@@ -908,7 +943,7 @@ def _split_string_thinking(text: str) -> list[dict[str, Any]]:
             blocks.append({"type": "text", "text": prefix})
         thinking = match.group(1).strip()
         if thinking:
-            blocks.append({"type": "thinking", "thinking": thinking})
+            blocks.append({"type": "thinking", "thinking": _clip_history_reasoning(thinking)})
         last_end = match.end()
     suffix = text[last_end:].strip()
     if suffix:
@@ -918,11 +953,23 @@ def _split_string_thinking(text: str) -> list[dict[str, Any]]:
     return blocks
 
 
+def _author_user_id(raw: Any) -> int | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    if isinstance(raw, str) and raw.isdigit():
+        value = int(raw)
+        return value if value > 0 else None
+    return None
+
+
 def _serialize_history_message(
     msg: Any,
     *,
     user: Any = None,
     fallback_created_at: int | None = None,
+    fallback_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Project a LangGraph checkpoint message into dashboard history shape."""
     role = _message_role(msg)
@@ -938,11 +985,14 @@ def _serialize_history_message(
     if role == "tool":
         content = _msg_attr(msg, "content", "")
         output = _message_content(msg) if isinstance(content, list) else str(content or "")
-        if not output.strip():
+        call_id = str(_msg_attr(msg, "tool_call_id") or "")
+        # A finished tool with no text still has to stay in history. Dropping it
+        # leaves the card looking like it is still running after a reload.
+        if not output.strip() and not call_id.strip():
             return None
         result_block = {
             "type": "tool_result",
-            "id": str(_msg_attr(msg, "tool_call_id") or ""),
+            "id": call_id,
             "name": str(_msg_attr(msg, "name") or ""),
             "output": output,
         }
@@ -952,9 +1002,15 @@ def _serialize_history_message(
         if _msg_attr(msg, "status") == "error":
             result_block["error_code"] = "tool_error"
         blocks = [result_block]
+        _append_history_attachments(blocks, history_attachments_from_message(msg))
+        stored = additional_kwargs.get(OUTBOUND_ATTACHMENTS_KEY)
+        if isinstance(stored, list):
+            _append_history_attachments(blocks, stored)
         entry: dict[str, Any] = {"role": "tool", "content": blocks}
         if mid:
             entry["id"] = mid
+        elif fallback_id:
+            entry["id"] = fallback_id
         speaker = additional_kwargs.get("speaker_agent_id")
         if isinstance(speaker, str) and speaker.strip():
             entry["agent_id"] = speaker.strip()
@@ -964,6 +1020,9 @@ def _serialize_history_message(
     blocks = _content_blocks_from_raw(content, additional_kwargs)
     if role == "assistant":
         blocks.extend(_tool_use_blocks(_msg_attr(msg, "tool_calls")))
+        stored = additional_kwargs.get(OUTBOUND_ATTACHMENTS_KEY)
+        if isinstance(stored, list):
+            _append_history_attachments(blocks, stored)
 
     raw_att = (
         additional_kwargs.get(INBOUND_ATTACHMENTS_KEY)
@@ -998,12 +1057,19 @@ def _serialize_history_message(
             strip_empty_image=True,
         )
 
-    if not blocks and not (role == "user" and has_user_attachments):
+    hitl_record = additional_kwargs.get("octop_hitl")
+    if not isinstance(hitl_record, dict):
+        hitl_record = None
+    if not blocks and hitl_record is None and not (role == "user" and has_user_attachments):
         return None
 
     entry = {"role": role, "content": blocks}
+    if hitl_record is not None and role == "assistant":
+        entry["hitl"] = hitl_record
     if mid:
         entry["id"] = mid
+    elif fallback_id:
+        entry["id"] = fallback_id
     if isinstance(usage, dict) and usage:
         entry["usage"] = usage
     if role == "user":
@@ -1012,6 +1078,9 @@ def _serialize_history_message(
             entry["composer_context"] = raw_ctx
         if has_user_attachments:
             entry["inbound_attachments"] = raw_att
+        author_id = _author_user_id(additional_kwargs.get(AUTHOR_USER_ID_KEY))
+        if author_id is not None:
+            entry["author_user_id"] = author_id
     if additional_kwargs.get(STREAM_ERROR_FLAG):
         entry["status"] = "error"
         code = additional_kwargs.get(STREAM_ERROR_CODE_KEY)
@@ -1030,7 +1099,37 @@ def _serialize_history_message(
         cleaned = [path.strip() for path in edited if isinstance(path, str) and path.strip()]
         if cleaned:
             entry["edited_files"] = cleaned
+    duration = additional_kwargs.get("turn_duration_ms")
+    if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration >= 0:
+        entry["duration_ms"] = int(duration)
     return _apply_history_timestamp(entry, msg, fallback_created_at)
+
+
+def _append_history_attachments(blocks: list[dict[str, Any]], attachments: list[Any]) -> None:
+    """Add file cards the dashboard reloads. Thread artifacts stay a separate list."""
+    seen = {
+        str(block.get("workspace_path") or "")
+        for block in blocks
+        if isinstance(block, dict) and block.get("workspace_path")
+    }
+    for item in attachments:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("workspace_path") or "").strip()
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        block: dict[str, Any] = {
+            "type": str(item.get("type") or "file"),
+            "workspace_path": path,
+        }
+        filename = item.get("filename")
+        if isinstance(filename, str) and filename.strip():
+            block["filename"] = filename.strip()
+        mime = item.get("media_type")
+        if isinstance(mime, str) and mime.strip():
+            block["media_type"] = mime.strip()
+        blocks.append(block)
 
 
 def _message_content(msg: Any) -> str:

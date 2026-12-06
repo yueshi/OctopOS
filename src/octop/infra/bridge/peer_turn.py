@@ -16,15 +16,18 @@ USER_TURN_WS_KEYS = frozenset(
         "reasoning_mode",
         "reasoning_effort",
         "conversation_mode",
+        "session_mode",
         "hitl_policy",
         "mcp_servers",
         "knowledge_base_ids",
         "skills",
         "messages",
         "target_agent_ids",
+        "device_tools",
         "delivery",
         "client_pending_id",
         "expected_turn_id",
+        "reply_via",
     }
 )
 

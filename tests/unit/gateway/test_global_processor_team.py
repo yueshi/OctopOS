@@ -12,10 +12,14 @@ import pytest
 from octop_harness.teams.inbox import InboxMessage
 from octop_harness.teams.processor import ReplyEvent
 
+from octop.infra.agents.teams.coordinator import TeamCoordinator
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.sessions import SessionRepo
+from octop.infra.db.repos.team_events import TeamEventRepo
+from octop.infra.db.repos.team_runtime import TeamRuntimeRepo
+from octop.infra.db.repos.team_tasks import TeamTaskRepo
 from octop.infra.db.repos.threads import ThreadRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.gateway.process.processor import GlobalProcessor
@@ -74,8 +78,13 @@ def processor_env(tmp_path: Path) -> dict[str, object]:
         connector_repo=repos.connector_repo,
         dispatcher=SlashDispatcher(),
         gateway=gw,
+        team_coordinator=TeamCoordinator(
+            event_repo=TeamEventRepo(db),
+            runtime_repo=TeamRuntimeRepo(db),
+            task_repo=TeamTaskRepo(db),
+        ),
     )
-    return {"processor": processor, "gateway": gw, "parent_sk": parent_sk}
+    return {"processor": processor, "gateway": gw, "parent_sk": parent_sk, "db": db}
 
 
 def test_compose_followup_uses_peer_display_name(processor_env: dict) -> None:
@@ -126,10 +135,10 @@ def test_compose_followup_truncates_long_member_result(processor_env: dict) -> N
         message="survey market",
         user_id=1,
     )
-    huge = "建议采纳此项。" + ("x" * (_FOLLOWUP_RESULT_MAX_CHARS + 200))
+    huge = "HEAD-DROP-" + ("x" * (_FOLLOWUP_RESULT_MAX_CHARS + 200)) + "建议采纳此项。"
     text = processor.compose_followup(msg, result_text=huge, error_text=None)
     assert "建议采纳此项。" in text
-    assert huge not in text
+    assert "HEAD-DROP-" not in text
     assert "…" in text
     assert len(text) < len(huge) + 800
 
@@ -274,6 +283,72 @@ async def test_on_reply_publishes_wrapup_without_session_key(processor_env: dict
 
 
 @pytest.mark.asyncio
+async def test_on_reply_records_member_replied_event(processor_env: dict) -> None:
+    """成员回执恰好落一条 member.replied 事件，旧收口行为不变（v2 §11.2）。"""
+    processor = processor_env["processor"]
+    gateway = processor_env["gateway"]
+    db = processor_env["db"]
+    parent_sk = processor_env["parent_sk"]
+    processor._agent_repo.create(agent_id="host", user_id=1, name="Host", kind="team")
+    host_sk = ThreadRegistry.dashboard_key(agent_id="host", user_id=1)
+    gateway.thread_registry._threads.insert(
+        thread_id="thr_team",
+        agent_id="host",
+        user_id=1,
+        channel_type="dashboard",
+        session_key=host_sk,
+    )
+    frames: list[dict[str, object]] = []
+
+    async def capture(frame: dict[str, object]) -> None:
+        frames.append(frame)
+
+    gateway.ws_hub.register("conn-ledger", capture)
+    gateway.ws_hub.subscribe("thr_team", "conn-ledger")
+
+    await processor.on_reply(
+        ReplyEvent(
+            inbox_id="job-ledger",
+            status="done",
+            source_agent_id="member-1",
+            source_thread_id="thr_team",
+            target_agent_id="host",
+            user_id=1,
+            reply_text="成员收口进事件账本",
+            metadata={},
+        )
+    )
+
+    events = TeamEventRepo(db).list_after("host")
+    assert [(e.type, e.dedupe_key, e.actor) for e in events] == [
+        ("member.replied", "inbox:job-ledger", "member:member-1")
+    ]
+    assert events[0].payload["status"] == "done"
+    # Legacy close-out still published the room text.
+    tokens = [frame for frame in frames if frame.get("type") == "token"]
+    assert tokens and tokens[0].get("content") == "成员收口进事件账本"
+    # Runtime row was provisioned lazily by the first event.
+    runtime = TeamRuntimeRepo(db).get("host")
+    assert runtime is not None and runtime.status == "idle"
+
+    # Non-team peer rooms (expert ask_agent) stay off the ledger.
+    await processor.on_reply(
+        ReplyEvent(
+            inbox_id="job-expert",
+            status="done",
+            source_agent_id="child",
+            source_thread_id="thr_parent",
+            target_agent_id="host",
+            user_id=1,
+            reply_text="expert wrap-up",
+            metadata={"session_key": parent_sk},
+        )
+    )
+    assert TeamEventRepo(db).list_after("parent") == []
+    assert len(TeamEventRepo(db).list_after("host")) == 1
+
+
+@pytest.mark.asyncio
 async def test_on_reply_skips_snapshot_after_live_host_wrapup(
     processor_env: dict,
 ) -> None:
@@ -357,6 +432,101 @@ async def test_stream_host_followup_marks_live_and_persists(
     assert done
     assert all(frame.get("team_wrapup") is True for frame in done)
     repo.append_if_ready.assert_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_host_followup_persists_sent_file(
+    processor_env: dict,
+) -> None:
+    import json
+
+    from langchain_core.messages import AIMessage, ToolMessage
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    gateway = processor_env["gateway"]
+    processor._agent_repo.create(agent_id="host", user_id=1, name="Host", kind="team")
+    frames: list[dict[str, object]] = []
+
+    async def capture(frame: dict[str, object]) -> None:
+        frames.append(frame)
+
+    gateway.ws_hub.register("conn-host-file", capture)
+    gateway.ws_hub.subscribe("thr_parent", "conn-host-file")
+
+    sent = {
+        "type": "file",
+        "path": "/home/wally/.octop/agents/host/deck.pptx",
+        "filename": "deck.pptx",
+        "source": {
+            "type": "url",
+            "url": "file:///home/wally/.octop/agents/host/deck.pptx",
+            "media_type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        },
+    }
+
+    async def fake_stream(_agent_id: str, _request: dict[str, object]) -> object:
+        yield {
+            "type": "tool_call_chunk",
+            "id": "call-send",
+            "name": "send_file_to_user",
+            "args": "",
+        }
+        yield {
+            "type": "tool_result",
+            "messages": [
+                {
+                    "tool_call_id": "call-send",
+                    "name": "send_file_to_user",
+                    "content": sent,
+                }
+            ],
+        }
+        yield {"type": "token", "content": "文件已发给你"}
+
+    processor._agent_manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(
+        return_value=[
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "type": "file",
+                        "path": "/home/wally/.octop/agents/host/notes.txt",
+                        "filename": "notes.txt",
+                        "source": {
+                            "type": "url",
+                            "url": "file:///home/wally/.octop/agents/host/notes.txt",
+                            "media_type": "text/plain",
+                        },
+                    }
+                ),
+                tool_call_id="call-old",
+                name="send_file_to_user",
+            ),
+            AIMessage(content="文件已发给你"),
+        ]
+    )
+    processor._agent_manager.get_agent.return_value = harness
+    repo = MagicMock()
+    repo.projection_status.return_value = "ready"
+    repo.append_if_ready = MagicMock(return_value=1)
+    processor.replace_thread_message_repo(repo)
+
+    await processor.teams.stream_host_followup_to_room(
+        ChatRequest(messages="wrap up", thread_id="thr_parent", agent_id="host"),
+        room_thread_id="thr_parent",
+        speaker_id="host",
+    )
+
+    stored = json.loads(repo.append_if_ready.call_args[0][1][0].message_json)
+    attachments = stored["data"]["additional_kwargs"]["outbound_attachments"]
+    assert [item["workspace_path"] for item in attachments] == [
+        "/home/wally/.octop/agents/host/deck.pptx",
+        "/home/wally/.octop/agents/host/notes.txt",
+    ]
+    assert stored["data"]["content"] == "文件已发给你"
+    assert frames
 
 
 @pytest.mark.asyncio
@@ -1029,6 +1199,214 @@ def test_stamp_team_host_runtime_forces_async(processor_env: dict) -> None:
 
 
 @pytest.mark.asyncio
+async def test_member_dispatch_attaches_expert_knowledge_and_connectors(
+    processor_env: dict,
+) -> None:
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    manager = processor._agent_manager
+    kb = SimpleNamespace(
+        id="kb-expert",
+        owner_user_id=1,
+        default_open=False,
+        name="Handbook",
+        description="Ops notes",
+    )
+    manager.default_knowledge_base_ids = MagicMock(return_value=["kb-expert"])
+    manager.default_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.merge_turn_mcp_servers = MagicMock(return_value=["wiki", "news"])
+    manager.prepare_chat_mcp = AsyncMock(return_value=[])
+    manager.providers.resolve_explicit_default_model.return_value = "openai/gpt-test"
+    manager.model_ref_allowed_for_user.return_value = True
+    manager.get_config.return_value = {}
+    manager._repos.knowledge_repo.list_visible.return_value = [kb]
+    seen: dict[str, object] = {}
+
+    async def fake_stream(_agent_id: str, request: dict[str, object]) -> object:
+        seen["request"] = request
+        yield {"type": "token", "content": "ok"}
+
+    manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(return_value=[AIMessage(content="ok")])
+    manager.get_agent.return_value = harness
+
+    await processor.teams.stream_peer_to_room(
+        ChatRequest(
+            messages="task",
+            thread_id="thr_parent~child",
+            agent_id="child",
+            user="1",
+            configurable={"peer_invoke_mode": "sync", "team_peers": ["sibling"]},
+        ),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+
+    request = seen["request"]
+    assert isinstance(request, dict)
+    assert request["mcp_servers"] == ["wiki", "news"]
+    configurable = request["configurable"]
+    assert isinstance(configurable, dict)
+    assert configurable["knowledge_base_ids"] == ["kb-expert"]
+    assert configurable["peer_invoke_mode"] == "sync"
+    assert configurable["team_peers"] == ["sibling"]
+    assert configurable["conversation_mode"] == "craft"
+    assert request["conversation_mode"] == "craft"
+    assert request["model"] == "openai/gpt-test"
+    manager.prepare_chat_mcp.assert_awaited_once_with(
+        "child",
+        ["wiki", "news"],
+        connector_user_id=1,
+    )
+    manager.merge_turn_mcp_servers.assert_called_once_with(
+        1,
+        None,
+        apply_defaults=True,
+        extra_defaults=["wiki"],
+        agent_owner_id=1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_member_dispatch_keeps_knowledge_when_connectors_fail(
+    processor_env: dict,
+) -> None:
+    from types import SimpleNamespace
+
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    manager = processor._agent_manager
+    kb = SimpleNamespace(
+        id="kb-expert",
+        owner_user_id=1,
+        default_open=False,
+        name="Handbook",
+        description="",
+    )
+    manager.default_knowledge_base_ids = MagicMock(return_value=["kb-expert"])
+    manager.default_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.merge_turn_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.prepare_chat_mcp = AsyncMock(return_value=["wiki"])
+    manager._repos.knowledge_repo.list_visible.return_value = [kb]
+    seen: dict[str, object] = {}
+
+    async def fake_stream(_agent_id: str, request: dict[str, object]) -> object:
+        seen["request"] = request
+        yield {"type": "usage", "usage": {}}
+
+    manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(return_value=[])
+    manager.get_agent.return_value = harness
+
+    await processor.teams.stream_peer_to_room(
+        ChatRequest(messages="task", thread_id="thr_parent~child", agent_id="child", user="1"),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+
+    request = seen["request"]
+    assert isinstance(request, dict)
+    assert "mcp_servers" not in request
+    configurable = request["configurable"]
+    assert isinstance(configurable, dict)
+    assert configurable["knowledge_base_ids"] == ["kb-expert"]
+
+
+@pytest.mark.asyncio
+async def test_member_dispatch_keeps_connectors_that_loaded(
+    processor_env: dict,
+) -> None:
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    manager = processor._agent_manager
+    manager.default_knowledge_base_ids = MagicMock(return_value=[])
+    manager.default_mcp_servers = MagicMock(return_value=["wiki", "news"])
+    manager.merge_turn_mcp_servers = MagicMock(return_value=["wiki", "news"])
+    manager.prepare_chat_mcp = AsyncMock(return_value=["news"])
+    manager.connector_auth_blocked = AsyncMock(
+        return_value=[{"server": "news", "display_name": "News"}]
+    )
+    manager._repos.knowledge_repo.list_visible.return_value = []
+    seen: dict[str, object] = {}
+
+    async def fake_stream(_agent_id: str, request: dict[str, object]) -> object:
+        seen["request"] = request
+        yield {"type": "usage", "usage": {}}
+
+    manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(return_value=[])
+    manager.get_agent.return_value = harness
+
+    await processor.teams.stream_peer_to_room(
+        ChatRequest(
+            messages="task",
+            thread_id="thr_parent~child",
+            agent_id="child",
+            user="1",
+            configurable={"octop_team_dispatch_briefing": "do the task"},
+        ),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+
+    request = seen["request"]
+    assert isinstance(request, dict)
+    assert request["mcp_servers"] == ["wiki"]
+    configurable = request["configurable"]
+    assert isinstance(configurable, dict)
+    assert configurable["conversation_mode"] == "craft"
+    briefing = configurable["octop_team_dispatch_briefing"]
+    assert isinstance(briefing, str)
+    assert "News" in briefing
+    assert "do the task" in briefing
+
+
+@pytest.mark.asyncio
+async def test_host_wrapup_does_not_attach_member_resources(processor_env: dict) -> None:
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    processor._agent_repo.create(agent_id="host", user_id=1, name="Host", kind="team")
+    manager = processor._agent_manager
+    manager.default_knowledge_base_ids = MagicMock(return_value=["kb-expert"])
+    manager.default_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.merge_turn_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.prepare_chat_mcp = AsyncMock(return_value=[])
+    seen: dict[str, object] = {}
+
+    async def fake_stream(_agent_id: str, request: dict[str, object]) -> object:
+        seen["request"] = request
+        yield {"type": "usage", "usage": {}}
+
+    manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(return_value=[])
+    manager.get_agent.return_value = harness
+
+    await processor.teams.stream_peer_to_room(
+        ChatRequest(messages="wrap up", thread_id="thr_parent", agent_id="host", user="1"),
+        room_thread_id="thr_parent",
+        speaker_id="host",
+    )
+
+    request = seen["request"]
+    assert isinstance(request, dict)
+    assert "mcp_servers" not in request
+    configurable = request.get("configurable") or {}
+    assert "knowledge_base_ids" not in configurable
+    manager.prepare_chat_mcp.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_stream_team_peer_relays_tokens_to_room(processor_env: dict) -> None:
     from langchain_core.messages import AIMessage
     from octop_harness.request import ChatRequest
@@ -1346,9 +1724,16 @@ async def test_member_hitl_waits_for_each_approval_before_finishing(processor_en
             },
         }
 
-    async def fake_resume(agent_id: str, thread_id: str, decisions: list[dict[str, str]]) -> object:
+    async def fake_resume(
+        agent_id: str,
+        thread_id: str,
+        decisions: list[dict[str, str]],
+        *,
+        user_id: int | None = None,
+    ) -> object:
         assert agent_id == "child"
         assert thread_id == "thr_parent~child"
+        assert user_id == 1
         resumes["n"] += 1
         if resumes["n"] == 1:
             assert decisions == [{"type": "approve"}]
@@ -1538,6 +1923,131 @@ async def test_fan_in_persists_member_turn_without_dispatch_prompt(
     )
     assert any("read_file" in item.message_json for item in inputs)
     assert all("internal dispatch" not in item.message_json for item in inputs)
+
+
+@pytest.mark.asyncio
+async def test_fan_in_saves_member_writes_on_the_host_workspace(
+    processor_env: dict, tmp_path: Path
+) -> None:
+    from langchain_core.messages import AIMessage
+    from octop_harness.teams.util import PeerCall
+
+    processor = processor_env["processor"]
+    processor._agent_repo.create(agent_id="host", user_id=1, name="Host", kind="team")
+    repo = MagicMock()
+    repo.append_if_ready = MagicMock(return_value=1)
+    processor.replace_thread_message_repo(repo)
+    workspace = tmp_path / "host-ws"
+    processor._agent_manager.resolve_workspace_dir = lambda _agent_id: workspace
+    change = {
+        "path": "notes.md",
+        "before": "old",
+        "after": "new",
+        "write_count": 1,
+        "tool_names": ["write_file"],
+    }
+    call = PeerCall(
+        from_agent_id="host",
+        to_agent_id="child",
+        user_id=1,
+        message="ask",
+        source_thread_id="thr_parent",
+        source_session_key=None,
+    )
+    await processor.teams.fan_in_peer_turn(
+        PeerCall(
+            from_agent_id="child",
+            to_agent_id="child",
+            user_id=1,
+            message="ask",
+            source_thread_id="thr_parent",
+            source_session_key=None,
+        ),
+        [AIMessage(content="wrote notes", id="msg-skip")],
+        host_file_changes=[change],
+    )
+    assert not (workspace / ".octop").exists()
+
+    await processor.teams.fan_in_peer_turn(
+        call,
+        [AIMessage(content="wrote notes", id="msg-final")],
+        live_streamed=True,
+        host_file_changes=[change],
+    )
+    saved = json.loads(
+        (workspace / ".octop" / "file_checkpoints" / "thr_parent" / "msg-final.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert saved["changes"] == [change]
+
+
+@pytest.mark.asyncio
+async def test_member_stream_drops_host_writes_when_the_turn_fails(processor_env: dict) -> None:
+    from octop_harness.request import ChatRequest
+
+    from octop.infra.agents.teams.host_checkpoints import (
+        note_team_host_write,
+        take_team_host_writes,
+    )
+
+    processor = processor_env["processor"]
+
+    async def fake_stream(_agent_id: str, _request: dict[str, object]) -> object:
+        if False:
+            yield {}
+        raise RuntimeError("boom")
+
+    processor._agent_manager.stream = fake_stream
+    note_team_host_write(
+        host_id="parent",
+        room_thread="thr_parent",
+        speaker_id="child",
+        path="notes.md",
+        before="old",
+        after="new",
+        tool_name="write_file",
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        await processor.teams.stream_peer_to_room(
+            ChatRequest(messages="task", thread_id="thr_parent~child", agent_id="child", user="1"),
+            room_thread_id="thr_parent",
+            speaker_id="child",
+        )
+    assert take_team_host_writes("thr_parent", "child") == []
+
+
+@pytest.mark.asyncio
+async def test_member_stream_returns_host_writes_for_fan_in(processor_env: dict) -> None:
+    from octop_harness.request import ChatRequest
+
+    from octop.infra.agents.teams.host_checkpoints import (
+        note_team_host_write,
+        take_team_host_writes,
+    )
+
+    processor = processor_env["processor"]
+
+    async def fake_stream(_agent_id: str, _request: dict[str, object]) -> object:
+        yield {"type": "token", "content": "done"}
+
+    processor._agent_manager.stream = fake_stream
+    note_team_host_write(
+        host_id="parent",
+        room_thread="thr_parent",
+        speaker_id="child",
+        path="notes.md",
+        before="old",
+        after="new",
+        tool_name="write_file",
+    )
+    result = await processor.teams.stream_peer_to_room(
+        ChatRequest(messages="task", thread_id="thr_parent~child", agent_id="child", user="1"),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+    assert result["team_host_file_changes"][0]["path"] == "notes.md"
+    assert take_team_host_writes("thr_parent", "child") == []
 
 
 @pytest.mark.asyncio
@@ -1930,6 +2440,172 @@ async def test_fan_in_pushes_member_speech_to_im_channel(processor_env: dict) ->
         live_streamed=True,
     )
     assert pushed == [("feishu", "ch-feishu-1", "Researcher: TAM is 12B")]
+
+
+@pytest.mark.asyncio
+async def test_stream_peer_pushes_turn_media_to_im_sessions(
+    processor_env: dict, tmp_path: Path
+) -> None:
+    import base64
+
+    from deepagents.backends.local_shell import LocalShellBackend
+    from langchain_core.messages import AIMessage
+    from octop_gateway.models import FileContent, ImageContent
+    from octop_harness.backends.workspace import BackendWorkspace
+    from octop_harness.request import ChatRequest
+
+    from octop.infra.gateway.media.constants import OUTBOUND_DIR
+
+    processor = processor_env["processor"]
+    gateway = processor_env["gateway"]
+    processor._agent_repo.create(agent_id="host", user_id=1, name="Host", kind="team")
+    _bind_im_session(processor_env)
+    registry = gateway.thread_registry
+    bad_key = registry.make_key(
+        agent_id="host",
+        channel_type="weixin",
+        channel_subject_id="wx_bad",
+    )
+    registry._sessions.upsert(
+        session_key=bad_key,
+        agent_id="host",
+        user_id=1,
+        channel_type="weixin",
+        chat_type="dm",
+        thread_id="thr_parent",
+        channel_subject_id="wx_bad",
+        channel_id="ch-bad",
+    )
+
+    ws = tmp_path / "member-ws"
+    ws.mkdir()
+    root = str(ws)
+    workspace = BackendWorkspace(LocalShellBackend(root_dir=root, virtual_mode=False), root)
+    png_bytes = b"\x89PNG\r\nmember"
+    zip_bytes = b"PK\x03\x04member-zip"
+    old_bytes = b"PK\x03\x04history"
+    await workspace.aupload_bytes(f"{OUTBOUND_DIR}/shot.png", png_bytes)
+    await workspace.aupload_bytes(f"{OUTBOUND_DIR}/bundle.zip", zip_bytes)
+    await workspace.aupload_bytes(f"{OUTBOUND_DIR}/old.zip", old_bytes)
+    await workspace.aupload_bytes(f"{OUTBOUND_DIR}/notes.png", b"\x89PNG\r\nwrite")
+
+    def block(kind: str, filename: str, mime: str) -> dict[str, object]:
+        rel = f"{OUTBOUND_DIR}/{filename}"
+        return {
+            "type": kind,
+            "source": {
+                "type": "url",
+                "url": f"file://{root}/{rel}",
+                "media_type": mime,
+            },
+            "filename": filename,
+            "path": rel,
+        }
+
+    frames: list[dict[str, object]] = []
+
+    async def capture_frame(frame: dict[str, object]) -> None:
+        frames.append(frame)
+
+    gateway.ws_hub.register("conn-room", capture_frame)
+    gateway.ws_hub.subscribe("thr_parent", "conn-room")
+
+    delivered: list[tuple[str, str, object]] = []
+    attempts: list[str] = []
+
+    async def capture_content(
+        channel_type: str,
+        channel_id: str,
+        subject: object,
+        parts: list[object],
+    ) -> None:
+        attempts.append(channel_id)
+        subject_id = getattr(subject, "subject_id", "")
+        if channel_id == "ch-bad":
+            assert subject_id == "wx_bad"
+            raise RuntimeError("channel down")
+        assert channel_type == "feishu"
+        assert subject_id == "ou_1"
+        delivered.append((channel_id, subject_id, parts[0]))
+
+    gateway.push_content = capture_content  # type: ignore[method-assign]
+
+    async def fake_stream(_agent_id: str, _request: dict[str, object]) -> object:
+        yield {"type": "tool_call_chunk", "id": "live-png", "name": "send_file_to_user", "args": ""}
+        yield {
+            "type": "tool_result",
+            "messages": [
+                {
+                    "tool_call_id": "old-zip",
+                    "name": "send_file_to_user",
+                    "content": block("file", "old.zip", "application/zip"),
+                },
+                {
+                    "tool_call_id": "live-png",
+                    "name": "send_file_to_user",
+                    "content": block("image", "shot.png", "image/png"),
+                },
+            ],
+        }
+        yield {"type": "tool_call_chunk", "id": "live-zip", "name": "send_file_to_user", "args": ""}
+        yield {
+            "type": "tool_result",
+            "messages": [
+                {
+                    "tool_call_id": "old-zip",
+                    "name": "send_file_to_user",
+                    "content": block("file", "old.zip", "application/zip"),
+                },
+                {
+                    "tool_call_id": "live-png",
+                    "name": "send_file_to_user",
+                    "content": block("image", "shot.png", "image/png"),
+                },
+                {
+                    "tool_call_id": "live-zip",
+                    "name": "send_file_to_user",
+                    "content": block("file", "bundle.zip", "application/zip"),
+                },
+            ],
+        }
+        yield {"type": "tool_call_chunk", "id": "live-write", "name": "write_file", "args": ""}
+        yield {
+            "type": "tool_result",
+            "messages": [
+                {
+                    "tool_call_id": "live-write",
+                    "name": "write_file",
+                    "content": block("image", "notes.png", "image/png"),
+                }
+            ],
+        }
+        yield {"type": "token", "content": "sent"}
+
+    processor._agent_manager.stream = fake_stream
+    harness = MagicMock()
+    harness.workspace = workspace
+    harness.aget_history = AsyncMock(return_value=[AIMessage(content="sent")])
+    processor._agent_manager.get_agent.return_value = harness
+
+    result = await processor.teams.stream_peer_to_room(
+        ChatRequest(messages="task", thread_id="thr_parent~child", agent_id="child"),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+
+    assert [type(row[2]) for row in delivered] == [ImageContent, FileContent]
+    image = delivered[0][2]
+    archive = delivered[1][2]
+    assert isinstance(image, ImageContent)
+    assert isinstance(archive, FileContent)
+    assert image.data is not None and base64.b64decode(image.data) == png_bytes
+    assert archive.filename == "bundle.zip"
+    assert archive.data is not None and base64.b64decode(archive.data) == zip_bytes
+    assert delivered[0][0] == "ch-feishu-1"
+    assert attempts.count("ch-bad") == 2
+    assert attempts.count("ch-feishu-1") == 2
+    assert result["stream_text"] == "sent"
+    assert [frame.get("type") for frame in frames].count("tool_result") == 3
 
 
 @pytest.mark.asyncio
@@ -2341,3 +3017,53 @@ def test_stamp_stream_speaker_sets_agent_alias() -> None:
     )
     assert member["agent_id"] == "doctor"
     assert member["agent"] == "doctor"
+
+
+@pytest.mark.asyncio
+async def test_member_reply_survives_host_hitl_pause(processor_env: dict) -> None:
+    """C13: while the host graph is paused on HITL, member wrap-ups still land.
+
+    The pause registers on the room thread exactly as the delivery path does;
+    the member callback must neither drop the wrap-up nor clobber the pending
+    pause the creator still has to answer.
+    """
+    from octop.infra.gateway.hitl.coordinator import HitlStreamContext
+
+    processor = processor_env["processor"]
+    gateway = processor_env["gateway"]
+    parent_sk = processor_env["parent_sk"]
+
+    coordinator = processor.hitl_coordinator
+    record = coordinator.register_from_request(
+        {"action_requests": [{"name": "ask_creator", "args": {"task_id": "t1"}}]},
+        ctx=HitlStreamContext(
+            thread_id="thr_parent",
+            agent_id="parent",
+            user_id=1,
+            session_key=parent_sk,
+            channel_type="dashboard",
+        ),
+    )
+    assert record.status == "pending"
+
+    await processor.on_reply(
+        ReplyEvent(
+            inbox_id="job-hitl",
+            status="done",
+            source_agent_id="parent",
+            source_thread_id="thr_parent",
+            target_agent_id="child",
+            user_id=1,
+            reply_text="member finished while host awaits approval",
+            metadata={"session_key": parent_sk},
+        )
+    )
+
+    session = gateway.thread_registry.get_session(parent_sk)  # type: ignore[attr-defined]
+    assert session is not None
+    assert session.unread_count == 1
+    pending = coordinator.store.resolve_pending_for_thread(
+        "thr_parent", agent_id="parent", user_id=1
+    )
+    assert pending is not None
+    assert pending.status == "pending"

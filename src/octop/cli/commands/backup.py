@@ -1,4 +1,4 @@
-"""`octop backup` — export and restore Octop data."""
+"""`octop backup` — export and restore OctopOS data."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import click
 
 from octop.config import load_config
 from octop.infra.backup.auto import create_and_store_auto_backup
-from octop.infra.backup.store import place_backup_file
+from octop.infra.backup.store import move_file_replace, place_backup_file
 from octop.infra.backup.system_archive import create_system_backup, restore_system_backup
 from octop.infra.db.factory import open_database
 from octop.infra.db.migrate import run_migrations
@@ -31,7 +31,7 @@ def backup() -> None:
     "-o", "--output", type=click.Path(path_type=Path), default=None, help="Output .tar.gz path."
 )
 @click.option(
-    "--home", type=click.Path(path_type=Path), default=None, help="Octop home (default ~/.octop)."
+    "--home", type=click.Path(path_type=Path), default=None, help="OctopOS home (default ~/.octop)."
 )
 @click.option("--no-config", is_flag=True, help="Do not include config.json / env.")
 @click.option("--no-workspaces", is_flag=True, help="Do not include agent workspaces.")
@@ -78,8 +78,7 @@ def create(
                 size = entry.size
             else:
                 dest = output
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                tmp_path.replace(dest)
+                move_file_replace(tmp_path, dest)
                 size = dest.stat().st_size
     finally:
         db.close()
@@ -94,7 +93,7 @@ def auto() -> None:
 
 @auto.command("status")
 @click.option(
-    "--home", type=click.Path(path_type=Path), default=None, help="Octop home (default ~/.octop)."
+    "--home", type=click.Path(path_type=Path), default=None, help="OctopOS home (default ~/.octop)."
 )
 def auto_status(home: Path | None) -> None:
     """Print automatic backup settings from config.json."""
@@ -115,7 +114,7 @@ def auto_status(home: Path | None) -> None:
 
 @auto.command("run")
 @click.option(
-    "--home", type=click.Path(path_type=Path), default=None, help="Octop home (default ~/.octop)."
+    "--home", type=click.Path(path_type=Path), default=None, help="OctopOS home (default ~/.octop)."
 )
 def auto_run(home: Path | None) -> None:
     """Create one automatic backup now and apply retention pruning."""
@@ -149,14 +148,14 @@ def auto_run(home: Path | None) -> None:
 @backup.command("restore")
 @click.argument("archive", type=click.Path(exists=True, path_type=Path))
 @click.option(
-    "--home", type=click.Path(path_type=Path), default=None, help="Octop home (default ~/.octop)."
+    "--home", type=click.Path(path_type=Path), default=None, help="OctopOS home (default ~/.octop)."
 )
 @click.option("--no-config", is_flag=True, default=False, help="Do not restore config.json / env.")
 @click.option(
     "--owner-user-id",
     type=int,
     default=None,
-    help="For LightClaw migration archives: Octop user id that receives imported ownership "
+    help="For LightClaw migration archives: OctopOS user id that receives imported ownership "
     "(default: first admin among current users).",
 )
 @click.option("--yes", is_flag=True, default=False, help="Skip confirmation.")
