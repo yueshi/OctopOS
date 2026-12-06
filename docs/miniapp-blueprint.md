@@ -96,7 +96,7 @@
 | 数据 | 导入/导出/备份恢复 | ✅ | CSV/Excel/JSON、zip v3、预检 |
 | 数据 | 引用列、聚合、查询下推 | ✅ | `reference`、`aggregate`、SQL JSON 过滤 |
 | 数据 | 行级范围 / PII / 历史 | ✅ | `row_scope`、列级+值级 PII、行历史 |
-| **界面** | 单文件 HTML + SDK | ✅ | 23 个顶层方法 + `service` 8 个子方法 |
+| **界面** | 单文件 HTML + SDK | ✅ | 24 个顶层方法 + `service` 8 个子方法 |
 | 界面 | 能力清单 | ✅ | 14 个能力位，13 执行 + 1 预留 |
 | 界面 | 双层沙箱 + CSP + WebRTC 冻结 | ✅ | 写入校验 + wrapper + opaque origin |
 | 界面 | 2D/2.5D 渲染 | ✅ | HTML/SVG/Canvas；装修页已有轴测 |
@@ -132,7 +132,7 @@
 ### 2.2 关键数字
 
 - 49 个 `app_*` Agent 工具；约 156 个 MiniApp 相关 HTTP 路由。
-- 页面 SDK 23 个顶层方法；`service(name)` 8 个子方法；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间。
+- 页面 SDK 24 个顶层方法；`service(name)` 8 个子方法；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间。
 - 14 个能力位：13 个执行 + 1 个预留（`schedules.manage`）。
 - 8 个系统模板；3 个 AI 任务类型。
 - 限额：50 应用/用户、12 表/应用、50 列/表、2 万行/表、5MB/表、2MB HTML、5MB 素材、50MB 扩展上传。
@@ -290,7 +290,7 @@ OctopOS 代理的是**能力与编排**，不是应用本身：
 
 `effects` 只允许有限原语：`update_row` / `append_row` / `transition` / `call_service` / `run_task` / `emit_event` / `notify`。复杂逻辑走扩展服务或注册任务，不开放任意服务端 JS。
 
-### 4.2 Human Surface SDK（现有 23 个顶层方法）
+### 4.2 Human Surface SDK（现有 24 个顶层方法）
 
 | 分组 | 方法 |
 |---|---|
@@ -299,7 +299,7 @@ OctopOS 代理的是**能力与编排**，不是应用本身：
 | AI | `generate` / `runTask` / `getTask` / `cancelTask` |
 | 媒体 | `upload` / `asset` |
 | 宿主 | `composeMessage` / `openExternal` / `launchGame` |
-| 事件 | `events` / `ackEvents` / `emitEvent` |
+| 事件 | `events` / `ackEvents` / `emitEvent` / `onEvent` |
 | 刷新 | `onDataChange` |
 | 外部服务 | `service(name)`：`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl` |
 

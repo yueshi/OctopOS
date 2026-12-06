@@ -293,7 +293,7 @@ Octop MiniApp 的界面是**一个自包含 HTML 文件**（`apps/<app_id>/app.h
 | 无凭证 | iframe 是 opaque origin，看不到 Dashboard JWT | [`miniapp-overview.md:479`](./miniapp-overview.md) |
 | 无网络 | CSP `connect-src 'none'`，写入时扫描外链/`fetch`/`WebSocket` 等 | [`miniapp-overview.md:496`](./miniapp-overview.md) |
 | 双层加固 | wrapper `frame-src 'none'` + srcdoc 内 CSP + WebRTC 冻结 + `load` 探针 | [`miniapp-overview.md:511`](./miniapp-overview.md) |
-| 宿主桥 | `window.octopApp` → postMessage → 宿主代调；23 个顶层方法 + `service()` 子方法 | [`miniapp-overview.md:544`](./miniapp-overview.md) |
+| 宿主桥 | `window.octopApp` → postMessage → 宿主代调；24 个顶层方法 + `service()` 子方法 | [`miniapp-overview.md:544`](./miniapp-overview.md) |
 | 无 Worker/WASM | `worker-src` 未声明，回退 `script-src 'unsafe-inline'`；无 `wasm-unsafe-eval` | [`miniapp-overview.md:532`](./miniapp-overview.md)、[`miniapp-engine-upgrade-plan.md:42`](./miniapp-engine-upgrade-plan.md) |
 
 这套契约的核心收益是：**写入时可扫描、单文件可审计、页面无凭证、无网络、导航不可逃逸**。WXML 容器需要新的包模型（多文件、manifest、编译产物）、宿主侧包管理和权限系统，并且通常会放宽 CSP（Worker/网络），是**产品契约级的变化**，不是一次引擎替换。

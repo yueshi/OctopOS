@@ -404,13 +404,12 @@ MiniApp 服务三类人（做台账的、看数的、审内容的），场景收
 ### 阶段 3：R2.2 事件（瘦身版）
 
 > 进度（2026-11-15）：schema v37、`light_app_events`、`app.inbox` 投递、游标读取/ack、
-> 页面 SDK `events()` / `ackEvents()`、`on_create`/`on_update` 触发器、`app.import` 幂等 append 已落地；出站 `emitEvent()` + owner 声明的 Webhook 已落地（v42）；iframe 主动推送待做。
-> 已知缺口：`light_app_events` 的幂等键尚未按 app 作用域、`ImportResult` 未写入 delivery、
-> `app_event` WS 帧还没有 dashboard 消费者。见 [event-model.md](./event-model.md) §5。
+> 页面 SDK `events()` / `ackEvents()`、`on_create`/`on_update` 触发器、`app.import` 幂等 append 已落地；出站 `emitEvent()` + owner 声明的 Webhook 已落地（v42）。
+> 2026-12-06 更新：`event_id` 已按 app 作用域、`ImportResult` 已写入 delivery、`app_event` 已有 dashboard 消费者（SDK `onEvent`）。剩余缺口见 [event-model.md](./event-model.md) §5。
 
 - **目标**：页面能收到外部事件。
 - **交付**：`light_app_events`（入站为主）+ `GET /events?since=` + ack；保留 500 条 / 30 天；
-  推送到 dashboard 浏览器需要**应用级 SSE**（gateway 的 `ws_hub` 是 IM 通道，推不到浏览器），
+  推送到 dashboard 浏览器走现有 `notifications/ws`（已消费 `app_event`，SDK `onEvent`），
   页面轮询只做可见性兜底（不每 App 独立 5–10 秒轮询）。
 - **前提**：外部事件 → MiniApp **数据**这条链路已经通了（`infra/events` 支持
   `target_type=app`：`app.refresh` 重跑数据源、`app.import` 导入 payload 里的记录，

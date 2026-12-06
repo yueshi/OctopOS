@@ -20,7 +20,7 @@
 
 1. **target 身份与 target 级授权**——现在是 source 中心：source 属于用户，订阅由 owner 预先配置，发布方不能寻址某个 MiniApp。
 2. **事件契约**——`event_type` 是自由字符串，没有 schema、版本、目录；开放 API 的事件类型就是接口契约。
-3. **MiniApp 语义**——`app` target 已有 `refresh/import/inbox`；import 支持 `append`/`upsert_key`（`src/octop/infra/events/worker.py`）。仍缺 app-scoped ingress、实时 `onEvent`、`app.agent_turn`，且 `replace` 没有快照水位。
+3. **MiniApp 语义**——`app` target 已有 `refresh/import/inbox`；import 支持 `append`/`upsert_key`（`src/octop/infra/events/worker.py`）。仍缺 app-scoped ingress、`app.agent_turn`，且 `replace` 没有快照水位；实时 `onEvent` 已补（2026-12-06）。
 4. **顺序与幂等**——outbox 是 at-least-once，app 并发 4（`worker.py:42`），没有 per-target 串行；`replace` 在乱序/重试下会覆盖新数据。
 
 `eventtype@host:agent:miniapp` 作为**人读别名**可以，但不建议作为规范 wire format。它把 type、target、source 三个正交维度塞进一个字符串，分隔符会和 `host:port`、IPv6、名字中的 `:`/`@` 冲突；`host` 在单实例下冗余，在多实例下是联邦问题；`agent` 是可变绑定（`src/octop/infra/db/repos/apps.py:324` 可改），`name` 不唯一，只有 `app_id` 是稳定身份。
@@ -58,7 +58,7 @@
 | **没有事件契约** | `service.py:79-98` 只做 exact/equals/contains；`MAX_EVENT_TYPE_CHARS=100` | 开放 API 无 schema/版本/目录，集成方无法自描述 |
 | **没有 per-target 顺序** | `worker.py:42` `MAX_CONCURRENT_APP=4`；`tick` 一次 claim 多条 | 同一 app 的事件可并发/乱序，replace 会倒退 |
 | **没有 target 级凭证** | `create_source` 只返回一个 source secret；`verify_webhook` 按 source 验签 | 泄漏一个 secret 影响该 source 全部订阅；无法只给单个 app 发 key |
-| **app 级事件日志/通知不完整** | 已有 `light_app_events` + `GET /api/apps/{id}/events`；`app_event` WS 帧没有 dashboard 消费者 | 页面可轮询，但没有统一的按 app 调试视图；实时 `onEvent` 未做 |
+| **app 级事件日志/通知** | 已有 `light_app_events` + `GET /api/apps/{id}/events`；2026-12-06 已补 dashboard `app_event` 消费与 SDK `onEvent` | 页面可实时收到事件；按 app 调试视图仍可用轮询 |
 | **非标准信封/签名** | `X-Octop-*` + hex HMAC over `timestamp.body` | 生态 SDK 不兼容，集成成本高（不是功能缺陷，是采用成本） |
 | **只能入站** | 没有 webhook egress target；cleanup 30 天 | 外部系统无法订阅 MiniApp 事件，也无法回放 |
 | **dedupe 并发竞态** | `external_events.py:85-110` 先 SELECT 再 INSERT | PG 并发重复请求可能撞 UNIQUE 返回 500，而不是幂等 202 |
@@ -239,7 +239,7 @@ app-scoped event log / dead-letter / replay
 
 **P1：MiniApp 运行时与生态**
 
-1. `app.notify`：事件查询 + dashboard 转发 iframe + SDK `onEvent`；公开页 SSE/轮询。
+1. ◐（2026-12-06 部分完成）`app.notify`：dashboard 转发 iframe + SDK `onEvent` 已落地；公开页 SSE/轮询待做。
 2. `app.agent_turn`：owning agent、owner 身份、预算、注入防护。
 3. Standard Webhooks 兼容 + key 轮换重叠。
 4. 可选 egress webhook target（复用 outbox，加 SSRF 防护）；dead-letter/replay UI。

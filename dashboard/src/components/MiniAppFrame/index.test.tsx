@@ -221,4 +221,48 @@ describe("MiniAppFrame write bridge", () => {
 
     await waitFor(() => expect(appsApi.updateRow).not.toHaveBeenCalled());
   });
+
+  it("forwards matching app_event frames to the iframe", async () => {
+    const { frame } = await mountFrame(["events.read"]);
+    if (!frame.contentWindow) throw new Error("frame has no contentWindow");
+    const postMessage = vi.spyOn(frame.contentWindow, "postMessage");
+    const detail = {
+      type: "app_event",
+      app_id: "app_1",
+      event_id: "evt_1",
+      event_type: "order.created",
+      summary: "new order",
+    };
+    try {
+      window.dispatchEvent(new CustomEvent("octop:app-event", { detail }));
+      expect(postMessage).toHaveBeenCalledWith(
+        { source: "octop-app-host", type: "app-event", data: detail },
+        "*",
+      );
+    } finally {
+      postMessage.mockRestore();
+    }
+  });
+
+  it("ignores app_event frames for another app", async () => {
+    const { frame } = await mountFrame(["events.read"]);
+    if (!frame.contentWindow) throw new Error("frame has no contentWindow");
+    const postMessage = vi.spyOn(frame.contentWindow, "postMessage");
+    try {
+      window.dispatchEvent(
+        new CustomEvent("octop:app-event", {
+          detail: {
+            type: "app_event",
+            app_id: "app_2",
+            event_id: "evt_1",
+            event_type: "order.created",
+            summary: "new order",
+          },
+        }),
+      );
+      expect(postMessage).not.toHaveBeenCalled();
+    } finally {
+      postMessage.mockRestore();
+    }
+  });
 });

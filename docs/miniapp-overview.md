@@ -54,7 +54,7 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 - 每个用户最多 50 个应用；每个应用最多 12 张表、每表 50 列、2 万行、5 MB。
 - 单行读取上限 500；单文件 HTML 上限 2 MB；素材单文件 5 MB；扩展服务上传上限 50 MB（SDK 4 MB 分片）。
 - 14 个应用能力位：13 个已接入执行链路，1 个为后续预留（`schedules.manage`）。
-- 页面 SDK 23 个顶层方法；`service(name)` 下 8 个子方法（`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl`）；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间（P1）。
+- 页面 SDK 24 个顶层方法；`service(name)` 下 8 个子方法（`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl`）；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间（P1）。
 - 系统模板 8 个（客户跟进、月度开支、库存盘点、项目任务、费用报销、内容审核、视频审片、装修方案）。
 - 后端 `infra/apps/` 39 个模块、约 2.36 万行（`service.py` 1.06 万行、`tools.py` 3,017 行）；应用 API 路由约 5,641 行；前端 MiniApp 页面/宿主约 2.5 万行（不含桌面 Shell；含桌面 Shell 约 3.1 万行）。
 - schema 断言（2026-12-05）：`tests/unit/db/test_db_pool.py` 全部为 54。
@@ -164,7 +164,7 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 ### 2.3 界面与宿主
 
 - **单文件 HTML**：CSS/JS 全内联；禁止远程脚本、样式、图片、字体、媒体、`fetch()`、`WebSocket`、`EventSource`、`sendBeacon`、外链 `<a>`、`meta refresh`、`location` 导航、`window.open`、`RTCPeerConnection`、嵌套 frame/object/embed。完整契约（写入校验、双层沙箱、生效 CSP、最小骨架、排查表）见 §2.14。
-- **SDK**：23 个顶层方法——`me()`（返回 `{permission, capabilities, authenticated, viewer, is_owner}`；`viewer` 含当前访问者的 `user_id` / `username` / `display_name` / `label` / `kind`，公开链接保持 `permission:"view"`、`authenticated:false`、`viewer:null`）、`schema(table)`、`tables()`、`listRows(options)`（支持 `filters` / `sort` / `expandRefs`）、`aggregate(options)`（服务端 group_by/agg）、`appendRow(row, options)`、`updateRow(rowId, values, options)`、`updateRows(rows, options)`、`deleteRow(rowId, options)`、`upload(file)`（需 `asset.write`）、`generate(prompt, options)`、`runTask(options)` / `getTask(taskId)` / `cancelTask(taskId)`（需 `ai.agent_task`）、`launchGame(gameId)`、`composeMessage(text)`、`openExternal(url)`、`asset(name)`、`onDataChange(cb)`、`events(options)` / `ackEvents(ids)`、`emitEvent(type, payload, options)`（需 `events.emit` + owner 声明的 Webhook）；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间（P1）。
+- **SDK**：24 个顶层方法——`me()`（返回 `{permission, capabilities, authenticated, viewer, is_owner}`；`viewer` 含当前访问者的 `user_id` / `username` / `display_name` / `label` / `kind`，公开链接保持 `permission:"view"`、`authenticated:false`、`viewer:null`）、`schema(table)`、`tables()`、`listRows(options)`（支持 `filters` / `sort` / `expandRefs`）、`aggregate(options)`（服务端 group_by/agg）、`appendRow(row, options)`、`updateRow(rowId, values, options)`、`updateRows(rows, options)`、`deleteRow(rowId, options)`、`upload(file)`（需 `asset.write`）、`generate(prompt, options)`、`runTask(options)` / `getTask(taskId)` / `cancelTask(taskId)`（需 `ai.agent_task`）、`launchGame(gameId)`、`composeMessage(text)`、`openExternal(url)`、`asset(name)`、`onDataChange(cb)`、`onEvent(cb)`（实时 `app_event`；也可监听 `octop:app-event` DOM 事件）、`events(options)` / `ackEvents(ids)`、`emitEvent(type, payload, options)`（需 `events.emit` + owner 声明的 Webhook）；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间（P1）。
 - **`service(name)` 子 API（8 个）**：`.call(tool, args)` / `.callDetailed(tool, args)`（返回 `value` / `cached` / `expires_at`，需 `external.fetch`）、`.image(url)`（需 `external.fetch`）、`.invoke(tool, args, {idempotencyKey, confirmationToken})`（需 `external.write`）、`.operation(opId)`、`.resolveOperation(opId, status, {result, errorMessage})`、`.upload(file, {purpose})`（4 MB 分片会话，宿主流式转扩展）、`.mediaUrl(assetId)`（换 30 分钟短时同源媒体 URL）。
 - **写行**：`updateRow` / `updateRows` / `deleteRow` 走 `PATCH|DELETE /api/apps/{id}/rows/{row_id}`，支持 `expectedVersion` 做 CAS；状态机规则在更新时校验；`row_scope=user` 的表只能改自己创建的行。`updateRows` 逐行提交，返回 `{updated, failed, failures}`，单行失败不影响其它行。
 - **能力清单**：`light_apps.capabilities_json`；旧应用空值 = R1 全开（后续新增能力不自动继承）；新应用默认安全集；显式 `[]` = 页面不能做任何操作。
@@ -282,7 +282,7 @@ orders            public_visible=false   全量内部数据
 
 - 外部事件订阅支持 `app.inbox`：worker 把事件写入 `light_app_events`，目标上按外部 event id 幂等；保留最新 500 条 / 30 天。
 - 页面通过 `GET /api/apps/{id}/events?since=&limit=` 按游标读取，`POST /api/apps/{id}/events/ack` 标记已处理；SDK 对应 `octopApp.events()` / `ackEvents(ids)`。
-- 每次投递同时向 app owner 推送 `app_event` 帧；**dashboard 目前还没有消费这个帧**，页面必须轮询/启动时拉取，WS 只是预留的加速通道。
+- 每次投递同时向 app owner 推送 `app_event` 帧；dashboard 的 `notifications/ws` 已消费该帧，按 `app_id` 转发到对应 iframe；SDK 通过 `octopApp.onEvent(cb)` / `octop:app-event` 暴露，页面仍可用 `events()` 轮询兜底。
 - 表规则可配置 `triggers.on_create` / `on_update`（可带 `when.field`/`when.equals`），行写入成功后写一条收件箱事件；默认事件类型 `row.created` / `row.updated`。
 - `app.import` 默认改为 `append`，按外部 event id 生成 `client_request_id`，重试幂等；需要整表覆盖时在 mapping 里显式传 `mode="replace"`。
 - 公开链接没有事件接口。
@@ -544,7 +544,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 
 #### 页面能做什么
 
-- **23 个顶层 SDK 方法 + `service(name)` 的 8 个子方法 + `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间**（完整清单见 §2.3）；每个方法都对应宿主桥上的一个方法名，桥按能力位放行。
+- **24 个顶层 SDK 方法 + `service(name)` 的 8 个子方法 + `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间**（完整清单见 §2.3）；每个方法都对应宿主桥上的一个方法名，桥按能力位放行。
 - **数据一律走 `listRows()` / `aggregate()`**，不要把行值写死在 HTML 里——写死的数据不会随表更新，也会让公开快照失效。
 - **写操作要带 `row_id` 与 `expectedVersion`**：`listRows()` 返回的 `row_meta` 里有 `row_id` 与 `version`，`updateRow` / `deleteRow` 用它做 CAS。
 - **样式建议**：Dashboard 宿主会额外注入 `APP_HOST_STYLE`（透明滚动条 + `overscroll-behavior: none`），页面自己给 `body` 设背景色即可避免深色桌面里的白边。
@@ -991,7 +991,7 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | 数据 | 外部服务 `light_app_services`（只读） | ✅ | 声明/CRUD/只读调用/TTL 缓存/图片资产/公开缓存调用/Agent 工具已实现；builtin→external promote 待做 |
 | 数据 | 外部写服务 `provider=extension`（V1-B） | ✅ | schema v52：读写工具契约、幂等账本、两阶段确认、`submission_unknown` 对账、分片上传、媒体 Range 代理、动态 CSP |
 | 界面 | 媒体代理 / 分片上传 | ✅ | 50 MB 上限，SDK 4 MB 分片会话；`GET`/`HEAD .../media/{asset_id}` 保留 Range/206；30 分钟短时 token，路径 JWT 豁免 |
-| 界面 | 单文件 HTML + SDK | ✅ | 23 个顶层方法（含 `aggregate` / `updateRow` / `updateRows` / `deleteRow` / `upload` / `onDataChange` / `events` / `emitEvent` / `runTask` / `service`；`service` 含 8 个子方法：`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl`；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间） |
+| 界面 | 单文件 HTML + SDK | ✅ | 24 个顶层方法（含 `aggregate` / `updateRow` / `updateRows` / `deleteRow` / `upload` / `onDataChange` / `onEvent` / `events` / `emitEvent` / `runTask` / `service`；`service` 含 8 个子方法：`call` / `callDetailed` / `image` / `invoke` / `operation` / `resolveOperation` / `upload` / `mediaUrl`；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间） |
 | 界面 | 能力清单 | ✅ | 13 执行 + 1 预留（`schedules.manage`） |
 | 界面 | 双层沙箱 + CSP + WebRTC 冻结 | ✅ | P0/P1/WebRTC 已完成 |
 | 界面 | 违规上报 | ✅ | 登录态页面；公开页暂不上报 |
@@ -1503,7 +1503,7 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 - 所有保留的 MiniApp 设计稿已加统一的“当前实现状态见 `miniapp-overview.md`”指针；设计稿只保留动机、取舍和历史记录。
 - `docs/miniapp-platform-roadmap.md` 的 R1 状态准确；R2 的外部服务/事件/调度、R3 的 IM 公开链接与 owner 身份绑定（D4-lite）已落地；公开看板与迁移包 v2 仍未做。
 - `docs/miniapp-identity-access-plan.md` 是 v3 设计；P0/P1/P2a 已实现（v48，PR-01~12）。
-- **本文已对齐 schema v54**（2026-12-05：053 render / 054 artifacts；此前 2026-11-24 对齐到 v52）：迁移链补到 054，`light_apps.render_json` / `light_app_artifacts` 补进表清单，能力位从 12 补到 14，路由数从「约 102」修正为「约 156」，SDK 从 19 个顶层方法修正为 23 个。
+- **本文已对齐 schema v54**（2026-12-05：053 render / 054 artifacts；此前 2026-11-24 对齐到 v52）：迁移链补到 054，`light_apps.render_json` / `light_app_artifacts` 补进表清单，能力位从 12 补到 14，路由数从「约 102」修正为「约 156」，SDK 从 19 个顶层方法修正为 23 个（2026-12-06 增至 24，新增 `onEvent`）。
 - 本文作为当前状态的单一入口。
 
 ---

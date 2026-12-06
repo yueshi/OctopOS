@@ -137,6 +137,58 @@ describe("APP_SDK render tier fallback", () => {
   });
 });
 
+describe("APP_SDK app events", () => {
+  it("delivers forwarded app_event frames through onEvent", () => {
+    type TestWindow = Window & {
+      __OCTOP_RENDER__?: unknown;
+      __OCTOP_DEVICE__?: unknown;
+      octopApp?: {
+        onEvent: (callback: (detail: unknown) => void) => () => void;
+      };
+    };
+    const w = window as TestWindow;
+    w.__OCTOP_RENDER__ = {
+      default: "html2d",
+      tiers: ["html2d"],
+      fallback: "html2d",
+    };
+    w.__OCTOP_DEVICE__ = {
+      platform: "pc",
+      layout: "expanded",
+      input: ["pointer", "keyboard"],
+      dpr: 1,
+      viewport: { width: 1440, height: 900 },
+      safeArea: { top: 0, right: 0, bottom: 0, left: 0 },
+      gpu: { webgl2: false, webgpu: false, maxTextureSize: 0 },
+      renderTier: "html2d",
+      quality: "medium",
+    };
+    try {
+      new Function(APP_SDK)();
+      const seen: unknown[] = [];
+      const off = w.octopApp?.onEvent((detail) => seen.push(detail));
+      const detail = {
+        type: "app_event",
+        app_id: "app_1",
+        event_id: "evt_1",
+        event_type: "order.created",
+        summary: "new order",
+      };
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { source: "octop-app-host", type: "app-event", data: detail },
+        }),
+      );
+      expect(seen).toEqual([detail]);
+      off?.();
+    } finally {
+      delete w.octopApp;
+      delete w.__OCTOP_RENDER__;
+      delete w.__OCTOP_DEVICE__;
+    }
+  });
+});
+
 describe("WEBRTC_FREEZE", () => {
   it("parses as JavaScript", () => {
     expect(() => new Function(WEBRTC_FREEZE)).not.toThrow();

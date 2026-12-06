@@ -362,7 +362,7 @@ operations:
 
 > 规模：L；依赖：Phase 2/3；先修 `app.import` 顺序问题。
 >
-> 状态（2026-11-15）：schema v37、`light_app_events`、外部事件 `app.inbox` 投递、游标读取/ack、SDK `events()` / `ackEvents()`、`on_create`/`on_update` 触发器、`app.import` 幂等 append 已落地；出站事件和 iframe 主动推送待做。
+> 状态（2026-11-15，2026-12-06 更新）：schema v37、`light_app_events`、外部事件 `app.inbox` 投递、游标读取/ack、SDK `events()` / `ackEvents()`、`on_create`/`on_update` 触发器、`app.import` 幂等 append 已落地；出站事件已落地；iframe 主动推送（dashboard `app_event` + SDK `onEvent`）已落地。
 > 已知缺口：跨 app 幂等、`ImportResult` 未落 delivery、`app_event` 帧无消费者，见
 > [event-model.md](./event-model.md) §5。
 

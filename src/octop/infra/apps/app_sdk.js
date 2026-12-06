@@ -15,6 +15,7 @@
   };
   var TIMEOUT_MS = 30000;
   var dataListeners = [];
+  var eventListeners = [];
   var viewportListeners = [];
   var visibilityListeners = [];
   var themeListeners = [];
@@ -245,11 +246,23 @@
       window.dispatchEvent(new CustomEvent("octop:data-changed", { detail: detail }));
     } catch (e) {}
   }
+  function emitAppEvent(detail) {
+    for (var i = 0; i < eventListeners.length; i++) {
+      try { eventListeners[i](detail); } catch (e) {}
+    }
+    try {
+      window.dispatchEvent(new CustomEvent("octop:app-event", { detail: detail }));
+    } catch (e) {}
+  }
   window.addEventListener("message", function (event) {
     var data = event.data;
     if (!data || data.source !== "octop-app-host") return;
     if (data.type === "data-changed") {
       emitDataChange(data.data || {});
+      return;
+    }
+    if (data.type === "app-event") {
+      emitAppEvent(data.data || {});
       return;
     }
     var entry = pending.get(data.id);
@@ -436,6 +449,14 @@
       return function () {
         var index = dataListeners.indexOf(callback);
         if (index >= 0) dataListeners.splice(index, 1);
+      };
+    },
+    onEvent: function (callback) {
+      if (typeof callback !== "function") return function () {};
+      eventListeners.push(callback);
+      return function () {
+        var index = eventListeners.indexOf(callback);
+        if (index >= 0) eventListeners.splice(index, 1);
       };
     },
     openExternal: function (url) { return call("openExternal", { url: url || "" }); },

@@ -169,8 +169,9 @@ app inbox 目前把它编码进 `event_id`（`ext_{external_event_id}`），没�
 6. ~~**限流命中静默。**~~ **已修复（2026-11-18）**：命中
    `max_per_minute` 时累加 `external_event_rate_limited_total`，并通过
    `IngestResult.rate_limited` 暴露到入站 webhook 与 MiniApp emit 响应。
-7. **`app_event` WS 帧没有消费者。** worker 会推送（`src/octop/infra/events/worker.py:632-642`），
-   但 dashboard 源码中没有处理该帧的分支；当前只有 `app.inbox` 的轮询接口可用。
+7. ~~**`app_event` WS 帧没有消费者。**~~ **已修复（2026-12-06）**：dashboard 的
+   `notifications/ws` 消费 `app_event`，按 `app_id` 转发到对应 MiniApp iframe；
+   SDK 新增 `octopApp.onEvent(cb)` 与 `octop:app-event` DOM 事件。
 8. **保留期不齐。** 外部事件 30 天硬编码；`team_events` 没有清理；
    `light_app_events` 只在写入时 prune。
 9. **顺序未定义。** 外部平面没有 `ordering_key`，同一 app 的并发投递可能乱序；

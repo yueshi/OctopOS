@@ -17,6 +17,7 @@ import {
   parseDashboardPushFrame,
   truncatePushText,
 } from "../utils/dashboardPushToast";
+import { parseAppEventFrame } from "../utils/appEventFrame";
 import styles from "./useDashboardPushToast.module.less";
 
 interface ApprovalRequiredFrame {
@@ -90,6 +91,13 @@ export function useDashboardPushToast(): void {
   refreshRef.current = refresh;
 
   useDashboardNotifySocket((raw) => {
+    const appEvent = parseAppEventFrame(raw);
+    if (appEvent) {
+      window.dispatchEvent(
+        new CustomEvent("octop:app-event", { detail: appEvent }),
+      );
+      return;
+    }
     const frame = raw as Partial<
       | ApprovalRequiredFrame
       | ThreadUpdatedFrame

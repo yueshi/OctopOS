@@ -18,6 +18,7 @@ import {
   useMiniAppDataVersion,
 } from "./useMiniAppDataVersion";
 import { fullscreenContainer } from "../../utils/overlayContainer";
+import type { AppEventFrame } from "../../utils/appEventFrame";
 
 const { Text } = Typography;
 
@@ -137,6 +138,22 @@ export default function MiniAppFrame({
     window.addEventListener(MINIAPP_GAME_FINISHED_EVENT, onGameFinished);
     return () =>
       window.removeEventListener(MINIAPP_GAME_FINISHED_EVENT, onGameFinished);
+  }, [appId]);
+
+  // The notify socket is consumed once at the layout level; it re-dispatches
+  // `app_event` frames as a DOM event. Forward only frames for this app to the
+  // sandbox, where the SDK exposes them through `octopApp.onEvent`.
+  useEffect(() => {
+    const onAppEvent = (event: Event) => {
+      const detail = (event as CustomEvent<AppEventFrame>).detail;
+      if (!detail || detail.app_id !== appId) return;
+      frameRef.current?.contentWindow?.postMessage(
+        { source: "octop-app-host", type: "app-event", data: detail },
+        "*",
+      );
+    };
+    window.addEventListener("octop:app-event", onAppEvent);
+    return () => window.removeEventListener("octop:app-event", onAppEvent);
   }, [appId]);
 
   const reportViolation = useCallback(

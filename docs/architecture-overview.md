@@ -358,7 +358,7 @@ MiniApp 不是一个平级模块，而是一条**穿透三层**的纵向链路�
 事件平面另有已确认缺口（权威列表见
 [`docs/event-model.md`](./event-model.md) §5，不在上述四条内）：
 
-- `app_event` 的 WS 帧没有消费者——worker 会推送，Dashboard 没有处理分支；当前只能用 `app.inbox` 轮询。
+- ~~`app_event` 的 WS 帧没有消费者~~——已修复（2026-12-06）：dashboard `notifications/ws` 转发到对应 iframe，SDK 暴露 `onEvent`。
 - 保留期不齐——外部事件 30 天硬编码，`team_events` 没有清理，`light_app_events` 只在写入时 prune。
 - 顺序未定义——外部平面没有 `ordering_key`，同一 app 的并发投递可能乱序；`app.import` 的 `replace` 没有 `snapshot_version` 水位保护。
 - payload 治理未定——完整 payload 存 `external_events.payload_json`（上限 256 KiB），PII 脱敏与保留策略待明确。

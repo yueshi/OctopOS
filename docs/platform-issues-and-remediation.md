@@ -316,7 +316,7 @@ prompt_hash / config_version
 
 ### 现象
 
-`docs/event-model.md` 已列出多个未闭环项：`expert.turn` 重试可能重复执行、`team_events` 没有清理、外部平面没有 `ordering_key`、payload 以原始 JSON 存储且 PII 治理未定义、`app_event` WS 帧没有消费者。
+`docs/event-model.md` 已列出多个未闭环项：`expert.turn` 重试可能重复执行、`team_events` 没有清理、外部平面没有 `ordering_key`、payload 以原始 JSON 存储且 PII 治理未定义。`app_event` WS 帧的 dashboard 消费者已于 2026-12-06 补齐。
 
 ### 根因
 
