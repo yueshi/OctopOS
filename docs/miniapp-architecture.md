@@ -1,6 +1,6 @@
 # MiniApp 功能与架构（完整版）
 
-> 快照：2026-12-05，分支 `feature/interior-design-miniapp`，schema **v54**。
+> 快照：2026-12-06，分支 `feature/interior-design-miniapp`，schema **v55**。
 >
 > 本文是 MiniApp 的**完整功能与架构参考**：定位、功能全景、系统分层、运行时、数据、权限、动作/产物/事件、接口、关键流程、安全、运维与演进。
 >
@@ -407,7 +407,7 @@ octopApp.listRows()
 ### 6.5 迁移与版本
 
 - 迁移编号成对：`infra/db/migrations/00N_*.sql` + `00N_*.pg.sql`。
-- 当前 `_schema_version = 52`；`tests/unit/db/test_db_pool.py` 断言同步。
+- 当前 `_schema_version = 55`；`tests/unit/db/test_db_pool.py` 断言同步。
 - 未发布 schema 工作折叠进当前未发布版本；`migrate.py` 提供幂等自愈 helper。
 - 资源表使用整数 `id` + 公共字符串 `{entity}_id`；子表 FK 字符串 id。
 

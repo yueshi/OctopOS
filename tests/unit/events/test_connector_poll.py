@@ -202,11 +202,38 @@ def test_cleanup_removes_expired_events(repos: RepoBundle) -> None:
         occurred_at=None,
         payload={"summary": "old"},
     )
+    repos.agent_repo.create(agent_id="team-1", user_id=1, name="crew", kind="team")
+    app = repos.light_app_repo.create(
+        agent_id="team-1",
+        owner_user_id=1,
+        name="Tracker",
+    )
+    app_event = repos.app_event_repo.create(
+        app_id=app.app_id,
+        event_type="order.updated",
+        summary="old inbox",
+    )
+    team_event = repos.team_event_repo.append(
+        "team-1",
+        type="order.updated",
+        dedupe_key="old-team-1",
+    )
+    assert team_event is not None
     with repos.db.connect() as conn:
         conn.execute(
             "UPDATE external_events SET received_at = 100 WHERE event_id = ?",
             (result.event.event_id,),
         )
+        conn.execute(
+            "UPDATE light_app_events SET created_at = 100 WHERE event_id = ?",
+            (app_event.event_id,),
+        )
+        conn.execute(
+            "UPDATE team_events SET created_at = 100, consumed_at = 100 WHERE event_id = ?",
+            (team_event.event_id,),
+        )
     worker = ExternalEventWorker(repos=repos, app_service=None)
-    assert worker.cleanup(now=100 + 30 * 24 * 3600 + 1) == 1
+    assert worker.cleanup(now=100 + 30 * 24 * 3600 + 1) == 3
     assert repos.external_event_repo.get(result.event.event_id) is None
+    assert repos.app_event_repo.get_for_app(app.app_id, app_event.event_id) is None
+    assert repos.team_event_repo.get(team_event.event_id) is None

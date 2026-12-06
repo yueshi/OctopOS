@@ -359,8 +359,8 @@ MiniApp 不是一个平级模块，而是一条**穿透三层**的纵向链路�
 [`docs/event-model.md`](./event-model.md) §5，不在上述四条内）：
 
 - ~~`app_event` 的 WS 帧没有消费者~~——已修复（2026-12-06）：dashboard `notifications/ws` 转发到对应 iframe，SDK 暴露 `onEvent`。
-- 保留期不齐——外部事件 30 天硬编码，`team_events` 没有清理，`light_app_events` 只在写入时 prune。
-- 顺序未定义——外部平面没有 `ordering_key`，同一 app 的并发投递可能乱序；`app.import` 的 `replace` 没有 `snapshot_version` 水位保护。
+- ~~保留期不齐~~——已修复（2026-12-06）：worker cleanup 同时清理 30 天前的 `external_events`、`light_app_events` 与已消费的 `team_events`。
+- 顺序未定义——外部平面没有 `ordering_key`，同一 app 的并发投递可能乱序；`app.import` 的 `replace` 已加 `snapshot_version`/`occurred_at` 水位（2026-12-06）。
 - payload 治理未定——完整 payload 存 `external_events.payload_json`（上限 256 KiB），PII 脱敏与保留策略待明确。
 
 > 此前本节列出的另外三条事件缺口（`light_app_events` 幂等键未按 app 作用域、
@@ -517,7 +517,7 @@ Super-agent 提供这层的设计模式（`docs/superagent-borrowing-design.md`�
 | 事件模型与投递契约（术语、保证、已知缺口） | `docs/event-model.md` |
 | 外部事件平面（实现细节） | `docs/external-events-design.md` |
 | 团队 L3 路线图 | `docs/team-l3-roadmap.md` |
-| MiniApp 功能、架构与实现现状 | `docs/miniapp-overview.md`（**MiniApp 的权威现状**，含 schema v54、49 个 agent 工具、外部写服务） |
+| MiniApp 功能、架构与实现现状 | `docs/miniapp-overview.md`（**MiniApp 的权威现状**，含 schema v55、49 个 agent 工具、外部写服务） |
 | MiniApp 完整功能与架构 | `docs/miniapp-architecture.md`（完整功能/架构参考，现状 + 目标架构） |
 | MiniApp 平台蓝图与引擎升级 | `docs/miniapp-blueprint.md`、`docs/miniapp-engine-upgrade-plan.md` |
 | 开源小程序容器/跨端框架调研 | `docs/miniapp-oss-engine-survey.md`（外部方案对比与选型建议） |

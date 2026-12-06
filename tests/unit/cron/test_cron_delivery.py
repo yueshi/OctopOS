@@ -295,6 +295,43 @@ async def test_agent_strips_orphan_thinking_prefix() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_turn_receipt_callback_runs_after_stream() -> None:
+    session = _session(channel_type="feishu")
+
+    async def _stream(_aid: str, _request: dict):
+        yield {"type": "token", "content": "done"}
+
+    agent_manager = MagicMock()
+    agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
+    agent_manager.prepare_chat_mcp = AsyncMock(return_value=[])
+    agent_manager.stream = _stream
+    agent_manager.get_row = MagicMock(return_value=None)
+
+    gateway = MagicMock()
+    gateway.run_in_session = _run_locked
+    gateway.require_session = MagicMock(return_value=session)
+    gateway.push_session_text = AsyncMock()
+
+    calls: list[str] = []
+    service = CronDeliveryService(
+        gateway=gateway,
+        agent_manager=agent_manager,
+        repos=MagicMock(),
+    )
+    await service.deliver(
+        _command(
+            task_type="agent",
+            prompt="run",
+            turn_key="expert:dlv_1",
+            on_turn_complete=lambda: calls.append("receipt"),
+        )
+    )
+
+    assert calls == ["receipt"]
+    gateway.push_session_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_fresh_thread_resets_before_require_session() -> None:
     session = _session(channel_type="feishu")
     order: list[str] = []

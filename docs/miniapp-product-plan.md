@@ -1,6 +1,6 @@
 # MiniApp 产品定位与路线图
 
-> 日期：2026-11-15（路线图 2026-12-05 重排；事实数据同步至 2026-12-05），分支 `feature/interior-design-miniapp`，schema **v34 → v54**。
+> 日期：2026-11-15（路线图 2026-12-06 更新；事实数据同步至 2026-12-06），分支 `feature/interior-design-miniapp`，schema **v34 → v55**。
 >
 > 口径：**实现现状以 [MiniApp 功能与架构现状](./miniapp-overview.md) 为准；需求与决策历史见
 > [MiniApp 平台路线图](./miniapp-platform-roadmap.md)；阶段执行细节见

@@ -166,3 +166,12 @@ class TeamEventRepo:
                 f"WHERE event_id IN ({placeholders}) AND consumed_at IS NULL",
                 (now_ts(), decision_id, *event_ids),
             )
+
+    def delete_older_than(self, before: int, *, consumed_only: bool = True) -> int:
+        """Retention for the append-only ledger; unconsumed events survive."""
+        sql = "DELETE FROM team_events WHERE created_at < ?"
+        if consumed_only:
+            sql += " AND consumed_at IS NOT NULL"
+        with self._db.transaction() as conn:
+            cursor = conn.execute(sql, (int(before),))
+        return int(cursor.rowcount)

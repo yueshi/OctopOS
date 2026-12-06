@@ -343,8 +343,8 @@ class Target(Protocol):
 - import：payload 的 `records`/`data` → `import_rows(mode=mapping.mode or "append", ...)`；
   支持 `mapping.upsert_key`；`replace` 需要显式声明。
 - 重复 delivery：append 由 `client_request_id`（`evt:{event_id}:{index}`）去重；
-  `replace` 重复执行结果一致，但没有快照水位保护。
-- 已知缺口：`ImportResult` 的 skipped/errors/warnings 未写入 delivery；PII 列默认置空。
+  `replace` 已按 `(app, table, source)` 加 `snapshot_version`/`occurred_at` 水位（2026-12-06），旧快照 ignore + metric。
+- 已知缺口：`ImportResult` 的 skipped/errors/warnings 已写入 delivery（v41）；PII 列默认置空仍保留。
 - 数据更新后可选 WS 帧；MVP 不阻塞。
 
 ---

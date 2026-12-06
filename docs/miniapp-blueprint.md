@@ -1,6 +1,6 @@
 # MiniApp 平台蓝图：定位、功能、接口与引擎升级
 
-> 快照：2026-12-05，分支 `feature/interior-design-miniapp`，schema **v54**。
+> 快照：2026-12-06，分支 `feature/interior-design-miniapp`，schema **v55**。
 >
 > 角色：本文是 MiniApp 的**总纲**，合并「定位 / 功能 / 人机双表面接口 / 引擎升级 / 路线图」。
 > 现状细节以 [MiniApp 功能与架构现状](./miniapp-overview.md) 为准；产品取舍以 [MiniApp 产品定位与路线图](./miniapp-product-plan.md) 为准；引擎细节以 [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md) 为准。

@@ -20,7 +20,7 @@
 
 1. **target 身份与 target 级授权**——现在是 source 中心：source 属于用户，订阅由 owner 预先配置，发布方不能寻址某个 MiniApp。
 2. **事件契约**——`event_type` 是自由字符串，没有 schema、版本、目录；开放 API 的事件类型就是接口契约。
-3. **MiniApp 语义**——`app` target 已有 `refresh/import/inbox`；import 支持 `append`/`upsert_key`（`src/octop/infra/events/worker.py`）。仍缺 app-scoped ingress、`app.agent_turn`，且 `replace` 没有快照水位；实时 `onEvent` 已补（2026-12-06）。
+3. **MiniApp 语义**——`app` target 已有 `refresh/import/inbox`；import 支持 `append`/`upsert_key`（`src/octop/infra/events/worker.py`）。仍缺 app-scoped ingress、`app.agent_turn`；`replace` 快照水位与实时 `onEvent` 已于 2026-12-06 补齐。
 4. **顺序与幂等**——outbox 是 at-least-once，app 并发 4（`worker.py:42`），没有 per-target 串行；`replace` 在乱序/重试下会覆盖新数据。
 
 `eventtype@host:agent:miniapp` 作为**人读别名**可以，但不建议作为规范 wire format。它把 type、target、source 三个正交维度塞进一个字符串，分隔符会和 `host:port`、IPv6、名字中的 `:`/`@` 冲突；`host` 在单实例下冗余，在多实例下是联邦问题；`agent` 是可变绑定（`src/octop/infra/db/repos/apps.py:324` 可改），`name` 不唯一，只有 `app_id` 是稳定身份。
@@ -188,7 +188,7 @@ app-scoped event log / dead-letter / replay
 | mode | 做什么 | 幂等/顺序 | 建议 |
 |---|---|---|---|
 | `app.append` / `app.upsert` | 写行；配置 `upsert_key` | `client_request_id=event_id` 或 `(source_id, source_key)`；append 与顺序无关 | **P0** |
-| `app.replace` | 整表快照替换 | 必须带 `snapshot_version` 或单调 `occurred_at`；per-app 串行 | **P1，默认关闭** |
+| `app.replace` | 整表快照替换 | 必须带 `snapshot_version` 或单调 `occurred_at`；per-app 串行（水位已实现 2026-12-06） | **P1，默认关闭** |
 | `app.refresh` | 触发已有 `light_app_sources` 拉取 | 已有 source 状态/退避 | 已有 |
 | `app.notify` | 事件推给打开的 MiniApp UI | 按 `event_id` 去重；best-effort；持久化可回放 | **P1** |
 | `app.agent_turn` | 由 owning agent 跑一轮 | 按 agent 串行；owner 身份、预算、注入防护 | **P1** |
@@ -197,7 +197,7 @@ app-scoped event log / dead-letter / replay
 关键点：
 
 - **append/upsert 是 P0**。`import_rows` 已支持 `mode="append"` 和 `upsert_key`（`src/octop/infra/apps/service.py:2404-2420`、`2576-2610`），`append_data_row` 也已支持 `client_request_id`（`src/octop/infra/db/repos/apps.py:334-343`）。worker 现已改为 `append` + `client_request_id`，`upsert_key` 也已接通；仍需补 `replace` 水位和 `ImportResult` 可见性。
-- **replace 必须加保护**。当前 `_records` 只拒绝空列表（`worker.py:84-93`），但一个“部分快照”仍会覆盖全表。要求 `snapshot_version` 单调，或按 `(app, table, source)` 存 `last_event_at` 水位；旧事件直接 ignore + metric，不要静默覆盖。
+- **replace 必须加保护**。已实现（2026-12-06）：worker 按 `(app, table, source)` 比较 `snapshot_version` / `occurred_at`，旧快照直接 ignore + metric，不再覆盖新数据；表为 `light_app_import_watermarks`。
 - **notify 不需要新 broker**。事件已经落在 `external_events`；加 `GET /api/apps/{app_id}/events?after_id=...`，dashboard 按现有 `data_version` 轮询模式转发给 iframe；公开页走 token-scoped SSE/轮询。MiniApp SDK 增加 `onEvent(cb)`。低延迟再上 WS/SSE，不要一上来做完整 AG-UI。
 - **agent_turn 的身份是 app owner，不是发布方**。事件是数据，不是用户指令；prompt 明确“外部内容只作数据”，预算记在 app owner，失败通知 owner。不要用只读的 app assistant 做动作类事件。
 
@@ -232,7 +232,7 @@ app-scoped event log / dead-letter / replay
 1. `POST /api/apps/{app_id}/events` + app-scoped key；内部映射到 bound source，复用 outbox。
 2. CloudEvents 解析（structured + binary），legacy 兼容；`Ce-Id` 必填。
 3. ✅（已落地）`app.append` / `app.upsert`：传 `client_request_id` / `source_key`；不再强制 `replace`。
-4. `replace` 加 `snapshot_version`/`occurred_at` 水位保护。
+4. ✅ `replace` 已加 `snapshot_version`/`occurred_at` 水位保护（2026-12-06）。
 5. 每 app 的 `ordering_key` / 单飞；修 dedupe 并发竞态。
 6. ◐（部分）`GET /api/apps/{app_id}/events` 已有；尚不含 delivery 状态/错误。
 7. 最小事件类型 allowlist + JSON Schema。

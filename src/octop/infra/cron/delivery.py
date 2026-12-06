@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -48,6 +49,14 @@ class CronDeliveryCommand:
     mcp_servers: tuple[str, ...]
     meta: dict[str, Any] = field(default_factory=dict)
     usage_source: str = "cron"
+    turn_key: str = ""
+    """Stable idempotency key for external event turns."""
+    on_turn_complete: Callable[[], None] | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+    )
+    """Persist the turn receipt before the caller marks the delivery delivered."""
 
 
 class CronDeliveryService:
@@ -201,6 +210,11 @@ class CronDeliveryService:
             # A finished cron turn is checkpoint-authoritative; paused ones
             # still need the synthetic stream row for their partial answer.
             tracker.completed = not interaction_required
+            # Persist the receipt as soon as the LLM turn is authoritative.
+            # A retry after a crash before the delivery row is finished can
+            # then skip re-running the turn.
+            if command.on_turn_complete is not None and not interaction_required:
+                command.on_turn_complete()
         finally:
             if not wake_noop:
                 inputs = tracker.inputs

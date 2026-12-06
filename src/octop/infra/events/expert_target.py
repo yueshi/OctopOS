@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from octop.i18n import tr
@@ -70,6 +71,9 @@ class ExpertTarget:
         subscription: ExternalSubscriptionRow,
         source: ExternalSourceRow,
         attempt: int,
+        *,
+        turn_key: str = "",
+        on_turn_complete: Callable[[], None] | None = None,
     ) -> None:
         agent = self._repos.agent_repo.get(subscription.target_id)
         if agent is None or getattr(agent, "kind", "") != "expert":
@@ -142,6 +146,8 @@ class ExpertTarget:
                 "subscription_id": subscription.subscription_id,
             },
             usage_source=EXTERNAL_USAGE_SOURCE,
+            turn_key=turn_key,
+            on_turn_complete=on_turn_complete,
         )
         await self._delivery.deliver(command)
 

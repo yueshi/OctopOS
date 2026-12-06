@@ -135,7 +135,7 @@ Scope: 把 Octop 收敛为「单节点、自托管、面向具体业务的 Agent
 |---|---|---|---|---|
 | M2.1 | 执行信封 | 每 agent/app：并发上限、墙钟超时、最大工具调用数、token 硬顶、内存/CPU 保护；shell/execute 默认进隔离域（bwrap/子进程；Docker 可选）；取消要能强杀 | 失控循环在限定时间内终止；节点保持可响应；内存/CPU 超限可观测 | `infra/agents/manager.py`、`infra/backend/`、harness 执行层、`octop-harness` 配置 |
 | M2.2 | 监督与恢复 | 持久化 turn/job 的 running/queued 状态；重启时标记孤儿并恢复或明确失败；`stop()` 取消在飞 self 回合 | 长任务中重启：状态可见、可恢复或明确失败；不再「重启即丢」 | `infra/agents/teams/jobs.py`、`inbox`、`cron/manager.py`、`proactive/scheduler.py` |
-| M2.3 | 事件平面正确性 | 修 `docs/event-model.md` §5 的 P0：app inbox 幂等键按 app 作用域、PG 并发冲突安全、`app.import` 结果与 PII、`expert.turn` 幂等、限流可见、id 熵 | 每个 P0 有回归用例；重试不再重复跑 LLM | `infra/events/`、`infra/apps/service.py`、`infra/db/repos/` |
+| M2.3 | 事件平面正确性 | 修 `docs/event-model.md` §5 的 P0：app inbox 幂等键按 app 作用域、PG 并发冲突安全、`app.import` 结果与 PII、`expert.turn` 幂等、限流可见、id 熵 | 每个 P0 有回归用例；重试不再重复跑 LLM（2026-12-06 已完成） | `infra/events/`、`infra/apps/service.py`、`infra/db/repos/` |
 | M2.4 | 调度语义统一 | 一套 lease/idempotency/backpressure 抽象；cron/proactive/team 加 DB 租约或显式单实例断言；backlog/queue 指标 | 多实例下列举的任务不重复执行（或明确拒绝多实例）；积压可见 | `infra/cron/manager.py`、`infra/proactive/scheduler.py`、`infra/agents/teams/sweeper.py` |
 | M2.5 | 预算硬闸门 | `paused_budget` 置位；`budget_reserved` 结算/释放；decision/proactive/cron/app assistant 全部计费；预算耗尽停止新工作 | 预算耗尽后不再派发；在途回合有上限；无未计费 LLM 路径 | `infra/agents/teams/dispatcher.py`、`team_runtime.py`、`usage_record.py`、`proactive/service.py` |
 

@@ -1,6 +1,6 @@
 # MiniApp 引擎升级方案与落地计划
 
-> 快照：2026-12-05，分支 `feature/interior-design-miniapp`，schema **v54**。
+> 快照：2026-12-06，分支 `feature/interior-design-miniapp`，schema **v55**。
 >
 > 范围：同一个 MiniApp 在 PC / 移动 / IM / 公开链接上的渲染升级，含 2D / 2.5D / 3D、宿主引擎运行时、资产管线、安全与分阶段落地。
 >

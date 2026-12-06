@@ -12,6 +12,7 @@ from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo
 from octop.infra.db.repos.app_artifacts import LightAppArtifactRepo
 from octop.infra.db.repos.app_bindings import LightAppBindingRepo
 from octop.infra.db.repos.app_events import AppEventRepo
+from octop.infra.db.repos.app_import_watermarks import LightAppImportWatermarkRepo
 from octop.infra.db.repos.app_ingress import LightAppIngressRepo
 from octop.infra.db.repos.app_join_codes import AppJoinCodeRepo
 from octop.infra.db.repos.app_member_invites import AppMemberInviteRepo
@@ -113,6 +114,7 @@ class RepoBundle:
     app_service_repo: LightAppServiceRepo
     app_service_operation_repo: LightAppServiceOperationRepo
     app_event_repo: AppEventRepo
+    app_import_watermark_repo: LightAppImportWatermarkRepo
     app_ingress_repo: LightAppIngressRepo
     app_webhook_repo: LightAppWebhookRepo
     app_schedule_repo: LightAppScheduleRepo
@@ -179,6 +181,7 @@ class RepoBundle:
             app_service_repo=LightAppServiceRepo(db),
             app_service_operation_repo=LightAppServiceOperationRepo(db),
             app_event_repo=AppEventRepo(db),
+            app_import_watermark_repo=LightAppImportWatermarkRepo(db),
             app_ingress_repo=LightAppIngressRepo(db),
             app_webhook_repo=LightAppWebhookRepo(db),
             app_schedule_repo=LightAppScheduleRepo(db),

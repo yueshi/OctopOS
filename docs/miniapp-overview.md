@@ -1,8 +1,10 @@
 # MiniApp 功能与架构现状
 
-> 快照：2026-12-05，分支 `feature/interior-design-miniapp`，schema **v54**（049–054 已应用；2026-11-24 基线 v52 + 12-05 增量）；PR-11/12 已实现并部署（commit `f46f7a1c`）。
+> 快照：2026-12-06，分支 `feature/interior-design-miniapp`，schema **v55**（049–055 已应用；2026-11-24 基线 v52 + 12-05/12-06 增量）；PR-11/12 已实现并部署（commit `f46f7a1c`）。
 >
 > **2026-12-05 增量**：schema **v54** 新增 `light_apps.render_json`（render profile）与 `light_app_artifacts`（artifact 元数据）；新增 `/api/apps/{app_id}/artifacts` 上传/列表/元数据/下载/删除、artifact 短时签名下载 URL、Range/206、`app_list_artifacts` / `app_create_artifact` / `app_attach_artifact` 工具、GLB 结构/预算校验、retention 过期清理（上传后机会式 + 每小时全局 sweeper）、备份/恢复纳入 32MB 以内 artifact、应用详情「产物」页签与行详情「行产物」抽屉，以及公开链接显式 `public_link` artifact 的只读接口；`octopApp.device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 已加入 Dashboard 与公开链接 SDK；`scene.json` 已支持服务端校验、API/工具、Three.js 宿主 runtime（仅 `webgl2`/`webgpu` 档注入）与 Playwright 截图预览；`interior-plan` 模板已接入 3D 视图（elements → scene，门窗洞口剖切、家具 GLB/盒体，失败回退 2.5D）；页面 SDK 已收敛为单一源码 `src/octop/infra/apps/app_sdk.js`，公开链接通过 `__OCTOP_PUBLIC__` 进入只读模式。详见 [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md)。
+>
+> **2026-12-06 增量**：schema **v55** 新增 `light_app_import_watermarks`（事件 replace 水位）；`app.import` 的 `replace` 旧快照会被忽略并记 metric；`expert.turn` 增加 turn receipt，崩溃重试不重跑已完成的回合；`ExternalEventWorker.cleanup` 同时清理 `light_app_events` 与已消费的 `team_events`。
 >
 > 口径：**以当前代码与测试为准**。仓库里多份 `light-apps-*` / `miniapp-*` 文档是不同阶段的设计稿，只保留动机与历史记录，并在文首指向本文；本文把已落地的事实和明确未落地的部分分开写。
 >
@@ -719,6 +721,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `light_app_row_history` | 行级变更历史 | `app_id`、`table_key`、`row_id`、`version`、`action`、`before_json`、`after_json`、`actor`、`source`、`changed_at` |
 | `light_app_tasks` | AI 任务状态机 | `task_id`、`app_id`、`table_key`、`row_id`、`task_type`、`status`、`input_json`、`result_json`、`actor_user_id`、`agent_id`、`model_ref`、`thread_id`、`idempotency_key`、`attempts`、`cancel_requested`、`lease_until` |
 | `light_app_artifacts` | 产物元数据（v54） | `artifact_id`、`app_id`、`table_key`、`row_id`、`kind`、`name`、`mime`、`bytes`、`sha256`、`storage_path`、`visibility`、`source`、`metadata_json`、`created_by`、`agent_id`、`task_id`、`expires_at`、`retention_days` |
+| `light_app_import_watermarks` | 事件 replace 水位（v55） | `app_id`、`table_key`、`source_key`、`snapshot_version`、`occurred_at`、`updated_at`；主键 `(app_id, table_key, source_key)` |
 | `light_app_tables.row_scope` | 行级范围 | `app`（协作者共享）或 `user`（普通用户只看自己创建的行） |
 | `light_app_tables.member_visible` | 成员可见性 | 已约束 `participate` 可读表；默认 0，owner 在成员页逐表开启 |
 | `light_app_tables.rules_json` | 表规则 | v1 状态机：`state_field` + `transitions`；可选 `triggers.on_create/on_update`（写收件箱） |
@@ -726,7 +729,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `users.kind` | 主体类型 | `member` / `guest` 已参与登录、Principal 解析与运行时授权 |
 | `goal_deliverables` | 团队交付物 | `artifact_type` 支持 `app`，`artifact_ref=app_id` |
 
-迁移编号：025（应用/协作者/多表/助手/数据源）→ 026（交付物）→ 027（外部事件）→ 028（行入库）→ 029（公开链接）→ 030（表可见性/能力清单/HTML 回滚/看板）→ 031（访问申请）→ 032（服务绑定）→ 033（行级范围）→ 034（表规则）→ 035（访问申请双 owner / pending 唯一索引）→ 036（外部服务声明/缓存）→ 037（应用事件收件箱）→ 038（应用级调度）→ 039（通知收件箱）→ 040（行级变更历史）→ 041（事件幂等作用域 / delivery 结果）→ 042（出站 Webhook）→ 043（app-owned 入站入口）→ 044（服务请求头）→ 045（setup plans / channel identity / app access codes）→ 046（MiniApp identity primitives）→ 047（collaborator status / invites / join codes / app_sessions / host policy）→ 048（IM identity v2 / access-code sender fields / channel link codes）→ 049（调度加固：去重 + `snapshot_publication` 唯一索引）→ 050（AI 任务表）→ 051（用量归因 `app_id`/`task_id`）→ 052（外部写服务 + 幂等账本）。当前 `_schema_version = 52`，`tests/unit/db/test_db_pool.py` 断言为 52。
+迁移编号：025（应用/协作者/多表/助手/数据源）→ 026（交付物）→ 027（外部事件）→ 028（行入库）→ 029（公开链接）→ 030（表可见性/能力清单/HTML 回滚/看板）→ 031（访问申请）→ 032（服务绑定）→ 033（行级范围）→ 034（表规则）→ 035（访问申请双 owner / pending 唯一索引）→ 036（外部服务声明/缓存）→ 037（应用事件收件箱）→ 038（应用级调度）→ 039（通知收件箱）→ 040（行级变更历史）→ 041（事件幂等作用域 / delivery 结果）→ 042（出站 Webhook）→ 043（app-owned 入站入口）→ 044（服务请求头）→ 045（setup plans / channel identity / app access codes）→ 046（MiniApp identity primitives）→ 047（collaborator status / invites / join codes / app_sessions / host policy）→ 048（IM identity v2 / access-code sender fields / channel link codes）→ 049（调度加固：去重 + `snapshot_publication` 唯一索引）→ 050（AI 任务表）→ 051（用量归因 `app_id`/`task_id`）→ 052（外部写服务 + 幂等账本）→ 053（render profile）→ 054（artifact 元数据）→ 055（事件 replace 水位）。当前 `_schema_version = 55`，`tests/unit/db/test_db_pool.py` 断言为 55。
 
 每条迁移除 SQL 文件（`.sql` / `.pg.sql` 成对）外，都有 `src/octop/infra/db/migrate.py` 里的幂等修复辅助函数（如 `_ensure_light_app_external_write_schema`），启动时对「记录版本跳过了文件」的库自愈；两份实现必须保持等价。
 
@@ -1498,12 +1501,12 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 ### 7.3 文档漂移
 
 - 已修正：`docs/light-apps-architecture.md` 的“未实施”状态。
-- **已同步（2026-12-05）**：`docs/architecture-overview.md` 已更新 MiniApp 现状行（schema v54）与调研入口；其余历史数据仍以本文为准。
+- **已同步（2026-12-06）**：`docs/architecture-overview.md` 已更新 MiniApp 现状行（schema v55）与调研入口；其余历史数据仍以本文为准。
 - 已删除：`light-apps-multi-table-design.md`、`light-apps-assistant-and-import-design.md`（内容已并入本文 §2.2 / §2.6 / §2.7），以及过时的演示稿 `miniapp-platform-roadmap.html` / `.pptx`。
 - 所有保留的 MiniApp 设计稿已加统一的“当前实现状态见 `miniapp-overview.md`”指针；设计稿只保留动机、取舍和历史记录。
 - `docs/miniapp-platform-roadmap.md` 的 R1 状态准确；R2 的外部服务/事件/调度、R3 的 IM 公开链接与 owner 身份绑定（D4-lite）已落地；公开看板与迁移包 v2 仍未做。
 - `docs/miniapp-identity-access-plan.md` 是 v3 设计；P0/P1/P2a 已实现（v48，PR-01~12）。
-- **本文已对齐 schema v54**（2026-12-05：053 render / 054 artifacts；此前 2026-11-24 对齐到 v52）：迁移链补到 054，`light_apps.render_json` / `light_app_artifacts` 补进表清单，能力位从 12 补到 14，路由数从「约 102」修正为「约 156」，SDK 从 19 个顶层方法修正为 23 个（2026-12-06 增至 24，新增 `onEvent`）。
+- **本文已对齐 schema v55**（2026-12-06：055 event import watermarks；此前 2026-12-05 对齐到 v54）：迁移链补到 055，`light_apps.render_json` / `light_app_artifacts` / `light_app_import_watermarks` 补进表清单，能力位从 12 补到 14，路由数从「约 102」修正为「约 156」，SDK 从 19 个顶层方法修正为 23 个（2026-12-06 增至 24，新增 `onEvent`）。
 - 本文作为当前状态的单一入口。
 
 ---

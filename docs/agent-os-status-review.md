@@ -77,7 +77,7 @@ Related: `docs/agent-os-roadmap.md`（实施路线）、`docs/agent-os-overall-p
 |---|---|---|
 | D1 | 执行隔离为零：默认 host-rooted `local_shell`，Agent 是进程内对象；无 per-agent 并发/内存/墙钟配额 | 一个失控循环拖垮节点 |
 | D2 | 权限是用户 ACL + 前端能力位：无 app principal，服务端只对 3 类能力二次校验，工具调用无审计 | 无法最小权限、追责、抗注入 |
-| D3 | 调度/事件语义碎片化：五套循环；cron/proactive/team 无 DB 租约；事件平面仍有 PG 并发/expert.turn 重试缺口（app inbox 作用域与 delivery 结果已修 v41） | 重复执行、丢事件、不可证 |
+| D3 | 调度/事件语义碎片化：五套循环；cron/proactive/team 无 DB 租约；事件平面 PG 并发 / expert.turn / retention / replace 水位已补（2026-12-06），剩余 ordering/payload 治理 | 重复执行、丢事件、不可证 |
 | D4 | 预算滞后：只有团队 token 预算 opt-in；无 `paused_budget`、reserved 结算、全路径计费 | 账单/死循环保护不足 |
 | D5 | 应用不是包：只有当前 HTML + 一版回滚；无版本/签名/迁移/市场；9 种扩展面、两种信任模型 | 无生态、升级/搬迁困难 |
 | D6 | 控制面/数据面同库、单写者、无 tenant；app 行 document-in-row、2 万行上限、全表过滤 | 热点争用、无租户、无扩展 |

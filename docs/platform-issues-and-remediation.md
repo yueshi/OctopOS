@@ -33,7 +33,7 @@
 | P0-2 | P0 | 回合运行上下文未持久化 | HITL resume 后模型、MCP、技能、知识库等配置丢失 | 引入 `TurnRuntimeContext`，暂停时快照、恢复时原样还原 | M |
 | P0-3 | P0 | 历史存在多套真相 | 重试文本拼接、空消息、重复行、历史重写成本高 | `thread_messages` 做 append-only canonical，checkpoint 只做执行状态 | L |
 | P1-1 | P1 | MiniApp 发布生命周期太薄 | 旧公开链接 404、无法回滚、发布前无法验证 | 不可变 publication versions + 发布前 smoke + 回滚 | M |
-| P1-2 | P1 | 事件平面已知缺口 | 重复执行、乱序、数据不清理、payload PII | 幂等键、retention、ordering_key、payload 治理 | M |
+| P1-2 | P1 | 事件平面已知缺口 | 乱序、payload PII | ordering_key、payload 治理（重复执行/retention/replace 水位已补） | M |
 | P1-3 | P1 | 可观测性不足 | 超时、卡顿、工具慢无法快速定位 | turn span + first-token/chunk-gap 指标 + trace | M |
 | P1-4 | P1 | 工作区/媒体路径靠字符串传递 | 预览、下载、artifact 反复出现路径解析问题 | 统一 `WorkspaceFileRef`，禁止从文本反解路径 | M |
 | P2-1 | P2 | 单进程 + 同步 SQLite 池 | 慢查询阻塞事件循环，难以横向扩展 | DB 调用线程化/异步化；明确单进程边界 | L |
@@ -316,13 +316,13 @@ prompt_hash / config_version
 
 ### 现象
 
-`docs/event-model.md` 已列出多个未闭环项：`expert.turn` 重试可能重复执行、`team_events` 没有清理、外部平面没有 `ordering_key`、payload 以原始 JSON 存储且 PII 治理未定义。`app_event` WS 帧的 dashboard 消费者已于 2026-12-06 补齐。
+`docs/event-model.md` 已列出多个未闭环项：外部平面没有 `ordering_key`、payload 以原始 JSON 存储且 PII 治理未定义。`expert.turn` receipt、`team_events`/`light_app_events` 清理、`app.import replace` 水位和 `app_event` dashboard 消费者已于 2026-12-06 补齐。
 
 ### 根因
 
 1. 投递引擎是 at-least-once，但部分 target 没有幂等实现；`expert.turn` 没有把 `delivery_id` 传到回合/用量层。
-2. 保留期按平面各自实现，`team_events`、`hitl_pending` 等控制表没有统一清理任务。
-3. 入站事件没有 `ordering_key`，同一 app 的并发投递可能乱序；`app.import` 的 `replace` 没有 snapshot 水位。
+2. 保留期按平面各自实现；`team_events`/`light_app_events` 已由 worker cleanup 统一清理，`hitl_pending` 等控制表仍待收口。
+3. 入站事件没有 `ordering_key`，同一 app 的并发投递可能乱序；`app.import` 的 `replace` 已加 snapshot 水位（2026-12-06）。
 4. payload 直接存 256 KiB 原文，没有分级、脱敏或 artifact 化。
 5. `app_event` WS 帧只发不收，属于“有信号无消费者”的半成品。
 
@@ -337,7 +337,7 @@ prompt_hash / config_version
 
 1. **幂等**：`expert.turn` 以 `delivery_id` 作为 turn idempotency key；`CronDeliveryService.deliver` 按 `cron_id + delivery_id` 去重；把结果写回 delivery 后再标记完成。
 2. **Retention**：统一 `retention_days` 配置，定时清理 `external_events`、`external_deliveries`、`team_events`、`light_app_events`、`hitl_pending`（已过期/已解决）。
-3. **Ordering**：为外部事件增加可选 `ordering_key`；`app.import replace` 增加 `snapshot_version` 水位，旧版本不能覆盖新版本。
+3. **Ordering**：为外部事件增加可选 `ordering_key`；`app.import replace` 已加 `snapshot_version` 水位（2026-12-06），旧版本不能覆盖新版本。
 4. **Payload 治理**：
    - 大于阈值的内容转 artifact，事件只存引用；
    - 入站时做 PII 检测/脱敏策略；
@@ -517,7 +517,7 @@ prompt_hash / config_version
 
 ### 现象
 
-`secrets` 表以明文 bytes 存储密钥（`src/octop/infra/db/repos/secrets.py:43`）；系统备份 tar.gz 默认包含数据库和 config，可能把 JWT secret、connector token、公开链接 token 一起打包；`hitl_pending` 只标记过期不删除，`team_events` 没有清理。
+`secrets` 表以明文 bytes 存储密钥（`src/octop/infra/db/repos/secrets.py:43`）；系统备份 tar.gz 默认包含数据库和 config，可能把 JWT secret、connector token、公开链接 token 一起打包；`hitl_pending` 只标记过期不删除（`team_events` 已由 worker cleanup 清理）。
 
 ### 根因
 

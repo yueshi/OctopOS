@@ -240,6 +240,50 @@ async def test_app_import_delivery(repos: RepoBundle, service: ExternalEventServ
     assert delivery.result["partial"] is False
 
 
+async def test_app_import_replace_ignores_stale_snapshot(
+    repos: RepoBundle, service: ExternalEventService
+) -> None:
+    source = _source(service)
+    _subscription(
+        repos,
+        source_id=source.source_id,
+        target_type="app",
+        target_id="app-1",
+        mode="app.import",
+        mapping={"table": "main", "mode": "replace"},
+    )
+    service.ingest(
+        source=source,
+        event_type="order.created",
+        external_id="snapshot-2",
+        occurred_at=200,
+        payload={"summary": "new", "records": [{"name": "new"}]},
+    )
+    app = FakeAppService()
+    worker = _worker(repos, app_service=app)
+
+    await worker.tick()
+    await worker.drain()
+    assert len(app.calls) == 1
+    assert app.calls[0][3] == "replace"
+
+    second = service.ingest(
+        source=source,
+        event_type="order.created",
+        external_id="snapshot-1",
+        occurred_at=100,
+        payload={"summary": "old", "records": [{"name": "old"}]},
+    )
+    await worker.tick()
+    await worker.drain()
+
+    assert len(app.calls) == 1
+    delivery = repos.external_delivery_repo.list_by_event(second.event.event_id)[0]
+    assert delivery.status == "delivered"
+    assert delivery.result["stale"] is True
+    assert delivery.result["skipped"] == 1
+
+
 async def test_app_inbox_delivery(repos: RepoBundle, service: ExternalEventService) -> None:
     source = _source(service)
     _subscription(
@@ -309,7 +353,13 @@ async def test_expert_turn_delivery(repos: RepoBundle, service: ExternalEventSer
     _ingest(service, source, {"summary": "订单 #9"})
     calls: list[tuple[str, str, int]] = []
 
-    async def expert(event: Any, subscription: Any, source: Any, attempt: int) -> None:
+    async def expert(
+        event: Any,
+        subscription: Any,
+        source: Any,
+        attempt: int,
+        **_kwargs: Any,
+    ) -> None:
         calls.append((event.summary, subscription.target_id, attempt))
 
     worker = _worker(repos, expert_delivery=expert)
@@ -319,6 +369,89 @@ async def test_expert_turn_delivery(repos: RepoBundle, service: ExternalEventSer
     assert calls == [("订单 #9", "expert-1", 1)]
     delivery = repos.external_delivery_repo.list_for_owner(1)[0]
     assert delivery.status == "delivered"
+
+
+async def test_expert_turn_skips_completed_receipt(
+    repos: RepoBundle, service: ExternalEventService
+) -> None:
+    source = _source(service)
+    _subscription(
+        repos,
+        source_id=source.source_id,
+        target_type="expert",
+        target_id="expert-1",
+        mode="expert.turn",
+        coalesce_seconds=0,
+    )
+    ingested = _ingest(service, source, {"summary": "订单 #10"})
+    calls: list[str] = []
+
+    async def expert(
+        event: Any,
+        subscription: Any,
+        source: Any,
+        attempt: int,
+        **_kwargs: Any,
+    ) -> None:
+        calls.append(event.event_id)
+
+    worker = _worker(repos, expert_delivery=expert)
+    delivery = repos.external_delivery_repo.list_by_event(ingested.event.event_id)[0]
+    claimed = repos.external_delivery_repo.claim(
+        delivery.delivery_id,
+        now=1000,
+        lease_seconds=60,
+    )
+    assert claimed is not None
+    turn_key = f"expert:{delivery.delivery_id}"
+    repos.external_delivery_repo.mark_turn_complete(delivery.delivery_id, turn_key=turn_key)
+    repos.external_delivery_repo.requeue_expired(now=2000)
+
+    refreshed = repos.external_delivery_repo.get(delivery.delivery_id)
+    assert refreshed is not None
+    assert refreshed.result["turn_key"] == turn_key
+    assert refreshed.result["turn_state"] == "completed"
+
+    await worker.tick(now=2000)
+    await worker.drain()
+
+    assert calls == []
+    final = repos.external_delivery_repo.get(delivery.delivery_id)
+    assert final is not None
+    assert final.status == "delivered"
+    assert final.result["skipped_rerun"] is True
+
+
+async def test_expert_turn_failure_preserves_receipt(
+    repos: RepoBundle, service: ExternalEventService
+) -> None:
+    source = _source(service)
+    _subscription(
+        repos,
+        source_id=source.source_id,
+        target_type="expert",
+        target_id="expert-1",
+        mode="expert.turn",
+    )
+    ingested = _ingest(service, source, {"summary": "订单 #11"})
+    worker = _worker(repos, expert_delivery=None)
+    delivery = repos.external_delivery_repo.list_by_event(ingested.event.event_id)[0]
+    claimed = repos.external_delivery_repo.claim(
+        delivery.delivery_id,
+        now=1000,
+        lease_seconds=60,
+    )
+    assert claimed is not None
+    turn_key = f"expert:{delivery.delivery_id}"
+    repos.external_delivery_repo.mark_turn_complete(delivery.delivery_id, turn_key=turn_key)
+
+    worker._fail(claimed, 1, "push failed", retryable=True)
+
+    updated = repos.external_delivery_repo.get(delivery.delivery_id)
+    assert updated is not None
+    assert updated.status == "failed"
+    assert updated.result["turn_key"] == turn_key
+    assert updated.result["turn_state"] == "completed"
 
 
 async def test_expert_turn_coalesces_events(
@@ -343,7 +476,13 @@ async def test_expert_turn_coalesces_events(
         )
     calls: list[str] = []
 
-    async def expert(event: Any, subscription: Any, source: Any, attempt: int) -> None:
+    async def expert(
+        event: Any,
+        subscription: Any,
+        source: Any,
+        attempt: int,
+        **_kwargs: Any,
+    ) -> None:
         calls.append(event.summary)
 
     worker = _worker(repos, expert_delivery=expert)

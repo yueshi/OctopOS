@@ -163,10 +163,26 @@ class ExternalDeliveryRepo:
         last_error: str = "",
         next_retry_at: int | None = None,
         result: Mapping[str, Any] | None = None,
+        preserve_result: bool = False,
     ) -> None:
         delivered_at = now_ts() if status == "delivered" else None
         result_json = json.dumps(dict(result or {}), ensure_ascii=False, sort_keys=True)
         with self._db.transaction() as conn:
+            if preserve_result:
+                conn.execute(
+                    "UPDATE external_deliveries SET status = ?, attempt = ?, "
+                    "next_retry_at = ?, lease_until = NULL, last_error = ?, delivered_at = ? "
+                    "WHERE delivery_id = ?",
+                    (
+                        status,
+                        attempt,
+                        next_retry_at,
+                        last_error[:2000],
+                        delivered_at,
+                        delivery_id,
+                    ),
+                )
+                return
             conn.execute(
                 "UPDATE external_deliveries SET status = ?, attempt = ?, "
                 "next_retry_at = ?, lease_until = NULL, last_error = ?, delivered_at = ?, "
@@ -201,3 +217,23 @@ class ExternalDeliveryRepo:
                 (now_ts(), delivery_id),
             )
         return bool(cur.rowcount)
+
+    def mark_turn_complete(self, delivery_id: str, *, turn_key: str) -> None:
+        """Record a completed LLM turn before the delivery row is finished.
+
+        If the worker crashes between the turn and ``finish(status='delivered')``
+        the lease retry can see this marker and skip re-running the turn.
+        """
+        row = self.get(delivery_id)
+        if row is None:
+            return
+        result = dict(row.result)
+        result["turn_key"] = turn_key
+        result["turn_state"] = "completed"
+        result["turn_completed_at"] = now_ts()
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE external_deliveries SET result_json = ? "
+                "WHERE delivery_id = ? AND status = 'delivering'",
+                (json.dumps(result, ensure_ascii=False, sort_keys=True), delivery_id),
+            )

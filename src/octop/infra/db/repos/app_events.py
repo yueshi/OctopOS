@@ -150,5 +150,14 @@ class AppEventRepo:
             )
         return int(old.rowcount) + int(extra.rowcount)
 
+    def delete_older_than(self, before: int) -> int:
+        """Periodic retention sweep; per-app pruning still runs on write."""
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "DELETE FROM light_app_events WHERE created_at < ?",
+                (int(before),),
+            )
+        return int(cursor.rowcount)
+
 
 __all__ = ["AppEventRepo", "AppEventRow"]

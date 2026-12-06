@@ -27,7 +27,7 @@ Octop **没有统一 EventBus，也不需要**。事件按用途分成五类，�
 | 类型 | 存储 / 传输 | 用途 | 顺序 | 幂等键 | 投递保证 | 保留 | 真相 |
 |---|---|---|---|---|---|---|---|
 | **入站事实 + outbox** | `external_sources` → `external_events` → `external_deliveries` | 外部 webhook / connector poll 进入系统，fan-out 到 expert/team/app/出站 webhook | 无全局顺序；按 target 独立重试 | `(source_id, external_id)`；缺失时 payload hash + 分钟桶 | at-least-once；lease/retry/dead-letter | 事件与投递 30 天 | `external_events` |
-| **聚合账本** | `team_events` | 单团队控制面事实：成员回复、看板变更、审批、外部事件、心跳 | 每团队 `seq` 单调 | `team_id + dedupe_key` | 先落库再路由；`consumed_at` 水位 | 设计目标 30 天，**当前未实现清理** | `team_events` |
+| **聚合账本** | `team_events` | 单团队控制面事实：成员回复、看板变更、审批、外部事件、心跳 | 每团队 `seq` 单调 | `team_id + dedupe_key` | 先落库再路由；`consumed_at` 水位 | 30 天清理（2026-12-06 起由 worker cleanup 执行，仅已消费） | `team_events` |
 | **消费端收件箱** | `light_app_events` | MiniApp 页面按游标读取、ack；外部事件的投影 | 每 app 按自增 `id` | `(app_id, external_event_id)`（目标；当前实现见 §5） | 投递写库后页面可回放 | 每 app 最多 500 条 / 30 天 | `external_events` + 投影 |
 | **轨迹日志** | `trajectory_events` | 会话执行轨迹、调试与回放 | 每 thread `seq` | 稳定 `event_id`（`thread:seq:kind`） | 随回合写入；可裁剪 | 按用户轮次裁剪 | `trajectory_events` |
 | **实时信号** | WS/SSE 帧（`dashboard_push`、`team.*`、`app_event`、`turn.*`） | 通知、加速、唤醒 UI | 不保证 | 无（best-effort） | 无重试、无回放 | 不保留 | 对应持久化平面 |
@@ -111,8 +111,9 @@ app inbox 目前把它编码进 `event_id`（`ext_{external_event_id}`），没�
   - `team.judge`：`dedupe_key=external:{event_id}` 写入账本，重试安全。
   - `app.inbox`：按外部事件 id 幂等（目标作用域为 app，见 §5）。
   - `app.import`：按 `client_request_id` / `upsert_key` 幂等。
-  - `expert.turn`：**当前没有幂等标记**，崩溃后重试可能重复跑一轮 LLM。
-    在修好之前，把 `expert.turn` 视为“可能重复”，不要承诺一次。
+  - `expert.turn`：**已有 turn receipt（2026-12-06）**；LLM 完成后在
+    `external_deliveries.result_json` 写 `turn_state=completed`，崩溃重试看到
+    marker 直接 mark delivered，不再重跑该回合。
   - `webhook.post`：接收方按 `X-Octop-Event-Id` 或业务键幂等；请求体是
     `{event_id, event_type, occurred_at, received_at, source_id, app_id, summary, payload}`，
     `X-Octop-Signature: sha256=HMAC_SHA256(secret, X-Octop-Timestamp + "." + raw_body)`。
@@ -127,7 +128,7 @@ app inbox 目前把它编码进 `event_id`（`ext_{external_event_id}`），没�
 
 ---
 
-## 5. 已知缺口（2026-11-15）
+## 5. 已知缺口（2026-11-15，2026-12-06 更新）
 
 以下问题已确认，修复前不要把它们当作已保证的行为：
 
@@ -154,10 +155,10 @@ app inbox 目前把它编码进 `event_id`（`ext_{external_event_id}`），没�
    另外 `import_rows` 默认 `include_pii=False`（`src/octop/infra/apps/service.py`），
    `mode="replace"` 会把 PII 列置空后整表覆盖；`blocked_pii` 现在会在 delivery 结果里可见。
 
-4. **`expert.turn` 的重试可能重复执行。**
-   `CronDeliveryService.deliver` 不按 `cron_id` / `delivery_id` 去重
-   （`src/octop/infra/cron/delivery.py:71-90`）。LLM turn 成功但 `finish(delivered)`
-   前崩溃时，租约过期会再次执行。
+4. ~~**`expert.turn` 的重试可能重复执行。**~~ **已修复（2026-12-06）**：
+   LLM turn 完成后先写 delivery receipt（`result_json.turn_state=completed`），
+   worker 重试时看到 receipt 直接标记 delivered，不再重跑；失败路径用
+   `preserve_result` 保留 receipt。
 
 ### P1 — 可观测性与规模
 
@@ -172,10 +173,13 @@ app inbox 目前把它编码进 `event_id`（`ext_{external_event_id}`），没�
 7. ~~**`app_event` WS 帧没有消费者。**~~ **已修复（2026-12-06）**：dashboard 的
    `notifications/ws` 消费 `app_event`，按 `app_id` 转发到对应 MiniApp iframe；
    SDK 新增 `octopApp.onEvent(cb)` 与 `octop:app-event` DOM 事件。
-8. **保留期不齐。** 外部事件 30 天硬编码；`team_events` 没有清理；
-   `light_app_events` 只在写入时 prune。
-9. **顺序未定义。** 外部平面没有 `ordering_key`，同一 app 的并发投递可能乱序；
-   `app.import` 的 `replace` 没有 `snapshot_version` 水位保护。
+8. ~~**保留期不齐。**~~ **已修复（2026-12-06）**：`ExternalEventWorker.cleanup`
+   同时清理 30 天前的 `external_events`、`light_app_events` 和已消费的
+   `team_events`；`light_app_events` 仍保留每 app 写入时 prune。
+9. **顺序未定义。** 外部平面没有 `ordering_key`，同一 app 的并发投递可能乱序。
+   ~~`app.import` 的 `replace` 没有 `snapshot_version` 水位保护。~~ 已修复
+   （2026-12-06）：worker 按 `(app, table, source)` 比较
+   `snapshot_version` / `occurred_at`，旧快照 ignore + metric。
 10. **payload 治理。** 设计文档提到 artifact，但实现把完整 payload 存在
     `external_events.payload_json`（最大 256 KiB）；PII 脱敏与保留策略需要明确。
 

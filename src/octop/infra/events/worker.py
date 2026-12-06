@@ -16,7 +16,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 from octop_harness.security.ssrf import validate_agent_fetch_url
@@ -59,10 +59,19 @@ CLEANUP_INTERVAL_SECONDS = 6 * 3600
 
 TeamTargetResolver = Callable[[str], Awaitable[Any | None]]
 UserPusher = Callable[[int, dict[str, Any]], Awaitable[None]]
-ExpertDeliver = Callable[
-    [ExternalEventRow, ExternalSubscriptionRow, ExternalSourceRow, int],
-    Awaitable[None],
-]
+
+
+class ExpertDeliver(Protocol):
+    async def __call__(
+        self,
+        event: ExternalEventRow,
+        subscription: ExternalSubscriptionRow,
+        source: ExternalSourceRow,
+        attempt: int,
+        *,
+        turn_key: str = "",
+        on_turn_complete: Callable[[], None] | None = None,
+    ) -> None: ...
 
 
 class DeliveryError(Exception):
@@ -328,7 +337,12 @@ class ExternalEventWorker:
 
     def cleanup(self, *, now: int | None = None) -> int:
         current = now_ts() if now is None else now
-        return self._repos.external_event_repo.delete_older_than(current - RETENTION_SECONDS)
+        cutoff = current - RETENTION_SECONDS
+        return (
+            self._repos.external_event_repo.delete_older_than(cutoff)
+            + self._repos.app_event_repo.delete_older_than(cutoff)
+            + self._repos.team_event_repo.delete_older_than(cutoff)
+        )
 
     async def _loop(self) -> None:
         while True:
@@ -365,6 +379,19 @@ class ExternalEventWorker:
                 last_error="subscription disabled",
             )
             return
+        if subscription.mode == MODE_EXPERT_TURN:
+            turn_key = f"expert:{delivery.delivery_id}"
+            if self._expert_turn_completed(delivery, turn_key):
+                self._repos.external_delivery_repo.finish(
+                    delivery.delivery_id,
+                    status="delivered",
+                    attempt=attempt,
+                    result={"turn_key": turn_key, "turn_state": "completed", "skipped_rerun": True},
+                )
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("external_delivery_turn_deduped_total")
+                return
         if subscription.mode == MODE_EXPERT_TURN and subscription.coalesce_seconds > 0:
             self._queue_expert(delivery, subscription.coalesce_seconds)
             return
@@ -404,6 +431,7 @@ class ExternalEventWorker:
                 attempt=attempt,
                 last_error=error,
                 next_retry_at=int(time.time()) + delay,
+                preserve_result=True,
             )
             return
         self._repos.external_delivery_repo.finish(
@@ -411,6 +439,7 @@ class ExternalEventWorker:
             status="dead",
             attempt=attempt,
             last_error=error,
+            preserve_result=True,
         )
 
     async def _dispatch(
@@ -421,8 +450,22 @@ class ExternalEventWorker:
         attempt: int,
     ) -> dict[str, Any]:
         if delivery.target_type == "expert":
+            turn_key = f"expert:{delivery.delivery_id}"
+
+            def mark_turn_complete() -> None:
+                self._repos.external_delivery_repo.mark_turn_complete(
+                    delivery.delivery_id,
+                    turn_key=turn_key,
+                )
+
             async with self._expert_sem(subscription.target_id):
-                await self._deliver_expert(event, subscription, attempt)
+                await self._deliver_expert(
+                    event,
+                    subscription,
+                    attempt,
+                    turn_key=turn_key,
+                    on_turn_complete=mark_turn_complete,
+                )
             return {}
         if delivery.target_type == "team":
             async with self._team_sem:
@@ -447,6 +490,9 @@ class ExternalEventWorker:
         event: ExternalEventRow,
         subscription: ExternalSubscriptionRow,
         attempt: int,
+        *,
+        turn_key: str = "",
+        on_turn_complete: Callable[[], None] | None = None,
     ) -> None:
         callback = self._expert_delivery
         if callback is None:
@@ -454,7 +500,21 @@ class ExternalEventWorker:
         source = self._repos.external_source_repo.get(event.source_id)
         if source is None:
             raise DeliveryError("event source no longer exists", retryable=False)
-        await callback(event, subscription, source, attempt)
+        await callback(
+            event,
+            subscription,
+            source,
+            attempt,
+            turn_key=turn_key,
+            on_turn_complete=on_turn_complete,
+        )
+
+    @staticmethod
+    def _expert_turn_completed(delivery: ExternalDeliveryRow, turn_key: str) -> bool:
+        return (
+            delivery.result.get("turn_key") == turn_key
+            and delivery.result.get("turn_state") == "completed"
+        )
 
     def _queue_expert(self, delivery: ExternalDeliveryRow, window_seconds: int) -> None:
         subscription_id = delivery.subscription_id
@@ -507,12 +567,55 @@ class ExternalEventWorker:
                         last_error="subscription disabled or changed mode",
                     )
                 return
+            completed_ids = {
+                delivery.delivery_id
+                for delivery, _event in pairs
+                if self._expert_turn_completed(delivery, f"expert:{delivery.delivery_id}")
+            }
+            if completed_ids:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                for delivery, _event in pairs:
+                    if delivery.delivery_id not in completed_ids:
+                        continue
+                    self._repos.external_delivery_repo.finish(
+                        delivery.delivery_id,
+                        status="delivered",
+                        attempt=delivery.attempt + 1,
+                        result={
+                            "turn_key": f"expert:{delivery.delivery_id}",
+                            "turn_state": "completed",
+                            "skipped_rerun": True,
+                        },
+                    )
+                    METRICS.inc("external_delivery_turn_deduped_total")
+                pairs = [
+                    (delivery, event)
+                    for delivery, event in pairs
+                    if delivery.delivery_id not in completed_ids
+                ]
+            if not pairs:
+                return
             summary = "\n".join(f"- {event.summary}" for _delivery, event in pairs)[:2000]
             synthetic = dataclasses.replace(pairs[0][1], summary=summary)
             attempt = max(delivery.attempt for delivery, _event in pairs) + 1
+
+            def mark_turn_complete() -> None:
+                for delivery, _event in pairs:
+                    self._repos.external_delivery_repo.mark_turn_complete(
+                        delivery.delivery_id,
+                        turn_key=f"expert:{delivery.delivery_id}",
+                    )
+
             try:
                 async with self._expert_sem(subscription.target_id):
-                    await self._deliver_expert(synthetic, subscription, attempt)
+                    await self._deliver_expert(
+                        synthetic,
+                        subscription,
+                        attempt,
+                        turn_key=f"expert-batch:{subscription_id}",
+                        on_turn_complete=mark_turn_complete,
+                    )
             except DeliveryError as exc:
                 for delivery, _event in pairs:
                     self._fail(delivery, delivery.attempt + 1, str(exc), retryable=exc.retryable)
@@ -764,6 +867,44 @@ class ExternalEventWorker:
                 if isinstance(raw_keys, list)
                 else None
             )
+            snapshot_version: int | None = None
+            raw_version = mapping.get("snapshot_version")
+            if raw_version is not None:
+                try:
+                    snapshot_version = int(raw_version)
+                except (TypeError, ValueError):
+                    raise DeliveryError(
+                        "mapping.snapshot_version must be an integer",
+                        retryable=False,
+                    ) from None
+                if snapshot_version < 0:
+                    raise DeliveryError(
+                        "mapping.snapshot_version must be non-negative",
+                        retryable=False,
+                    )
+            occurred_at = int(event.occurred_at or 0)
+            watermark_source = event.source_id
+            if mode == "replace":
+                watermark = self._repos.app_import_watermark_repo.get(
+                    app.app_id,
+                    table,
+                    watermark_source,
+                )
+                if self._repos.app_import_watermark_repo.is_stale(
+                    watermark,
+                    snapshot_version=snapshot_version,
+                    occurred_at=occurred_at,
+                ):
+                    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                    METRICS.inc("light_app_import_stale_total")
+                    return {
+                        "mode": MODE_APP_IMPORT,
+                        "stale": True,
+                        "skipped": len(records),
+                        "snapshot_version": snapshot_version or 0,
+                        "occurred_at": occurred_at,
+                    }
             try:
                 imported = await service.import_rows(
                     app,
@@ -778,6 +919,14 @@ class ExternalEventWorker:
                 )
             except OctopError as exc:
                 raise DeliveryError(exc.message, retryable=False) from exc
+            if mode == "replace" and imported.imported:
+                self._repos.app_import_watermark_repo.record(
+                    app.app_id,
+                    table,
+                    watermark_source,
+                    snapshot_version=snapshot_version,
+                    occurred_at=occurred_at,
+                )
             return _import_result_payload(imported, mode=MODE_APP_IMPORT)
         raise DeliveryError(f"unsupported app mode: {subscription.mode!r}", retryable=False)
 
