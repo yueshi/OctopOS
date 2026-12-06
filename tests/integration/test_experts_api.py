@@ -21,8 +21,9 @@ async def test_list_experts_hides_blank_template(env: Any) -> None:
     ids = {row["id"] for row in rows}
     # Product templates live in the expert market. The blank ``default`` scaffold
     # stays on disk for one-click create, and the list API hides it.
+    # ``general-assistant`` is a bundled template again (fork feature).
     assert "default" not in ids
-    assert "general-assistant" not in ids
+    assert "general-assistant" in ids
 
 
 async def test_get_expert_includes_prompt_files(env: Any) -> None:
@@ -372,7 +373,7 @@ async def test_get_default_prompt_files_returns_workspace_seed_content(env: Any)
 
 async def test_get_expert_file_contents_limited_to_preview_paths(env: Any) -> None:
     c, _srv, auth = env
-    r = await c.get("/api/experts/general-assistant", headers=auth)
+    r = await c.get("/api/experts/general-assistant-preview", headers=auth)
     assert r.status_code == 200
     body = r.json()
     names = {item["name"] for item in body["file_contents"]}

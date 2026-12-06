@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智总管 App 开屏动画（简化版）</title>
+<style>
+  :root {
+    --canvas: #f7f7f5;
+    --surface: #ffffff;
+    --ink: #1f1f1c;
+    --ink-2: #4b4b46;
+    --muted: #61615b;
+    --faint: #8c8c85;
+    --line: #e9e9e3;
+    --teal: #0f766e;
+    --teal-soft: #e7f4f2;
+    --amber: #b45309;
+    --amber-soft: #fff7e8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--canvas);
+    color: var(--ink);
+    font: 15px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  main { max-width: 920px; margin: 0 auto; padding: 40px 24px 72px; }
+  h1 { margin: 0 0 6px; font-size: 26px; line-height: 1.3; }
+  .sub { margin: 0; color: var(--muted); font-size: 13px; }
+  h2 {
+    margin: 32px 0 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+    font-size: 18px;
+  }
+  p { margin: 8px 0; color: var(--ink-2); }
+  code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: #f1f1ed;
+    color: #8a3b12;
+    font: 12px/1.5 "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  .card {
+    margin: 12px 0;
+    padding: 18px 20px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+  }
+  .lead {
+    border-left: 3px solid var(--teal);
+    border-radius: 0 12px 12px 0;
+    background: var(--teal-soft);
+  }
+  .warn {
+    border-left: 3px solid var(--amber);
+    border-radius: 0 12px 12px 0;
+    background: var(--amber-soft);
+  }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+  th, td { padding: 9px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { background: #f1f1ed; color: var(--ink); font-weight: 600; }
+  td { background: var(--surface); }
+  .muted { color: var(--faint); }
+  .nowrap { white-space: nowrap; }
+  .timeline { margin: 16px 0; }
+  .step {
+    position: relative;
+    padding: 0 0 22px 26px;
+    border-left: 2px solid var(--line);
+  }
+  .step:last-child { border-left-color: transparent; padding-bottom: 0; }
+  .step::before {
+    content: "";
+    position: absolute;
+    left: -7px;
+    top: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--teal);
+    border: 2px solid var(--surface);
+  }
+  .step h3 { margin: 0 0 4px; font-size: 15px; }
+  .step p { margin: 4px 0; }
+  .t { display: inline-block; min-width: 104px; color: var(--teal); font-weight: 600; }
+  .preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 28px;
+    flex-wrap: wrap;
+    padding: 22px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--surface);
+  }
+  .screen {
+    width: 220px;
+    height: 380px;
+    border: 1px solid var(--line);
+    border-radius: 28px;
+    background: var(--canvas);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .screen img.pet { width: 92px; height: 84px; object-fit: contain; }
+  .screen img.logo { width: 100px; height: 33px; object-fit: contain; margin-top: 2px; }
+  .screen .tag { font-size: 9px; letter-spacing: 1px; color: var(--muted); }
+  .screen .dots { display: flex; gap: 5px; margin-top: 12px; }
+  .screen .dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--teal); }
+  .screen .dots i:nth-child(1) { opacity: .9; }
+  .screen .dots i:nth-child(2) { opacity: .55; }
+  .screen .dots i:nth-child(3) { opacity: .25; }
+  .preview .note { max-width: 300px; color: var(--muted); font-size: 13px; }
+  footer { margin-top: 40px; color: var(--faint); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>智总管 App 开屏动画（简化版）</h1>
+    <p class="sub">2026-12-01 · BrandSplash / LaunchGate · 宠物循环、LOGO、标语与三点加载 + 原生淡出衔接</p>
+  </header>
+
+  <div class="card lead">
+    <p><strong>一句话：</strong>原生启动屏先显示横向 LOGO（与 JS 屏同宽 144）；JS 挂载后原生屏 <strong>200ms</strong> 淡出，
+    BrandSplash 以 <strong>420ms</strong> 淡入上浮衔接——宠物 peek 循环 + LOGO + “你的 AI 总管” + 三点波浪。
+    最短停留 <strong>1000ms</strong>，登录态就绪后用 <strong>280ms</strong> 淡化 + 轻微放大退场。总时长 =
+    原生启动时间 + <code>max(1000ms, 登录态恢复耗时)</code> + 280ms。</p>
+  </div>
+
+  <div class="preview">
+    <div class="screen">
+      <img class="pet" src="../mobile/assets/mascot-peek.webp" alt="mascot-peek">
+      <img class="logo" src="../mobile/assets/logo-horizontal-dark.png" alt="智总管">
+      <div class="tag">你的 AI 总管</div>
+      <div class="dots"><i></i><i></i><i></i></div>
+    </div>
+    <div class="note">
+      <p>开屏只保留四样东西：宠物、LOGO、标语、三点加载。</p>
+      <p>没有顶部/底部光晕、没有光环、没有浮动/脉冲、没有点击切换、没有页脚。</p>
+    </div>
+  </div>
+
+  <h2>1. 时间线</h2>
+  <table>
+    <thead><tr><th>时间点</th><th>发生什么</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="nowrap">点击图标</td>
+        <td>原生启动屏：<code>#F7F7F5</code> 背景 + 横向 LOGO（宽 144，contain，与 JS 屏同宽）。
+        时长取决于冷启动 / bundle 加载，不固定。</td>
+      </tr>
+      <tr>
+        <td class="nowrap">JS 挂载 t=0</td>
+        <td>BrandSplash 开始入场动画（420ms 淡入 + 上浮 10 + 缩放 0.96→1）；
+        原生启动屏同步以 <code>SplashScreen.setOptions</code> 200ms 淡出。1s 最短展示计时、SecureStore 登录态恢复同时开始。</td>
+      </tr>
+      <tr>
+        <td class="nowrap">0–1000ms</td>
+        <td>宠物 WebP 循环 + 三点波浪。即使登录态已就绪，也不提前淡出。</td>
+      </tr>
+      <tr>
+        <td class="nowrap">≥1000ms 且 ready</td>
+        <td>开始退场。未存 token：读完 SecureStore 即 ready；已存 token：等 <code>AuthApi.me()</code> 网络校验完成（成功/失败都会置 ready）。</td>
+      </tr>
+      <tr>
+        <td class="nowrap">280ms 后</td>
+        <td>整层 opacity 1→0（同时 1→1.04 轻微放大）完成，覆盖层卸载，露出背后的专家列表/登录页；WebP 与三点循环停止。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="card">
+    <p><strong>时长示例</strong>（均从 JS 挂载算起，不含原生启动）</p>
+    <table>
+      <thead><tr><th>场景</th><th>ready</th><th>淡出开始</th><th>完全露出</th></tr></thead>
+      <tbody>
+        <tr><td>未登录 / 首次启动</td><td>~50–150ms</td><td>1000ms</td><td>~1280ms</td></tr>
+        <tr><td>已登录，<code>me()</code> 快</td><td>~200–500ms</td><td>1000ms</td><td>~1280ms</td></tr>
+        <tr><td>已登录，网络慢</td><td>2500ms</td><td>2500ms</td><td>~2780ms</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>2. 屏幕内容</h2>
+  <table>
+    <thead><tr><th>元素</th><th>尺寸 / 样式</th><th>动效</th></tr></thead>
+    <tbody>
+      <tr><td>背景</td><td><code>#F7F7F5</code></td><td>静态</td></tr>
+      <tr><td>整体内容组</td><td>宠物 + LOGO + 标语 + 三点</td><td>入场：420ms 淡入 + 上浮 10 + 缩放 0.96→1，<code>Easing.out(cubic)</code></td></tr>
+      <tr><td>宠物</td><td>132×132，contain，外层 152×152 容器</td><td><code>mascot-peek.webp</code>：30 帧 × 80ms = 2.4s，无限循环</td></tr>
+      <tr><td>横向 LOGO</td><td>144×48，contain，marginTop 2</td><td>静态</td></tr>
+      <tr><td>标语</td><td>“你的 AI 总管”，13px，muted，letterSpacing 1.5</td><td>静态</td></tr>
+      <tr><td>三点</td><td>3 × 6px 圆点，teal，gap 8，marginTop 18</td><td>错峰波浪，1.1s 一循环</td></tr>
+    </tbody>
+  </table>
+  <p class="muted">宠物内容：章鱼宠物探头 / 轻微起伏，头顶小星点闪动。原 <code>mascot-type.webp</code> 资源仍保留在素材目录，但开屏不再使用。</p>
+
+  <h2>3. 两个循环</h2>
+  <table>
+    <thead><tr><th>动画</th><th>时间结构</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>宠物 WebP</td>
+        <td>30 帧 × 80ms = 2.4s，loop=0（无限）</td>
+        <td>宠物自身动画，独立于 1s 门限循环；淡出时随组件卸载停止。</td>
+      </tr>
+      <tr>
+        <td>三点波浪</td>
+        <td>每点：260ms 变亮 + 260ms 变暗 + 280ms 保持；三点错峰 150ms；整体 1.1s 循环</td>
+        <td><code>Animated.stagger(150, …)</code>；从左到右的波浪，循环边界三点接近暗态。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>4. 登录态与门限</h2>
+  <div class="card">
+    <p><code>AuthProvider</code> 在挂载时读取 SecureStore：</p>
+    <ul>
+      <li>没有完整会话：立即 <code>setReady(true)</code>；</li>
+      <li>有 token：创建带滑动续期的 <code>HttpClient</code>，调用 <code>AuthApi.me()</code>；成功恢复用户，失败清 token，最后都在
+      <code>finally</code> 置 ready。</li>
+    </ul>
+    <p><code>LaunchGate</code> 只等待 <code>ready</code>，并用 1000ms 定时器保证最短展示；两者都满足后 280ms 淡化退场，
+    同时整层轻微放大到 1.04。</p>
+  </div>
+
+  <h2>5. 收尾</h2>
+  <ul>
+    <li>加载层是绝对定位覆盖层，挡住下方 App 的点击；简化后没有可交互元素；</li>
+    <li>导航栈在覆盖层后面已经挂载，<code>IndexScreen</code> 可能在背后完成重定向；</li>
+    <li>淡出完成即卸载，<code>BrandSplash</code> 的清理函数停止三点循环，WebP 随图片卸载停止；</li>
+    <li>动画不因 1000ms 到了而重置；登录态慢时继续循环到 ready，再淡出。</li>
+  </ul>
+
+  <h2>6. 代码位置</h2>
+  <table>
+    <thead><tr><th>文件</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><code>mobile/src/components/BrandSplash.tsx</code></td><td>宠物 peek + LOGO + 标语 + 三点波浪</td></tr>
+      <tr><td><code>mobile/src/components/LaunchGate.tsx</code></td><td>1000ms 最短展示、等待 ready、260ms 淡出</td></tr>
+      <tr><td><code>mobile/src/features/auth.tsx</code></td><td>SecureStore 恢复与 <code>AuthApi.me()</code> 校验</td></tr>
+      <tr><td><code>mobile/app.json</code> · <code>expo-splash-screen</code></td><td>原生启动屏背景 <code>#F7F7F5</code>、横向 LOGO 宽 220</td></tr>
+      <tr><td><code>mobile/assets/mascot-peek.webp</code></td><td>开屏宠物循环（30×80ms）</td></tr>
+    </tbody>
+  </table>
+
+  <div class="card warn">
+    <p><strong>注意：</strong>1s 是 JS 挂载后的最短停留，不是点击图标后的绝对值；原生启动和 bundle 加载另计。
+    原生屏 LOGO 宽已与 JS 屏对齐为 144；两者之间用 <code>SplashScreen.setOptions({ fade: true, duration: 200 })</code>
+    做 200ms 淡出衔接，背景色一致。</p>
+  </div>
+
+  <footer>智总管 · OctopOS 移动端 · 简化版开屏说明</footer>
+</main>
+</body>
+</html>

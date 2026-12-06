@@ -23,9 +23,11 @@ USER_TURN_WS_KEYS = frozenset(
         "skills",
         "messages",
         "target_agent_ids",
+        "device_tools",
         "delivery",
         "client_pending_id",
         "expected_turn_id",
+        "reply_via",
     }
 )
 

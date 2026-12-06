@@ -24,22 +24,27 @@ import {
   ChevronUp,
   Settings,
   Palette,
-  CircleHelp,
   Github,
-  RefreshCw,
   KeyRound,
   ShieldCheck,
   SlidersHorizontal,
   Compass,
+  CircleHelp,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import cx from "classnames";
 import { authApi } from "../api/modules/auth";
+import type { ChannelBindCode, ChannelBinding } from "../api/modules/auth";
 import { preferencesApi } from "../api/modules/preferences";
 import { holdDesktopLocalAutoLogin } from "../api/desktopSession";
 import { clearAuthToken } from "../api/request";
+import { copyText } from "../utils/copyText";
+import { useServerTimezone } from "../hooks/useServerTimezone";
+import { formatServerDateTime } from "../utils/formatMessageTime";
 import { isDesktopShell } from "../utils/desktopBridge";
+
+const HELP_FEEDBACK_URL = "https://octop.cloud";
 import { applyGuestLocale, applyUserLocale } from "../utils/locale";
 import { apiErrorMessage } from "../utils/apiError";
 import { isSsoPopupMessage, openSsoPopup } from "../utils/ssoPopup";
@@ -51,7 +56,6 @@ import PaletteSwitcher from "./PaletteSwitcher";
 import type { OctopUser } from "../api/modules/auth";
 import { useLayoutMode } from "../context/LayoutModeContext";
 import type { LayoutMode } from "../layouts/layoutModeStorage";
-import { userCan } from "../utils/permissions";
 import feishuIcon from "../assets/channels/feishu.svg";
 import dingtalkIcon from "../assets/channels/dingtalk.svg";
 import wecomIcon from "../assets/channels/wecom.svg";
@@ -62,8 +66,7 @@ import {
 import AccountSecurityDrawer from "./AccountSecurityDrawer";
 import styles from "./AvatarDropdown.module.less";
 
-const GITHUB_URL = "https://github.com/TencentCloud/Octop";
-const HELP_FEEDBACK_URL = "https://octop.cloud";
+const GITHUB_URL = "https://github.com/yueshi/OctopOS";
 const APP_OAUTH_KINDS = new Set(["feishu", "dingtalk", "wecom"]);
 
 function oauthProviderIcon(kind: string): ReactNode {
@@ -119,6 +122,11 @@ export default function AvatarDropdown({
     { kind: string; display_name: string; enabled: boolean }[]
   >([]);
   const [ssoBindingKind, setSsoBindingKind] = useState<string | null>(null);
+  const [channelBindings, setChannelBindings] = useState<ChannelBinding[]>([]);
+  const [bindCode, setBindCode] = useState<ChannelBindCode | null>(null);
+  const [bindBusy, setBindBusy] = useState(false);
+  const [unbindBusy, setUnbindBusy] = useState<string | null>(null);
+  const serverTimezone = useServerTimezone();
   const [profileForm] = Form.useForm<{ display_name: string }>();
 
   const handleLogout = useCallback(async () => {
@@ -262,7 +270,59 @@ export default function AvatarDropdown({
     deferOpen(() => onOpenOnboarding?.());
   };
 
-  const closeSettings = () => setSettingsOpen(false);
+  const closeSettings = () => {
+    setSettingsOpen(false);
+    setBindCode(null);
+  };
+
+  const handleCreateBindCode = async () => {
+    setBindBusy(true);
+    try {
+      setBindCode(await authApi.createChannelBindCode());
+    } catch (e) {
+      message.error(apiErrorMessage(e, t("account.channelBindFailed"), t));
+    } finally {
+      setBindBusy(false);
+    }
+  };
+
+  const handleCopyBindCode = async () => {
+    if (!bindCode) return;
+    if (await copyText(`/bind ${bindCode.code}`)) {
+      message.success(t("account.channelBindCopied"));
+    }
+  };
+
+  const handleUnbindChannel = async (item: ChannelBinding) => {
+    const key = `${item.channel_type}:${item.account_key ?? ""}:${
+      item.subject_id
+    }`;
+    setUnbindBusy(key);
+    try {
+      await authApi.deleteChannelBinding(
+        item.channel_type,
+        item.subject_id,
+        item.account_key,
+      );
+      setChannelBindings((prev) =>
+        prev.filter(
+          (row) =>
+            !(
+              row.channel_type === item.channel_type &&
+              row.subject_id === item.subject_id &&
+              (row.account_key ?? "") === (item.account_key ?? "")
+            ),
+        ),
+      );
+      message.success(t("account.channelBindUnbindSuccess"));
+    } catch (e) {
+      message.error(
+        apiErrorMessage(e, t("account.channelBindUnbindFailed"), t),
+      );
+    } finally {
+      setUnbindBusy(null);
+    }
+  };
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -275,6 +335,10 @@ export default function AvatarDropdown({
       .then((status) =>
         setSsoProviders(status.providers.filter((item) => item.enabled)),
       )
+      .catch(() => undefined);
+    void authApi
+      .listChannelBindings()
+      .then((res) => setChannelBindings(res.identities))
       .catch(() => undefined);
   }, [onUserChange, settingsOpen]);
 
@@ -393,20 +457,6 @@ export default function AvatarDropdown({
         <ShieldCheck size={16} strokeWidth={1.8} />
         <span>{t("account.security")}</span>
       </button>
-
-      {userCan(user, "update") && (
-        <button
-          type="button"
-          className={styles.menuItem}
-          onClick={() => {
-            setMenuOpen(false);
-            navigate("/admin/advanced?tab=updates");
-          }}
-        >
-          <RefreshCw size={16} strokeWidth={1.8} />
-          <span>{t("account.checkUpdates")}</span>
-        </button>
-      )}
 
       <Divider className={styles.menuDivider} />
 
@@ -628,6 +678,87 @@ export default function AvatarDropdown({
           </p>
         </div>
         <PaletteSwitcher />
+      </section>
+
+      <Divider className={styles.settingsDivider} />
+
+      <section className={styles.settingsSection}>
+        <div className={styles.settingsSectionHead}>
+          <h3 className={styles.settingsSectionTitle}>
+            {t("account.channelBindTitle")}
+          </h3>
+          <p className={styles.settingsSectionDesc}>
+            {t("account.channelBindHint")}
+          </p>
+        </div>
+        {bindCode ? (
+          <div className={styles.bindCodeBox}>
+            <div className={styles.bindCodeRow}>
+              <Input readOnly value={`/bind ${bindCode.code}`} />
+              <Button onClick={() => void handleCopyBindCode()}>
+                {t("account.channelBindCopy")}
+              </Button>
+            </div>
+            <span className={styles.bindCodeHint}>
+              {t("account.channelBindExpires", {
+                minutes: Math.max(
+                  1,
+                  Math.round(
+                    (bindCode.expires_at * 1000 - Date.now()) / 60_000,
+                  ),
+                ),
+              })}
+            </span>
+          </div>
+        ) : null}
+        <Button
+          block
+          type={bindCode ? "default" : "primary"}
+          loading={bindBusy}
+          onClick={() => void handleCreateBindCode()}
+        >
+          {bindCode
+            ? t("account.channelBindRegenerate")
+            : t("account.channelBindGenerate")}
+        </Button>
+        {channelBindings.length > 0 ? (
+          <ul className={`${styles.ssoList} ${styles.bindingList}`}>
+            {channelBindings.map((item) => {
+              const key = `${item.channel_type}:${item.account_key ?? ""}:${
+                item.subject_id
+              }`;
+              return (
+                <li key={key} className={styles.ssoRow}>
+                  <div className={styles.ssoMeta}>
+                    <span className={`${styles.ssoName} ${styles.bindSubject}`}>
+                      {item.channel_type} · {item.subject_id}
+                    </span>
+                    <span className={styles.ssoStatus}>
+                      {t("account.channelBindStatus", {
+                        time: formatServerDateTime(
+                          item.verified_at,
+                          serverTimezone,
+                        ),
+                      })}
+                    </span>
+                  </div>
+                  <Button
+                    size="small"
+                    danger
+                    loading={unbindBusy === key}
+                    onClick={() => void handleUnbindChannel(item)}
+                  >
+                    {t("account.channelBindUnbind")}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className={styles.bindCodeHint} style={{ marginTop: 8 }}>
+            {t("account.channelBindEmpty")}
+          </p>
+        )}
       </section>
 
       {ssoRows.length > 0 && (

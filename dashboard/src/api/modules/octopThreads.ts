@@ -46,6 +46,7 @@ export interface OctopThread {
   thread_id: string;
   title: string | null;
   channel_type: string;
+  channel_chat_type?: string;
   session_key: string;
   last_active: number;
   created_at: number;
@@ -87,6 +88,8 @@ export interface OctopThreadHistory {
     agent_id?: string;
     team_wrapup?: boolean;
     decision?: unknown;
+    /** Persisted HITL decision card (approve/reject) for history replay. */
+    hitl?: unknown;
   }>;
   pinned?: boolean;
   model_ref?: string | null;

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { webcrypto } from "node:crypto";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
@@ -25,6 +26,44 @@ function normalizeViteBase(raw: string | undefined): string {
   return withLeading.endsWith("/") ? withLeading : `${withLeading}/`;
 }
 
+/**
+ * Vite's `server.fs.strict` rejects root-relative `?raw` module URLs such as
+ * `/src/pages/Apps/system/apps/usage.html?import&raw` (the system-app iframe
+ * HTML). Serve those bundled HTML files as JS strings in dev; production
+ * already inlines them through Rollup. Scoped to the five bundled pages so the
+ * dev server's filesystem allow-list stays strict.
+ */
+function serveSystemAppHtmlRaw(): Plugin {
+  const prefix = "/src/pages/Apps/system/apps/";
+  return {
+    name: "octop-system-app-html-raw",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? "";
+        if (!/[?&]raw(?:&|$)/.test(url)) return next();
+        const pathname = url.split("?")[0];
+        if (!pathname.startsWith(prefix) || !pathname.endsWith(".html")) {
+          return next();
+        }
+        const name = path.posix.basename(pathname);
+        const file = path.join(
+          server.config.root,
+          "src/pages/Apps/system/apps",
+          name,
+        );
+        void readFile(file, "utf8")
+          .then((source) => {
+            res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+            res.setHeader("Cache-Control", "no-cache");
+            res.end(`export default ${JSON.stringify(source)};`);
+          })
+          .catch(next);
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   // Empty = same-origin; frontend and backend served together, no hardcoded host.
@@ -42,9 +81,9 @@ export default defineConfig(({ mode }) => {
   // BUILD_FAST=1：本地看效果专用。跳过压缩与 PWA 预缓存，并放开 Rollup 并发，
   // 产物功能一致、体积更大，只用于 dev/8088 预览，发布前请跑标准 build。
   const fast = process.env.BUILD_FAST === "1";
-  // Dev server defaults to Vite's :5173. Override with VITE_DEV_PORT (e.g. 80
+  // OctopOS dev server defaults to :8848. Override with VITE_DEV_PORT (e.g. 80
   // for LAN / same-origin setups). Must stay in sync with server.hmr.clientPort.
-  const devServerPort = Number(process.env.VITE_DEV_PORT || 5173);
+  const devServerPort = Number(process.env.VITE_DEV_PORT || 8848);
 
   // Conditionally load the visualizer plugin (sync require to avoid async issues)
   const extraPlugins: Plugin[] = [];
@@ -154,6 +193,7 @@ export default defineConfig(({ mode }) => {
       monacoSameOrigin(__dirname),
       patchGfmAutolinkLookbehind(),
       suppressViteDisconnectReload(),
+      serveSystemAppHtmlRaw(),
       react(),
       svgr(),
       VitePWA({

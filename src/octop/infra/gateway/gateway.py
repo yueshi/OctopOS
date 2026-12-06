@@ -42,6 +42,7 @@ from octop.infra.gateway.ws import (
     WebSocketChannel,
     WebSocketHub,
 )
+from octop.infra.notifications import create_notification
 from octop.infra.utils.locale import DEFAULT_LOCALE, Locale, resolve_user_locale
 
 if TYPE_CHECKING:
@@ -133,6 +134,10 @@ class Gateway:
         self._dispatcher = build_default_dispatcher()
         self._slash_meta: SlashRuntimeMeta | None = None
         self._ws_hub = WebSocketHub()
+        # Bridge turn ids explicitly cancelled while queued. The processor
+        # consumes one at turn start; entries auto-expire so an active-turn
+        # cancel cannot leak into a later turn.
+        self._cancelled_bridge_turns: dict[str, float] = {}
         self._cli_hub = CliHub()
         self._steer = SteerCoordinator()
         self._ws_channel: WebSocketChannel | None = None
@@ -142,6 +147,9 @@ class Gateway:
         self._claim_channels = True
         self._reconcile_task: asyncio.Task[None] | None = None
         self._history_backfill = HistoryBackfillQueue()
+        self._team_coordinator: Any | None = None
+        self._team_autopilot: Any | None = None
+        self._team_dispatcher: Any | None = None
 
     def replace_repos(self, repos: RepoBundle) -> None:
         """Point channel/thread persistence at a rebound control-plane pool."""
@@ -154,10 +162,32 @@ class Gateway:
             self._processor.replace_thread_message_repo(repos.thread_message_repo)
             self._processor.replace_care_push_repo(repos.care_push_repo)
             self._processor.hitl_coordinator.session_policies.replace_repo(repos.thread_repo)
+        if self._team_coordinator is not None:
+            self._team_coordinator.replace_repos(repos)
+        if self._team_dispatcher is not None:
+            self._team_dispatcher.replace_repos(repos)
+        if self._team_autopilot is not None:
+            self._team_autopilot.replace_repos(repos)
 
     @property
     def ws_hub(self) -> WebSocketHub:
         return self._ws_hub
+
+    @property
+    def team_coordinator(self) -> Any | None:
+        return self._team_coordinator
+
+    @property
+    def team_autopilot(self) -> Any | None:
+        return self._team_autopilot
+
+    def push_team_frame(self, team_id: str, frame: dict[str, Any]) -> None:
+        """Best-effort sync hook for the team coordinator/board tools."""
+        row = self._repos.agent_repo.get(team_id)
+        if row is None or row.user_id is None:
+            return
+        loop = asyncio.get_running_loop()
+        loop.create_task(self._ws_hub.push_to_user(int(row.user_id), frame))
 
     @property
     def steer(self) -> SteerCoordinator:
@@ -274,6 +304,79 @@ class Gateway:
         )
 
         install_channel_thinking_clean()
+        from octop.infra.agents.teams.coordinator import TeamCoordinator  # noqa: PLC0415
+        from octop.infra.agents.teams.decision import (  # noqa: PLC0415
+            DecisionRunner,
+            provider_plan_fn,
+        )
+        from octop.infra.agents.teams.dispatcher import TeamDispatcher  # noqa: PLC0415
+        from octop.infra.agents.teams.runtime import TeamAutopilot  # noqa: PLC0415
+
+        def shadow_gate(team_id: str) -> bool:
+            """Opt-in per team: config key ``team_shadow_decisions`` (phase 2).
+
+            Decisions burn tokens on the team's own model, so they only run
+            when the team config asks for them.
+            """
+            try:
+                return bool(self._agent_manager.get_config(team_id).get("team_shadow_decisions"))
+            except Exception:
+                return False
+
+        async def team_notify(team_id: str, text: str) -> None:
+            """Deliver a decision notice to the team's current room."""
+            target = await autopilot.resolve_target(team_id)
+            if target is None:
+                return
+            session = self._thread_registry.get_session(target.session_key)
+            if session is not None:
+                await self.push_session_text(session, text, title_source=text)
+
+        def team_frame(team_id: str, frame: dict[str, Any]) -> None:
+            """Best-effort dashboard frame for runtime/task/wait/decision changes."""
+            self.push_team_frame(team_id, frame)
+
+        autopilot = TeamAutopilot(
+            repos=self._repos,
+            agent_manager=self._agent_manager,
+            thread_registry=self._thread_registry,
+            notify=team_notify,
+            frame_notify=team_frame,
+        )
+        dispatcher = TeamDispatcher(
+            repos=self._repos,
+            resolve_target=autopilot.resolve_target,
+            submit_peer=autopilot.submit_peer,
+        )
+        from octop.infra.agents.teams.service import is_team_agent  # noqa: PLC0415
+
+        coordinator = TeamCoordinator(
+            event_repo=self._repos.team_event_repo,
+            runtime_repo=self._repos.team_runtime_repo,
+            task_repo=self._repos.team_task_repo,
+            wait_repo=self._repos.team_wait_repo,
+            dispatcher=dispatcher,
+            shadow_gate=shadow_gate,
+            apply_plans=True,
+            frame_notify=team_frame,
+            # A digital employee decides inside its own turn; only multi-agent
+            # teams run a separate decision pass.
+            solo_gate=lambda team_id: not is_team_agent(self._repos.agent_repo.get(team_id)),
+        )
+        decision_runner = DecisionRunner(
+            repos=self._repos,
+            plan_fn=provider_plan_fn(agent_manager=self._agent_manager, repos=self._repos),
+            event_recorder=coordinator,
+            notify=autopilot.notify,
+            member_ids_fn=lambda team_id: set(self._agent_manager.teams.member_ids(team_id)),
+        )
+        coordinator.bind_decision_runner(decision_runner)
+        dispatcher.bind_recorder(coordinator)
+        autopilot.bind_coordinator(coordinator)
+        self._team_coordinator = coordinator
+        self._team_autopilot = autopilot
+        self._team_dispatcher = dispatcher
+
         self._processor = GlobalProcessor(
             agent_manager=self._agent_manager,
             thread_registry=self._thread_registry,
@@ -281,16 +384,25 @@ class Gateway:
             agent_repo=self._repos.agent_repo,
             user_repo=self._repos.user_repo,
             connector_repo=self._repos.connector_repo,
+            channel_identity_repo=self._repos.channel_identity_repo,
+            channel_bind_code_repo=self._repos.channel_bind_code_repo,
+            channel_link_code_repo=self._repos.channel_link_code_repo,
             knowledge_repo=self._repos.knowledge_repo,
             settings_repo=self._repos.settings_repo,
             provider_repo=self._repos.provider_repo,
             dispatcher=self._dispatcher,
             usage_repo=self._repos.usage_repo,
+            runtime_repo=self._repos.team_runtime_repo,
             thread_message_repo=self._repos.thread_message_repo,
             care_push_repo=self._repos.care_push_repo,
             gateway=self,
+            hitl_repo=self._repos.hitl_repo,
             trajectory_service=self._trajectory_service,
+            team_coordinator=coordinator,
         )
+        hitl_store = getattr(self._processor.hitl_coordinator, "store", None)
+        if hitl_store is not None:
+            coordinator.bind_approval_expire(hitl_store.expire_for_task)
 
         from octop.infra.gateway.channels.telegram_bridge import is_telegram_button_reply
 
@@ -636,6 +748,155 @@ class Gateway:
             },
         )
 
+    async def notify_hitl_pending(self, user_id: int, frame: dict[str, Any]) -> None:
+        """Push a HITL pause (§7.4-2 ``approval_required``) to one user's sockets.
+
+        The same event is persisted in the notification inbox so a refresh,
+        another tab, or a closed dashboard does not lose the approval prompt.
+        """
+        try:
+            agent_id = str(frame.get("agent_id") or "")
+            thread_id = str(frame.get("thread_id") or "")
+            pending_id = str(frame.get("pending_id") or "")
+            row = self._agent_manager.get_row(agent_id) if agent_id else None
+            raw_name = getattr(row, "name", None) if row is not None else None
+            agent_name = (
+                str(raw_name) if isinstance(raw_name, str) and raw_name.strip() else agent_id
+            )
+            locale = resolve_user_locale(
+                user_repo=self._repos.user_repo,
+                user_id=user_id,
+            )
+            deep_link = frame.get("deep_link")
+            path = (
+                deep_link
+                if isinstance(deep_link, str) and deep_link
+                else (f"/chat/{agent_id}/{thread_id}" if agent_id and thread_id else None)
+            )
+            dedupe_key = (
+                f"approval:{pending_id}" if pending_id else f"approval:{agent_id}:{thread_id}"
+            )
+            notification = await create_notification(
+                self._repos.notification_repo,
+                user_id=user_id,
+                kind="approval",
+                title=tr("notifications.hitl.title", locale),
+                body=tr(
+                    "notifications.hitl.body",
+                    locale,
+                    name=agent_name or "Octop",
+                ),
+                path=path,
+                dedupe_key=dedupe_key,
+            )
+        except Exception:  # noqa: BLE001 - persistence must not block the push
+            logger.warning("failed to persist HITL notification", exc_info=True)
+            notification = None
+        if notification is not None:
+            await self._ws_hub.push_to_user(user_id, notification)
+        await self._ws_hub.push_to_user(user_id, frame)
+
+    async def publish_thread_updated(
+        self,
+        *,
+        user_id: int,
+        agent_id: str,
+        thread_id: str,
+        turn_id: str,
+        active: bool,
+    ) -> None:
+        """Tell dashboard clients that a thread's turn state or history changed.
+
+        This is transport-independent: IM turns call it too, so the sidebar,
+        unread badge and open history do not depend on a Dashboard-originated
+        WebSocket turn.
+        """
+        row = self._thread_registry.get_thread(thread_id)
+        if row is None:
+            return
+        if active:
+            self._ws_hub.mark_turn_active(thread_id)
+        else:
+            self._ws_hub.mark_turn_idle(thread_id)
+        unread = 0
+        try:
+            counts = self._repos.session_repo.unread_counts_for_threads([thread_id])
+            unread = int(counts.get(thread_id, 0))
+        except Exception:
+            logger.debug("unread count lookup failed thread=%s", thread_id, exc_info=True)
+        # The chat socket only knows the dashboard turn protocol. IM turns
+        # publish the same lifecycle frames so a Web client watching this
+        # thread can open/close its streaming state and reload history.
+        await self._ws_hub.push_to_thread(
+            thread_id,
+            {
+                "type": "turn.started" if active else "turn.ended",
+                "turn_id": turn_id,
+                "agent_id": agent_id,
+                "thread_id": thread_id,
+                "source": "im",
+            },
+        )
+        await self._ws_hub.push_to_user(
+            user_id,
+            {
+                "type": "thread.updated",
+                "agent_id": agent_id,
+                "thread_id": thread_id,
+                "channel_type": row.channel_type,
+                "turn_active": active,
+                "unread_count": unread,
+                "title": row.title,
+                "last_active": row.last_active,
+            },
+        )
+
+    def enqueue_im_turn(self, channel_id: str, message: Any) -> bool:
+        """Route a Web-originated turn through an IM channel's worker queue."""
+        manager = self._require_channel_manager()
+        if manager.get_channel(channel_id) is None:
+            return False
+        manager.enqueue(channel_id, message)
+        return True
+
+    def cancel_im_bridge_turn(self, turn_id: str) -> None:
+        """Mark a Web → IM bridge turn cancelled before/while it runs."""
+        cleaned = turn_id.strip()
+        if not cleaned:
+            return
+        now = time.monotonic()
+        for key, ts in list(self._cancelled_bridge_turns.items()):
+            if now - ts > 3600:
+                self._cancelled_bridge_turns.pop(key, None)
+        self._cancelled_bridge_turns[cleaned] = now
+
+    def consume_im_bridge_cancel(self, turn_id: str) -> bool:
+        """True once when this bridge turn was cancelled before it started."""
+        cleaned = turn_id.strip()
+        if not cleaned:
+            return False
+        return self._cancelled_bridge_turns.pop(cleaned, None) is not None
+
+    def clear_im_bridge_cancel(self, turn_id: str) -> None:
+        self._cancelled_bridge_turns.pop(turn_id.strip(), None)
+
+    def im_turn_waiting(self, channel_id: str, subject_id: str) -> bool:
+        """Best-effort check that another turn owns this IM session lock.
+
+        ``ChannelManager`` serializes per ``channel_id:subject_id``; when that
+        lock is held, a freshly enqueued bridge turn will wait in the queue.
+        The lock registry is an octop-gateway implementation detail, so this
+        returns False when it is unavailable rather than failing the turn.
+        """
+        manager = self._channel_manager
+        if manager is None or not channel_id or not subject_id:
+            return False
+        locks = getattr(manager, "_session_locks", None)
+        if not isinstance(locks, dict):
+            return False
+        lock = locks.get(f"{channel_id}:{subject_id}")
+        return bool(lock is not None and lock.locked())
+
     def _require_channel_manager(self) -> ChannelManager:
         if self._channel_manager is None:
             raise RuntimeError("gateway not booted")
@@ -955,6 +1216,13 @@ class Gateway:
             backend = media_backend_for_agent(self._agent_manager, row.agent_id)
             if backend is not None:
                 registered.set_media_backend(backend)
+            if row.kind == "feishu" and not team_host:
+                # Feishu has no typing indicator implementation in the adapter.
+                # An invoke-mode turn would otherwise stay completely silent
+                # until the final answer; a single placeholder keeps the user
+                # informed without streaming tokens.
+                registered.constraints.reply_timeout = 12.0
+                registered.constraints.timeout_strategy = "placeholder"
         self._set_runtime_status(row.channel_id, connected=True)
         if row.kind == "weixin" and registered is not None:
             self._listen_for_weixin_context_token(registered, row)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from octop.infra.cron.delivery import CronDeliveryCommand
 from octop.infra.cron.task_type import normalize_cron_task_type
@@ -40,6 +40,7 @@ class CronJob:
         delivery_service: CronDeliveryService,
         cron_repo: CronJobRepo,
         audit_repo: AuditRepo,
+        meta: dict[str, Any] | None = None,
     ) -> None:
         self._cron_id = cron_id
         self._name = name
@@ -51,6 +52,7 @@ class CronJob:
         self._task_type = normalize_cron_task_type(task_type)
         self._mcp_servers = list(mcp_servers or [])
         self._user_id = user_id
+        self._meta = dict(meta or {})
         self._allow_all = bool(allow_all)
         self._script_lang = script_lang
         self._script_source = script_source
@@ -79,6 +81,7 @@ class CronJob:
             task_type=row.task_type,
             mcp_servers=list(row.mcp_servers),
             user_id=row.user_id,
+            meta=dict(getattr(row, "meta", None) or {}),
             allow_all=bool(row.allow_all),
             script_lang=row.script_lang,
             script_source=row.script_source,
@@ -114,6 +117,7 @@ class CronJob:
                     task_type=self._task_type,
                     model=self._model,
                     mcp_servers=tuple(self._mcp_servers),
+                    meta=dict(self._meta),
                     allow_all=self._allow_all,
                     script_lang=self._script_lang,
                     script_source=self._script_source,

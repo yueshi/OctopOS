@@ -239,6 +239,7 @@ def _row_dict(
         "is_owner": _same_user_id(row.user_id, viewer_user_id),
         "owner_username": owner_username,
         "kind": getattr(row, "kind", None) or "expert",
+        "autonomy_enabled": bool(int(getattr(row, "autonomy_enabled", 0) or 0)),
         **agent_runtime_values(cfg),
         "compaction": compaction_for_api(cfg),
     }
@@ -278,6 +279,13 @@ async def list_agents(
         "mine",
         description="mine: agents owned by the current user; all: every agent (admin only)",
     ),
+    autonomy: bool | None = Query(
+        None,
+        description=(
+            "Filter by employment: true returns digital employees only. "
+            "This is the roster view — who is on duty right now."
+        ),
+    ),
 ) -> list[dict[str, Any]]:
     """List agents for the dashboard.
 
@@ -316,6 +324,7 @@ async def list_agents(
                 server=server,
             )
             for r in rows
+            if autonomy is None or bool(int(getattr(r, "autonomy_enabled", 0) or 0)) is autonomy
         ]
         return _attach_viewer_stats(server, user.id, payloads)
 
@@ -325,6 +334,10 @@ async def list_agents(
         viewer_user_id=None if user.is_admin else user.id,
     )
     rows = list({row.agent_id: row for row in [*shared, *owned]}.values())
+    if autonomy is not None:
+        rows = [
+            row for row in rows if bool(int(getattr(row, "autonomy_enabled", 0) or 0)) is autonomy
+        ]
     shared_owner_username_by_id: dict[int, str] = {}
     for row in shared:
         if row.user_id is None or row.user_id in shared_owner_username_by_id:
@@ -539,6 +552,10 @@ async def patch_agent(
 @router.delete("/{agent_id}", status_code=204, summary="Delete agent")
 async def delete_agent(
     agent_id: str,
+    force: bool = Query(
+        default=False,
+        description="Delete even when the agent still owns MiniApps (their data is lost).",
+    ),
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> None:
@@ -548,7 +565,7 @@ async def delete_agent(
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
     _assert_agent_owner(row, user)
-    await server.app_runtime.agent_registry.delete(agent_id)
+    await server.app_runtime.agent_registry.delete(agent_id, force=force)
 
 
 @router.post("/{agent_id}/avatar", status_code=201, summary="Upload expert avatar")

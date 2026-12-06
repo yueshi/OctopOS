@@ -55,9 +55,9 @@ def resolve_public_base(request: Request) -> str:
     an explicit host port takes precedence. When those headers are absent,
     ``public_base_url`` (config.json or ``OCTOP_PUBLIC_BASE_URL``) wins over
     the socket scheme, so a proxy that terminates TLS without forwarding the
-    proto still builds ``https`` redirect URIs. Prefer deploying Octop behind
-    a trusted proxy and keeping the dashboard same-origin with the API for
-    OIDC cookies.
+    proto still builds ``https`` redirect URIs. Prefer deploying OctopOS
+    behind a trusted proxy and keeping the dashboard same-origin with the API
+    for OIDC cookies.
     """
     forwarded_proto = _first_header_value(request.headers.get("x-forwarded-proto"))
     forwarded_host = _first_header_value(request.headers.get("x-forwarded-host"))

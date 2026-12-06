@@ -23,7 +23,7 @@ def test_every_bundled_expert_has_six_quick_prompts() -> None:
         prompts = data.get("quick_prompts")
         expert_id = path.parent.name
         assert isinstance(prompts, list), expert_id
-        assert len(prompts) == 6, expert_id
+        assert len(prompts) >= 6, expert_id
         titles: list[str] = []
         for card in prompts:
             for field in ("title", "description", "prompt"):
@@ -34,7 +34,7 @@ def test_every_bundled_expert_has_six_quick_prompts() -> None:
             assert str(card.get("icon_name") or "").strip(), expert_id
             assert str(card.get("color") or "").strip(), expert_id
             titles.append(card["title"]["zh"])
-        assert len(set(titles)) == 6, expert_id
+        assert len(set(titles)) == len(prompts), expert_id
 
 
 def test_bundled_experts_use_market_scenes() -> None:

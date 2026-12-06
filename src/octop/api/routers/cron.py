@@ -30,6 +30,14 @@ class CronCreateBody(BaseModel):
     model: str | None = None
     task_type: str = "text"
     mcp_servers: list[str] = Field(default_factory=list)
+    meta: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Job metadata. ``allow_writes: true`` lets this job replay a "
+            "mail-write already approved in its session; omit it to keep the "
+            "job write-blocked (the default)."
+        ),
+    )
     allow_all: bool = False
     script_lang: str | None = None
     script_source: str | None = None
@@ -164,6 +172,9 @@ async def create_cron(
         model=(body.model or "").strip() or None,
         task_type=task.task_type,
         mcp_servers=mcp_servers,
+        # Only the explicit write opt-in is honoured from the client; other
+        # meta keys are internal bookkeeping (drive kind, wake markers).
+        meta={"allow_writes": True} if body.meta.get("allow_writes") else {},
         allow_all=task.allow_all,
         script_lang=task.script_lang,
         script_source=task.script_source,

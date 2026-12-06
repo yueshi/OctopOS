@@ -13,17 +13,46 @@ from octop.infra.crypto.sealed_repos import (
 )
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.agents import AgentRepo
+from octop.infra.db.repos.app_access import AppAccessRequestRepo
+from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo
+from octop.infra.db.repos.app_bindings import LightAppBindingRepo
+from octop.infra.db.repos.app_events import AppEventRepo
+from octop.infra.db.repos.app_ingress import LightAppIngressRepo
+from octop.infra.db.repos.app_join_codes import AppJoinCodeRepo
+from octop.infra.db.repos.app_member_invites import AppMemberInviteRepo
+from octop.infra.db.repos.app_schedules import LightAppScheduleRepo
+from octop.infra.db.repos.app_service_operations import LightAppServiceOperationRepo
+from octop.infra.db.repos.app_services import LightAppServiceRepo
+from octop.infra.db.repos.app_sessions import AppSessionRepo
+from octop.infra.db.repos.app_setup_plans import AppSetupPlanRepo
+from octop.infra.db.repos.app_tasks import AppTaskRepo
+from octop.infra.db.repos.app_webhooks import LightAppWebhookRepo
+from octop.infra.db.repos.apps import LightAppRepo
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.auth_challenges import AuthChallengeRepo
+from octop.infra.db.repos.autonomy_policy import AutonomyPolicyRepo
 from octop.infra.db.repos.backends import BackendRepo
+from octop.infra.db.repos.boards import LightAppBoardRepo
 from octop.infra.db.repos.bridge_connections import BridgeConnectionRepo
 from octop.infra.db.repos.care_push import CarePushRepo
+from octop.infra.db.repos.channel_identities import (
+    ChannelBindCodeRepo,
+    ChannelIdentityRepo,
+)
+from octop.infra.db.repos.channel_link_codes import ChannelLinkCodeRepo
 from octop.infra.db.repos.channels import ChannelRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.control_files import ControlFileRepo
 from octop.infra.db.repos.cron import CronJobRepo
+from octop.infra.db.repos.external_deliveries import ExternalDeliveryRepo
+from octop.infra.db.repos.external_events import ExternalEventRepo
+from octop.infra.db.repos.external_sources import ExternalSourceRepo
+from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRepo
+from octop.infra.db.repos.goal_deliverables import GoalDeliverableRepo
+from octop.infra.db.repos.hitl import HitlPendingRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
+from octop.infra.db.repos.notifications import NotificationRepo
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
 from octop.infra.db.repos.profile_avatars import ProfileAvatarRepo
 from octop.infra.db.repos.providers import ProviderRepo
@@ -34,6 +63,14 @@ from octop.infra.db.repos.sessions import SessionRepo
 from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.db.repos.skill_packages import SkillPackageRepo
 from octop.infra.db.repos.sso import SsoRepo
+from octop.infra.db.repos.team_decisions import TeamDecisionRepo
+from octop.infra.db.repos.team_events import TeamEventRepo
+from octop.infra.db.repos.team_goals import TeamGoalRepo
+from octop.infra.db.repos.team_runtime import TeamRuntimeRepo
+from octop.infra.db.repos.team_task_deps import TeamTaskDepsRepo
+from octop.infra.db.repos.team_task_reviews import TeamTaskReviewRepo
+from octop.infra.db.repos.team_tasks import TeamTaskRepo
+from octop.infra.db.repos.team_waits import TeamWaitRepo
 from octop.infra.db.repos.thread_messages import ThreadMessageRepo
 from octop.infra.db.repos.thread_shares import ThreadShareRepo
 from octop.infra.db.repos.threads import ThreadRepo
@@ -60,6 +97,9 @@ class RepoBundle:
     agent_repo: AgentRepo
     provider_repo: SealedProviderRepo
     channel_repo: ChannelRepo
+    channel_identity_repo: ChannelIdentityRepo
+    channel_bind_code_repo: ChannelBindCodeRepo
+    channel_link_code_repo: ChannelLinkCodeRepo
     cron_repo: CronJobRepo
     session_repo: SessionRepo
     thread_repo: ThreadRepo
@@ -76,10 +116,42 @@ class RepoBundle:
     skill_package_repo: SkillPackageRepo
     published_expert_repo: PublishedExpertRepo
     knowledge_repo: KnowledgeRepo
+    notification_repo: NotificationRepo
+    light_app_repo: LightAppRepo
+    light_app_board_repo: LightAppBoardRepo
+    app_access_repo: AppAccessRequestRepo
+    app_access_code_repo: AppAccessCodeRepo
+    app_member_invite_repo: AppMemberInviteRepo
+    app_join_code_repo: AppJoinCodeRepo
+    app_session_repo: AppSessionRepo
+    app_binding_repo: LightAppBindingRepo
+    app_service_repo: LightAppServiceRepo
+    app_service_operation_repo: LightAppServiceOperationRepo
+    app_event_repo: AppEventRepo
+    app_ingress_repo: LightAppIngressRepo
+    app_webhook_repo: LightAppWebhookRepo
+    app_schedule_repo: LightAppScheduleRepo
+    app_setup_plan_repo: AppSetupPlanRepo
+    app_task_repo: AppTaskRepo
     voice_provider_repo: SealedVoiceProviderRepo
     care_push_repo: CarePushRepo
     proactive_care_config_repo: ProactiveCareConfigRepo
+    autonomy_policy_repo: AutonomyPolicyRepo
     sso_repo: SsoRepo
+    team_goal_repo: TeamGoalRepo
+    goal_deliverable_repo: GoalDeliverableRepo
+    team_task_repo: TeamTaskRepo
+    team_runtime_repo: TeamRuntimeRepo
+    team_event_repo: TeamEventRepo
+    team_decision_repo: TeamDecisionRepo
+    team_wait_repo: TeamWaitRepo
+    team_task_deps_repo: TeamTaskDepsRepo
+    team_task_review_repo: TeamTaskReviewRepo
+    hitl_repo: HitlPendingRepo
+    external_source_repo: ExternalSourceRepo
+    external_subscription_repo: ExternalSubscriptionRepo
+    external_event_repo: ExternalEventRepo
+    external_delivery_repo: ExternalDeliveryRepo
     user_group_repo: UserGroupRepo
     user_group_member_repo: UserGroupMemberRepo
     resource_group_grant_repo: ResourceGroupGrantRepo
@@ -101,6 +173,9 @@ class RepoBundle:
             agent_repo=AgentRepo(db),
             provider_repo=SealedProviderRepo(ProviderRepo(db), secret_repo),
             channel_repo=ChannelRepo(db),
+            channel_identity_repo=ChannelIdentityRepo(db),
+            channel_bind_code_repo=ChannelBindCodeRepo(db),
+            channel_link_code_repo=ChannelLinkCodeRepo(db),
             cron_repo=CronJobRepo(db),
             session_repo=SessionRepo(db),
             thread_repo=ThreadRepo(db),
@@ -117,10 +192,42 @@ class RepoBundle:
             skill_package_repo=SkillPackageRepo(db),
             published_expert_repo=PublishedExpertRepo(db),
             knowledge_repo=KnowledgeRepo(db),
+            notification_repo=NotificationRepo(db),
+            light_app_repo=LightAppRepo(db),
+            light_app_board_repo=LightAppBoardRepo(db),
+            app_access_repo=AppAccessRequestRepo(db),
+            app_access_code_repo=AppAccessCodeRepo(db),
+            app_member_invite_repo=AppMemberInviteRepo(db),
+            app_join_code_repo=AppJoinCodeRepo(db),
+            app_session_repo=AppSessionRepo(db),
+            app_binding_repo=LightAppBindingRepo(db),
+            app_service_repo=LightAppServiceRepo(db),
+            app_service_operation_repo=LightAppServiceOperationRepo(db),
+            app_event_repo=AppEventRepo(db),
+            app_ingress_repo=LightAppIngressRepo(db),
+            app_webhook_repo=LightAppWebhookRepo(db),
+            app_schedule_repo=LightAppScheduleRepo(db),
+            app_setup_plan_repo=AppSetupPlanRepo(db),
+            app_task_repo=AppTaskRepo(db),
             voice_provider_repo=SealedVoiceProviderRepo(VoiceProviderRepo(db), secret_repo),
             care_push_repo=CarePushRepo(db),
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
+            autonomy_policy_repo=AutonomyPolicyRepo(db),
             sso_repo=SsoRepo(db),
+            team_goal_repo=TeamGoalRepo(db),
+            goal_deliverable_repo=GoalDeliverableRepo(db),
+            team_task_repo=TeamTaskRepo(db),
+            team_runtime_repo=TeamRuntimeRepo(db),
+            team_event_repo=TeamEventRepo(db),
+            team_decision_repo=TeamDecisionRepo(db),
+            team_wait_repo=TeamWaitRepo(db),
+            team_task_deps_repo=TeamTaskDepsRepo(db),
+            team_task_review_repo=TeamTaskReviewRepo(db),
+            hitl_repo=HitlPendingRepo(db),
+            external_source_repo=ExternalSourceRepo(db),
+            external_subscription_repo=ExternalSubscriptionRepo(db),
+            external_event_repo=ExternalEventRepo(db),
+            external_delivery_repo=ExternalDeliveryRepo(db),
             user_group_repo=UserGroupRepo(db),
             user_group_member_repo=UserGroupMemberRepo(db),
             resource_group_grant_repo=ResourceGroupGrantRepo(db),
@@ -166,6 +273,18 @@ class SharedServices:
     @property
     def channel_repo(self) -> ChannelRepo:
         return self.repos.channel_repo
+
+    @property
+    def channel_identity_repo(self) -> ChannelIdentityRepo:
+        return self.repos.channel_identity_repo
+
+    @property
+    def channel_bind_code_repo(self) -> ChannelBindCodeRepo:
+        return self.repos.channel_bind_code_repo
+
+    @property
+    def channel_link_code_repo(self) -> ChannelLinkCodeRepo:
+        return self.repos.channel_link_code_repo
 
     @property
     def cron_repo(self) -> CronJobRepo:
@@ -232,6 +351,66 @@ class SharedServices:
         return self.repos.knowledge_repo
 
     @property
+    def notification_repo(self) -> NotificationRepo:
+        return self.repos.notification_repo
+
+    @property
+    def light_app_repo(self) -> LightAppRepo:
+        return self.repos.light_app_repo
+
+    @property
+    def light_app_board_repo(self) -> LightAppBoardRepo:
+        return self.repos.light_app_board_repo
+
+    @property
+    def app_access_repo(self) -> AppAccessRequestRepo:
+        return self.repos.app_access_repo
+
+    @property
+    def app_access_code_repo(self) -> AppAccessCodeRepo:
+        return self.repos.app_access_code_repo
+
+    @property
+    def app_member_invite_repo(self) -> AppMemberInviteRepo:
+        return self.repos.app_member_invite_repo
+
+    @property
+    def app_join_code_repo(self) -> AppJoinCodeRepo:
+        return self.repos.app_join_code_repo
+
+    @property
+    def app_session_repo(self) -> AppSessionRepo:
+        return self.repos.app_session_repo
+
+    @property
+    def app_binding_repo(self) -> LightAppBindingRepo:
+        return self.repos.app_binding_repo
+
+    @property
+    def app_service_repo(self) -> LightAppServiceRepo:
+        return self.repos.app_service_repo
+
+    @property
+    def app_service_operation_repo(self) -> LightAppServiceOperationRepo:
+        return self.repos.app_service_operation_repo
+
+    @property
+    def app_event_repo(self) -> AppEventRepo:
+        return self.repos.app_event_repo
+
+    @property
+    def app_schedule_repo(self) -> LightAppScheduleRepo:
+        return self.repos.app_schedule_repo
+
+    @property
+    def app_setup_plan_repo(self) -> AppSetupPlanRepo:
+        return self.repos.app_setup_plan_repo
+
+    @property
+    def app_task_repo(self) -> AppTaskRepo:
+        return self.repos.app_task_repo
+
+    @property
     def voice_provider_repo(self) -> SealedVoiceProviderRepo:
         return self.repos.voice_provider_repo
 
@@ -244,8 +423,68 @@ class SharedServices:
         return self.repos.proactive_care_config_repo
 
     @property
+    def autonomy_policy_repo(self) -> AutonomyPolicyRepo:
+        return self.repos.autonomy_policy_repo
+
+    @property
     def sso_repo(self) -> SsoRepo:
         return self.repos.sso_repo
+
+    @property
+    def team_goal_repo(self) -> TeamGoalRepo:
+        return self.repos.team_goal_repo
+
+    @property
+    def goal_deliverable_repo(self) -> GoalDeliverableRepo:
+        return self.repos.goal_deliverable_repo
+
+    @property
+    def team_task_repo(self) -> TeamTaskRepo:
+        return self.repos.team_task_repo
+
+    @property
+    def team_runtime_repo(self) -> TeamRuntimeRepo:
+        return self.repos.team_runtime_repo
+
+    @property
+    def team_event_repo(self) -> TeamEventRepo:
+        return self.repos.team_event_repo
+
+    @property
+    def team_decision_repo(self) -> TeamDecisionRepo:
+        return self.repos.team_decision_repo
+
+    @property
+    def team_wait_repo(self) -> TeamWaitRepo:
+        return self.repos.team_wait_repo
+
+    @property
+    def team_task_deps_repo(self) -> TeamTaskDepsRepo:
+        return self.repos.team_task_deps_repo
+
+    @property
+    def team_task_review_repo(self) -> TeamTaskReviewRepo:
+        return self.repos.team_task_review_repo
+
+    @property
+    def hitl_repo(self) -> HitlPendingRepo:
+        return self.repos.hitl_repo
+
+    @property
+    def external_source_repo(self) -> ExternalSourceRepo:
+        return self.repos.external_source_repo
+
+    @property
+    def external_subscription_repo(self) -> ExternalSubscriptionRepo:
+        return self.repos.external_subscription_repo
+
+    @property
+    def external_event_repo(self) -> ExternalEventRepo:
+        return self.repos.external_event_repo
+
+    @property
+    def external_delivery_repo(self) -> ExternalDeliveryRepo:
+        return self.repos.external_delivery_repo
 
     @property
     def user_totp_repo(self) -> UserTotpRepo:

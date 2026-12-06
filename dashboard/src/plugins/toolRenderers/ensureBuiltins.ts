@@ -1,5 +1,8 @@
 import * as React from "react";
 import * as ReactJSX from "react/jsx-runtime";
+import { AppCard } from "./builtin/AppCard";
+import { AppInspectCard } from "./builtin/AppInspectCard";
+import { AppPermissionCard } from "./builtin/AppPermissionCard";
 import { DefaultToolRenderer } from "./builtin/DefaultToolRenderer";
 import { builtinPluginHost } from "./host";
 import { registerToolRenderer } from "./registry";
@@ -29,6 +32,23 @@ export function ensureBuiltinToolRenderers(): void {
     id: "default",
     pluginId: "builtin",
     component: DefaultToolRenderer,
+  });
+  registerToolRenderer({
+    id: "app_card",
+    pluginId: "builtin",
+    tools: ["app_open", "app_write_html", "app_create_from_template"],
+    component: AppCard,
+  });
+  registerToolRenderer({
+    id: "app_inspect_card",
+    pluginId: "builtin",
+    tools: ["app_inspect_file"],
+    component: AppInspectCard,
+  });
+  registerToolRenderer({
+    id: "app_permission_card",
+    pluginId: "builtin",
+    component: AppPermissionCard,
   });
   void builtinPluginHost;
 }

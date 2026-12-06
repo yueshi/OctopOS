@@ -319,6 +319,17 @@
   }
 }
 
+/* Session MiniApps toggle: always visible, unlike the hover edit controls. */
+.chatTitleAppsBtn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chatTitleAppsBtnActive {
+  color: var(--fn-color-brand);
+  background: var(--fn-color-brand-bg);
+}
+
 .chatTitleInput {
   min-width: 0;
   width: min(420px, 100%);
@@ -468,4 +479,23 @@
   font-size: 14px;
   line-height: 1.6;
   color: var(--fn-text-secondary);
+}
+
+.onboardingInner {
+  max-width: min(100%, 1000px);
+}
+
+.onboardingModelRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--fn-text-secondary);
+}
+
+@media (max-width: 640px) {
+  .onboardingModelRow {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
 }

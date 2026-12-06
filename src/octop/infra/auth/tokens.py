@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import secrets
 import time
+from collections.abc import Mapping
 from typing import Any, Literal, cast
 
 import jwt
+
+_IDENTITY_CLAIMS = frozenset({"sub", "uname", "role", "iat", "exp", "purpose"})
 
 TokenPurpose = Literal["access", "mfa", "reauth", "agent"]
 
@@ -39,24 +42,35 @@ def sign_token(
     role: str,
     purpose: TokenPurpose,
     ttl_seconds: int = 86400,
+    extra: Mapping[str, Any] | None = None,
     mfa_version: int = 0,
     password_version: int = 0,
     amr: str | None = None,
     jti: str | None = None,
     agent_id: str | None = None,
 ) -> str:
-    """Mint a JWT. ``purpose`` is required; missing purpose must fail closed."""
+    """Mint a JWT. ``purpose`` is required; missing purpose must fail closed.
+
+    ``extra`` adds narrower-scope claims (``scope``/``app_id``). Identity
+    claims cannot be overridden, so a scoped token can never change who it
+    belongs to or outlive its requested TTL.
+    """
     if purpose not in _VALID_PURPOSES:
         raise ValueError(f"invalid token purpose: {purpose!r}")
     now = int(time.time())
     payload: dict[str, Any] = {
-        "sub": str(sub),
-        "uname": uname,
-        "role": role,
-        "purpose": purpose,
-        "iat": now,
-        "exp": now + ttl_seconds,
+        key: value for key, value in (extra or {}).items() if key not in _IDENTITY_CLAIMS
     }
+    payload.update(
+        {
+            "sub": str(sub),
+            "uname": uname,
+            "role": role,
+            "purpose": purpose,
+            "iat": now,
+            "exp": now + ttl_seconds,
+        }
+    )
     if purpose == PURPOSE_ACCESS:
         payload["mfa_version"] = int(mfa_version)
         payload["password_version"] = int(password_version)

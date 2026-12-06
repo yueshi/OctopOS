@@ -48,6 +48,7 @@ interface UseChatSendParams {
     reasoningEffort?: string | null,
     conversationMode?: "ask" | "plan" | "craft" | null,
     hitlPolicy?: HitlSessionPolicy | null,
+    replyVia?: "im" | "web",
     sessionMode?: string | null,
   ) => void;
   createSession: () => { session: Session; resolvedId: Promise<string> };
@@ -70,6 +71,8 @@ export type ChatSendOverrides = {
   agentId?: string | null;
   conversationMode?: "ask" | "plan" | "craft";
   hitlPolicy?: HitlSessionPolicy;
+  /** Deliver through the thread's primary IM session (default ``web``). */
+  replyVia?: "im" | "web";
 };
 
 export function useChatSend({
@@ -142,6 +145,7 @@ export function useChatSend({
         overrides?.modelRef !== undefined
           ? overrides.modelRef
           : resolveTurnModelRef(modelSelection, defaultModel);
+      const replyVia = overrides?.replyVia ?? "web";
 
       const runSend = (tid: string) => {
         sendMessage(
@@ -159,6 +163,7 @@ export function useChatSend({
           composerContext?.reasoningEffort ?? reasoningEffort,
           mode,
           policy,
+          replyVia,
           sessionMode,
         );
       };
@@ -219,6 +224,7 @@ export function useChatSend({
           composerContext?.reasoningEffort ?? reasoningEffort,
           mode,
           policy,
+          replyVia,
           userMsg.id,
           sessionMode,
         );

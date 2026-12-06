@@ -32,6 +32,7 @@ import MentionPickerMenu from "./MentionPickerMenu";
 import ChatInputPreviewBar from "./ChatInputPreviewBar";
 import ChatInputActionsRow from "./ChatInputActionsRow";
 import ChatQueuedMessages from "./ChatQueuedMessages";
+import TurnInProgressNotice from "./TurnInProgressNotice";
 import { useVoiceInput } from "../../../hooks/useVoiceInput";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { onSteerRestore } from "../hooks/chatStore";
@@ -91,6 +92,8 @@ interface ChatInputProps {
   onStopBrowserRecording?: () => void;
   onReplayBrowserRecording?: () => void;
   isStreaming: boolean;
+  /** Current turn start timestamp for the in-progress reminder. */
+  turnStartedAt?: number | null;
   /**
    * Team members are still producing. Queue the next message instead of
    * starting another host turn on top of them.
@@ -147,6 +150,11 @@ interface ChatInputProps {
   contextUsedTokens?: number | null;
   contextMaxTokens?: number;
   decisionSaved?: number;
+  /** Which transport should deliver the next turn on an IM thread. */
+  replyVia?: "im" | "web";
+  /** Channel display name; non-null only for IM threads. */
+  replyViaLabel?: string | null;
+  onReplyViaChange?: (value: "im" | "web") => void;
   /** Managed experts hide model, connectors, knowledge, and expert pickers. */
   managed?: boolean;
   /** Quiet controls sitting on the top edge of the composer. */
@@ -172,6 +180,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       onStopBrowserRecording,
       onReplayBrowserRecording,
       isStreaming,
+      turnStartedAt = null,
       holdSend = false,
       isTeam = false,
       disabled,
@@ -212,6 +221,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       contextMaxTokens = 128_000,
       leading = null,
       decisionSaved = 0,
+      replyVia = "web",
+      replyViaLabel = null,
+      onReplyViaChange,
       managed = false,
     },
     ref,
@@ -887,6 +899,14 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           <div className={styles.composerLeading}>{leading}</div>
         ) : null}
         <div className={styles.inputWrapper}>
+          {isStreaming || holdSend ? (
+            <TurnInProgressNotice
+              startedAt={isStreaming ? turnStartedAt : null}
+              membersOnly={!isStreaming && holdSend}
+              queuedCount={queuedItems.length}
+              onStop={isStreaming ? onCancel : undefined}
+            />
+          ) : null}
           {showDrop && (
             <div className={styles.dropOverlay} data-testid="chat-drop-overlay">
               {t("upload.dropHint", "Drop files or a folder to upload")}
@@ -900,6 +920,33 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               onSteer={onSteerQueued}
             />
           )}
+          {replyViaLabel && onReplyViaChange ? (
+            <div className={styles.replyViaBar}>
+              <button
+                type="button"
+                className={`${styles.replyViaOption} ${
+                  replyVia === "im" ? styles.replyViaOptionActive : ""
+                }`}
+                aria-pressed={replyVia === "im"}
+                onClick={() => onReplyViaChange("im")}
+              >
+                {t("chat.replyVia.via", {
+                  channel: replyViaLabel,
+                  defaultValue: "Reply via {{channel}}",
+                })}
+              </button>
+              <button
+                type="button"
+                className={`${styles.replyViaOption} ${
+                  replyVia === "web" ? styles.replyViaOptionActive : ""
+                }`}
+                aria-pressed={replyVia === "web"}
+                onClick={() => onReplyViaChange("web")}
+              >
+                {t("chat.replyVia.webOnly", "Web only")}
+              </button>
+            </div>
+          ) : null}
           <ChatInputPreviewBar
             attachments={attachments}
             uploading={uploading}
@@ -932,7 +979,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                       "chat.steer.placeholder",
                       "Keep typing to queue a mid-turn steer…",
                     )
-                  : t("chatWelcome.inputPlaceholder", "Message Octop...")
+                  : t("chatWelcome.inputPlaceholder", "Message OctopOS...")
               }
               rows={1}
               disabled={disabled}

@@ -531,6 +531,98 @@ function renderRow(overrides: Record<string, unknown> = {}) {
   return { ...view, ...handlers, mic };
 }
 
+describe("ChatInputActionsRow reasoning menu", () => {
+  const alwaysOnModel: ResolvedModel = {
+    provider_id: 1,
+    provider_name: "Provider",
+    provider_kind: "openai",
+    model: "MiniMax-M3.1-Flash",
+    name: "MiniMax M3.1 Flash",
+    context_window: 128_000,
+    reasoning: true,
+    reasoning_config: {
+      supported: true,
+      toggle: false,
+      default_mode: "enabled",
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      default_effort: "medium",
+      effort_type: "enum",
+      adapter: "openai_reasoning_effort",
+    },
+  };
+
+  it("shows always-on reasoning with effort choices only", async () => {
+    const onReasoningChange = vi.fn();
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 40,
+        right: 360,
+        width: 360,
+        height: 40,
+        toJSON: () => ({}),
+      } as DOMRect);
+    const OriginalObserver = globalThis.ResizeObserver;
+    class NarrowObserver {
+      private readonly callback: ResizeObserverCallback;
+
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+
+      observe() {
+        this.callback(
+          [{ contentRect: { width: 360, height: 40 } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+
+      unobserve() {}
+
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", NarrowObserver);
+    try {
+      render(
+        <MemoryRouter>
+          <ChatInputActionsRow
+            {...baseProps}
+            availableModels={[alwaysOnModel]}
+            reasoningMode="enabled"
+            reasoningEffort="medium"
+            onReasoningChange={onReasoningChange}
+          />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByLabelText("快捷指令")).not.toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId("composer-plus"));
+      fireEvent.click(screen.getByText("Model"));
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /MiniMax M3\.1 Flash 思考模式/,
+        }),
+      );
+
+      expect(screen.getByText("始终推理")).toBeInTheDocument();
+      expect(screen.queryByText("自动")).not.toBeInTheDocument();
+      expect(screen.queryByText("开启")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByText("low"));
+      expect(onReasoningChange).toHaveBeenCalledWith("enabled", "low");
+    } finally {
+      rectSpy.mockRestore();
+      vi.stubGlobal("ResizeObserver", OriginalObserver);
+    }
+  });
+});
+
 describe("ChatInputActionsRow voice button", () => {
   it("dictates while held down when realtime STT is on", () => {
     const { mic, onVoiceStart, onVoiceStop, onToggleVoice } = renderRow({

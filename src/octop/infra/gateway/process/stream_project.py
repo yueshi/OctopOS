@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -10,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from octop_gateway.media import MediaBackend
 from octop_gateway.models import MessageEvent
 
-from octop.i18n import channel_tool_hint_end, channel_tool_hint_start, tool_display_name
+from octop.i18n import channel_tool_hint_end, channel_tool_hint_start, tool_display_name, tr
 from octop.infra.gateway.hitl.format import format_hitl_card, normalize_hitl_request
 from octop.infra.gateway.hitl.stream_compat import install_harness_hitl_compat
 from octop.infra.gateway.media.tool_media import (
@@ -21,6 +22,7 @@ from octop.infra.gateway.media.tool_media import (
 from octop.infra.gateway.process.agent_resolve import harness_workspace_for_agent
 from octop.infra.gateway.process.usage_record import UsageTracker
 from octop.infra.history.projection import TurnHistoryTracker
+from octop.infra.utils.llm_text import strip_internal_payloads
 from octop.infra.utils.locale import DEFAULT_LOCALE, Locale, normalize_locale
 from octop.infra.utils.stream_close import close_event_stream
 from octop.infra.utils.turn_failure import log_failed_tool_results
@@ -33,11 +35,26 @@ install_harness_hitl_compat()
 
 logger = logging.getLogger(__name__)
 
+# A provider echoing its prompt (or a harness replay) shows up as a few giant
+# stream chunks and a huge per-turn reasoning total. Log it so the next
+# occurrence has a concrete fingerprint; the content itself is never logged.
+_OVERSIZED_CHUNK_WARN = 4_096
+_REASONING_TURN_WARN = 64_000
+
 
 @dataclass
 class StreamProjectionState:
     hitl_paused: bool = False
     hitl_pending_id: str | None = None
+
+
+@dataclass(frozen=True)
+class StreamBudget:
+    """Per-turn guard for external IM channels."""
+
+    max_tool_calls: int = 20
+    max_seconds: float = 180.0
+    max_repeats: int = 3
 
 
 @dataclass
@@ -55,6 +72,67 @@ class _ToolProjectionState:
     # Ids whose media was already pushed this turn (intra-turn replay).
     emitted_media_ids: set[str] = field(default_factory=set)
     emitted_tool_error_ids: set[str] = field(default_factory=set)
+    started_at: float = field(default_factory=time.monotonic)
+    repeat_counts: dict[str, int] = field(default_factory=dict)
+    oversized_chunks: int = 0
+    reasoning_chars: int = 0
+    reasoning_cap_logged: bool = False
+
+
+def _warn_oversized_chunk(
+    state: _ToolProjectionState,
+    kind: str,
+    content: str,
+    *,
+    thread_id: str,
+    agent_id: str,
+) -> None:
+    if len(content) <= _OVERSIZED_CHUNK_WARN or state.oversized_chunks >= 3:
+        return
+    state.oversized_chunks += 1
+    logger.warning(
+        "oversized %s stream chunk len=%d thread=%s agent=%s",
+        kind,
+        len(content),
+        thread_id,
+        agent_id,
+    )
+
+
+def _cancel_stream(agent_manager: AgentManager, agent_id: str, thread_id: str) -> None:
+    cancel = getattr(agent_manager, "cancel_stream", None)
+    if callable(cancel) and thread_id:
+        cancel(agent_id, thread_id)
+
+
+def _tool_result_repeat_key(message: Any) -> str:
+    name = message.get("name") if isinstance(message, dict) else getattr(message, "name", None)
+    content = (
+        message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+    )
+    return f"{name}:{hash(str(content)[:600])}"
+
+
+def _live_message_call_id(message: Any) -> str | None:
+    raw = (
+        message.get("tool_call_id")
+        if isinstance(message, dict)
+        else getattr(message, "tool_call_id", None)
+    )
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+def _is_error_result(message: Any) -> bool:
+    status = (
+        message.get("status") if isinstance(message, dict) else getattr(message, "status", None)
+    )
+    if status == "error":
+        return True
+    content = (
+        message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+    )
+    text = str(content or "").lower()
+    return any(marker in text for marker in ("error", "failed", "timed out", "timeout"))
 
 
 def enrich_tool_stream_chunk(
@@ -95,10 +173,16 @@ async def _project_chunks(
     projection_state: StreamProjectionState | None,
     hitl_coordinator: HitlChannelCoordinator | None,
     hitl_ctx: HitlStreamContext | None,
+    budget: StreamBudget | None = None,
+    thread_id: str = "",
 ) -> AsyncIterator[MessageEvent]:
     loc = normalize_locale(str(locale))
     tool_state = _ToolProjectionState()
     harness_workspace = harness_workspace_for_agent(agent_manager, agent_id)
+
+    def _budget_stop(reason: str) -> MessageEvent:
+        _cancel_stream(agent_manager, agent_id, thread_id)
+        return MessageEvent.text(reason)
 
     def _tool_label(raw: str) -> str:
         return tool_display_name(raw, loc)
@@ -120,11 +204,38 @@ async def _project_chunks(
         )
 
     async for chunk in chunks:
+        if budget is not None and time.monotonic() - tool_state.started_at > budget.max_seconds:
+            yield _budget_stop(tr("stream_guard.time_budget", loc, seconds=int(budget.max_seconds)))
+            return
+        ctype: str = chunk.get("type", "")
+        if ctype == "token":
+            raw_content = chunk.get("content")
+            if isinstance(raw_content, str):
+                cleaned = strip_internal_payloads(raw_content)
+                if cleaned != raw_content:
+                    # octop-memory's manual-document audit is a non-streaming
+                    # internal invoke; LangGraph's messages stream can surface
+                    # its JSON as if the assistant said it. Strip the envelope
+                    # and keep any real answer text that followed it.
+                    logger.info(
+                        "stripped internal memory payload thread=%s agent=%s",
+                        thread_id,
+                        agent_id,
+                    )
+                    if not cleaned.strip():
+                        continue
+                    chunk = {**chunk, "content": cleaned}
         if usage_tracker is not None:
             usage_tracker.observe(chunk)
         if history_tracker is not None:
             history_tracker.observe(chunk)
-        ctype: str = chunk.get("type", "")
+            try:
+                from octop.infra.history.recorder import flush_tracker  # noqa: PLC0415
+            except ImportError:  # versioned history retired upstream
+                flush_tracker = None
+            if flush_tracker is not None:
+                await flush_tracker(history_tracker)
+        ctype = chunk.get("type", "")
         node: str | None = chunk.get("node")
 
         if ctype == "token":
@@ -133,16 +244,45 @@ async def _project_chunks(
             tool_state.current_node = node
             content = chunk.get("content") or ""
             if content:
+                _warn_oversized_chunk(
+                    tool_state,
+                    "token",
+                    content,
+                    thread_id=thread_id,
+                    agent_id=agent_id,
+                )
                 yield MessageEvent.delta(content)
 
         elif ctype == "reasoning":
             content = chunk.get("content") or ""
             if content:
+                tool_state.reasoning_chars += len(content)
+                _warn_oversized_chunk(
+                    tool_state,
+                    "reasoning",
+                    content,
+                    thread_id=thread_id,
+                    agent_id=agent_id,
+                )
+                if (
+                    tool_state.reasoning_chars >= _REASONING_TURN_WARN
+                    and not tool_state.reasoning_cap_logged
+                ):
+                    tool_state.reasoning_cap_logged = True
+                    logger.warning(
+                        "turn reasoning exceeds %d chars thread=%s agent=%s",
+                        _REASONING_TURN_WARN,
+                        thread_id,
+                        agent_id,
+                    )
                 yield MessageEvent.thinking_delta(content)
 
         elif ctype == "tool_call_chunk":
             tool_state.saw_tool_call = True
             note_live_tool_call(chunk, tool_state.live_tool_call_ids)
+            if budget is not None and len(tool_state.live_tool_call_ids) > budget.max_tool_calls:
+                yield _budget_stop(tr("stream_guard.tool_budget", loc, count=budget.max_tool_calls))
+                return
             idx_key = f"_idx_{chunk.get('index', 0)}"
             tool_state.active_tool_idx = idx_key
 
@@ -170,6 +310,21 @@ async def _project_chunks(
                 seen=tool_state.emitted_tool_error_ids,
                 live=tool_state.saw_tool_call,
             )
+            if budget is not None:
+                messages = chunk.get("messages")
+                if isinstance(messages, list):
+                    for message in messages:
+                        call_id = _live_message_call_id(message)
+                        if not call_id or call_id not in tool_state.live_tool_call_ids:
+                            continue
+                        if not _is_error_result(message):
+                            continue
+                        key = _tool_result_repeat_key(message)
+                        count = tool_state.repeat_counts.get(key, 0) + 1
+                        tool_state.repeat_counts[key] = count
+                        if count >= budget.max_repeats:
+                            yield _budget_stop(tr("stream_guard.no_progress", loc))
+                            return
             final_name = (
                 tool_state.tool_name_buf.get(tool_state.active_tool_idx or "", "") or "tool"
             )
@@ -192,6 +347,7 @@ async def _project_chunks(
                     async for media_event in media_events_from_tool_result(
                         chunk_for_media,
                         workspace=harness_workspace,
+                        allowed_tool_call_ids=tool_state.live_tool_call_ids or None,
                     ):
                         yield media_event
             tool_state.current_node = node
@@ -254,6 +410,7 @@ async def project_stream(
     projection_state: StreamProjectionState | None = None,
     hitl_coordinator: HitlChannelCoordinator | None = None,
     hitl_ctx: HitlStreamContext | None = None,
+    budget: StreamBudget | None = None,
 ) -> AsyncIterator[MessageEvent]:
     del media_backend  # IM tool media uses agent.backend directly
     thread_id = hitl_ctx.thread_id if hitl_ctx is not None else ""
@@ -275,6 +432,8 @@ async def project_stream(
         projection_state=projection_state,
         hitl_coordinator=hitl_coordinator,
         hitl_ctx=hitl_ctx,
+        budget=budget,
+        thread_id=str(request.get("thread_id") or ""),
     )
     try:
         async for ev in chunk_stream:
@@ -292,6 +451,7 @@ async def project_resume_stream(
     thread_id: str,
     decisions: list[dict[str, Any]],
     *,
+    user_id: int | None = None,
     usage_tracker: UsageTracker | None = None,
     history_tracker: TurnHistoryTracker | None = None,
     locale: str | Locale = DEFAULT_LOCALE,
@@ -299,7 +459,7 @@ async def project_resume_stream(
     hitl_coordinator: HitlChannelCoordinator | None = None,
     hitl_ctx: HitlStreamContext | None = None,
 ) -> AsyncIterator[MessageEvent]:
-    source = agent_manager.resume_hitl(agent_id, thread_id, decisions)
+    source = agent_manager.resume_hitl(agent_id, thread_id, decisions, user_id=user_id)
     chunks = _with_session_auto_approve(
         source,
         agent_manager=agent_manager,

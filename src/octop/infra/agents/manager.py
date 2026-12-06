@@ -39,7 +39,11 @@ from octop.infra.agents.memory_shared_access import shared_memory_tools
 from octop.infra.agents.providers import HostModelFactory, ProviderStore, sync_providers_to_harness
 from octop.infra.agents.providers.health import ModelHealthRegistry
 from octop.infra.agents.providers.reasoning import reasoning_request_parameters
-from octop.infra.agents.security import SecuritySettingsStore, ToolGuardRulesStore
+from octop.infra.agents.security import (
+    SecuritySettingsStore,
+    ToolGuardRulesStore,
+    enforce_mandatory_filesystem_rule,
+)
 from octop.infra.agents.security.hitl_session import (
     HitlSessionPolicyStore,
     apply_session_bypass,
@@ -95,6 +99,8 @@ from octop.infra.agents.settings.runtime_limits import (
 from octop.infra.agents.settings.runtime_limits import (
     resolve_context_max_tokens as config_context_max_tokens,
 )
+from octop.infra.agents.tool_scope import tool_scope
+from octop.infra.auth.channel_binding import resolve_identity
 from octop.infra.backend.docker_spec import (
     enrich_docker_backend_spec,
     inject_docker_global_environment,
@@ -128,6 +134,7 @@ if TYPE_CHECKING:
     from octop.config import OctopConfig
     from octop.infra.agents.experts.catalog import ExpertCatalog
     from octop.infra.agents.plugins.manager import PluginManager
+    from octop.infra.agents.teams.jobs import TeamJobTracker
     from octop.infra.cron.manager import CronManager
     from octop.infra.db.repos.agents import AgentRow
     from octop.infra.db.services import RepoBundle
@@ -135,6 +142,27 @@ if TYPE_CHECKING:
     from octop.infra.utils.paths import PathLayout
 
 logger = logging.getLogger(__name__)
+
+# Middleware hooks that rewrite the whole ``messages`` channel. LangGraph's
+# ``messages`` stream then re-emits every replayed AI/tool message as a frame
+# tagged with that hook node. Those frames are checkpoint state, not output:
+# forwarding them glues earlier answers, their usage, and historical tool
+# results onto the current turn (and double-counts tokens/cost).
+_REPLAY_NODE_SUFFIXES = (".before_agent", ".before_model", ".after_model")
+_REPLAY_CHUNK_TYPES = frozenset({"token", "reasoning", "usage", "tool_call_chunk", "tool_result"})
+
+
+def is_state_replay_chunk(chunk: Any) -> bool:
+    """True for harness frames that only replay checkpoint state.
+
+    ``wrap_tool_call`` / ``wrap_model_call`` are deliberately excluded: they can
+    legitimately produce tool results (HITL denials) or canned responses.
+    """
+    if not isinstance(chunk, dict) or chunk.get("type") not in _REPLAY_CHUNK_TYPES:
+        return False
+    node = chunk.get("node")
+    return isinstance(node, str) and node.endswith(_REPLAY_NODE_SUFFIXES)
+
 
 install_acp_permission_queue()
 install_acp_tool_titles()
@@ -185,6 +213,11 @@ _AGENT_BOOT_START_TIMEOUT = 60.0
 _AGENT_STATES_NEEDING_MODEL_RELOAD = frozenset({"failed", "created"})
 
 _HARNESS_AGENT_CONFIG_FIELDS = frozenset(item.name for item in fields(HarnessAgentConfig))
+
+
+def _split_tool_names(raw: str) -> set[str]:
+    """Parse a comma-separated tool-name policy field."""
+    return {part.strip() for part in str(raw or "").split(",") if part.strip()}
 
 
 def _reject_shared_memory_namespace(rows: list[Any], agent_id: str) -> None:
@@ -617,6 +650,7 @@ class AgentManager:
         self._proactive_scheduler: ProactiveCareScheduler | None = None
         self._team_processor: Any | None = None
         self._hitl_session_store: HitlSessionPolicyStore | None = None
+        self._task_notify: Any | None = None
         from octop.infra.agents.teams import TeamJobTracker, TeamService
 
         self._team_jobs = TeamJobTracker()
@@ -626,6 +660,10 @@ class AgentManager:
             workspace_for=self.workspace_for_agent,
         )
         self._harness_manager: HarnessAgentManager | None = None
+        self._team_autopilot: Any | None = None
+        # Process boot time: stale-task reaping treats in-flight locks as lost
+        # only for work last touched before this moment (see teams/drive.py).
+        self.started_at = int(time.time())
         self.memory_slim = MemorySlimCoordinator(self)
         self._lock = asyncio.Lock()
         # Serialize start/reload per agent so parallel provider reloads cannot
@@ -735,6 +773,19 @@ class AgentManager:
         """Attach the process-wide CronManager (must be set before boot())."""
         self._cron_manager = cron_manager
 
+    @property
+    def cron_manager(self) -> CronManager | None:
+        return self._cron_manager
+
+    @property
+    def team_jobs(self) -> TeamJobTracker:
+        return self._team_jobs
+
+    def team_inbox(self) -> Any | None:
+        """Harness inbox for team dispatches, when the harness manager is attached."""
+        team = getattr(self._harness_manager, "team", None)
+        return getattr(team, "inbox", None)
+
     def set_proactive_scheduler(self, scheduler: ProactiveCareScheduler) -> None:
         """Attach the process-wide proactive-care scheduler (optional; used after create/delete)."""
         self._proactive_scheduler = scheduler
@@ -748,6 +799,14 @@ class AgentManager:
     def set_hitl_session_store(self, store: HitlSessionPolicyStore | None) -> None:
         """Attach the thread-scoped HITL bypass store (set before boot())."""
         self._hitl_session_store = store
+
+    def set_task_notify(self, notify: Any | None) -> None:
+        """Attach the WS push behind team board events (optional; board tools only)."""
+        self._task_notify = notify
+
+    def set_team_autopilot(self, autopilot: Any | None) -> None:
+        """Attach the runtime control plane used by ``drive_*`` tools (phase 3)."""
+        self._team_autopilot = autopilot
 
     @property
     def teams(self) -> Any:
@@ -1126,6 +1185,14 @@ class AgentManager:
             )
             row = self._repos.agent_repo.get(agent_id)
             assert row is not None
+            if (
+                spec.user_id is not None
+                and row.kind == "expert"
+                and self._repos.agent_repo.count_by_user(spec.user_id, kind="expert") == 1
+            ):
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("first_agent_created_total")
             if spec.is_shared:
                 self._repos.agent_repo.set_shared(agent_id, True)
                 row = self._repos.agent_repo.get(agent_id)
@@ -1403,17 +1470,28 @@ class AgentManager:
             raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
         return updated
 
-    async def delete(self, agent_id: str) -> None:
+    async def delete(self, agent_id: str, *, force: bool = False) -> None:
         """Remove agent from DB, harness runtime, workspace, memory, and checkpoints.
 
         Checkpoint rows and Postgres memory namespaces are not foreign keys
         of ``agents``. They are deleted before the agent row. If that purge
         fails, the row stays so the delete can be retried.
+
+        MiniApps live in the agent's workspace, so deleting the agent would
+        destroy their data. The delete is refused unless the caller forces it.
         """
         row = self._repos.agent_repo.get(agent_id)
         if row is None:
             raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
         self._teams.assert_can_delete_agent(agent_id)
+        if not force:
+            apps = self._repos.light_app_repo.list_by_agent(agent_id)
+            if apps:
+                raise OctopError(
+                    ErrorCode.AGENT_HAS_APPS,
+                    f"agent {agent_id!r} still owns {len(apps)} MiniApp(s)",
+                    details={"count": len(apps), "app_ids": [app.app_id for app in apps]},
+                )
         from octop.infra.agents.memory.thread_cleanup import (  # noqa: PLC0415
             agent_config_from_row,
             delete_agent_memory_and_checkpoints,
@@ -1457,6 +1535,11 @@ class AgentManager:
             )
         except OSError:
             logger.exception("rmtree failed for %s; agent removed from DB anyway", workspace_dir)
+        # Unschedule + delete cron rows BEFORE the agent row: the FK cascade
+        # would silently remove the rows while APScheduler keeps firing them.
+        if self._cron_manager is not None:
+            for job in self._repos.cron_repo.list_by_agent(agent_id):
+                await self._cron_manager.delete(job.cron_id)
         self._repos.agent_repo.delete(agent_id)
         from octop.infra.users.groups import RESOURCE_EXPERT, GroupAccess  # noqa: PLC0415
 
@@ -2291,6 +2374,8 @@ class AgentManager:
                 chunk_stream = self._harness_manager.stream(agent_id, cast(Any, req))
                 try:
                     async for chunk in chunk_stream:
+                        if is_state_replay_chunk(chunk):
+                            continue
                         yield chunk
                 finally:
                     await close_event_stream(chunk_stream)
@@ -2355,15 +2440,86 @@ class AgentManager:
             return {"result": result}
         return result
 
+    def _hitl_resume_context(
+        self,
+        thread_id: str,
+        *,
+        acting_user_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Restore the channel context lost when HITL resumes a fresh graph invocation."""
+        hitl_repo = getattr(self._repos, "hitl_repo", None)
+        if hitl_repo is None or not thread_id:
+            return {}
+        rows = hitl_repo.list_by_thread(thread_id)
+        if not rows:
+            return {}
+        pending = rows[0]
+        session = self._repos.session_repo.get(pending.session_key)
+        channel_type = (
+            session.channel_type
+            if session is not None
+            else str(pending.payload.get("channel_type") or "")
+        )
+        if not channel_type:
+            return {}
+        channel_id = session.channel_id if session is not None else None
+        chat_type = (session.channel_chat_type or session.chat_type) if session is not None else ""
+        source = f"{channel_type}/{channel_id}" if channel_id else channel_type
+        metadata = (session.channel_metadata or {}) if session is not None else {}
+        subject = session.channel_subject_id if session is not None else ""
+        sender_id = str(metadata.get("sender_id") or subject or "")
+        account_key = str(metadata.get("account_key") or channel_id or "")
+        agent_id = session.agent_id if session is not None else ""
+        agent_row = self._repos.agent_repo.get(agent_id) if agent_id else None
+        owner_user_id = agent_row.user_id if agent_row is not None else None
+        identity_row = resolve_identity(
+            identity_repo=self._repos.channel_identity_repo,
+            channel_type=channel_type,
+            sender_id=sender_id,
+            account_key=account_key,
+        )
+        sender_user_id = identity_row.user_id if identity_row is not None else None
+        owner_verified = (
+            chat_type.strip().lower() == "dm"
+            and owner_user_id is not None
+            and sender_user_id == owner_user_id
+        )
+        if acting_user_id is not None and acting_user_id != owner_user_id:
+            # A different user resumed the pause (e.g. an admin approving from
+            # the dashboard); the channel identity no longer describes them.
+            # Treat the resume as a dashboard action so the IM tool gate does
+            # not block the approved tool call.
+            owner_verified = False
+            source = f"dashboard/{acting_user_id}"
+        return {
+            "source": source,
+            "session_key": pending.session_key,
+            "chat_type": chat_type,
+            "identity_verified": owner_verified,
+            "owner_verified": owner_verified,
+            "sender_user_id": sender_user_id if owner_verified else None,
+            "sender_id": sender_id,
+            "account_key": account_key,
+        }
+
     async def resume_hitl(
         self,
         agent_id: str,
         thread_id: str,
         decisions: list[dict[str, Any]],
+        *,
+        user_id: int | None = None,
     ) -> AsyncIterator[Any]:
-        """Resume a paused HITL interrupt for *thread_id*."""
+        """Resume a paused HITL interrupt for *thread_id*.
+
+        ``user_id`` is the acting user who approved the paused call; the resume
+        invocation carries no request ``configurable``, so tools read it from
+        :func:`tool_scope` instead. The pending approval's session restores the
+        IM source/chat type so channel-aware tools keep working after resume.
+        """
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
+        context = self._hitl_resume_context(thread_id, acting_user_id=user_id)
         async with (
             self._thread_execution_lock(agent_id, thread_id),
             self._track_invocation(agent_id),
@@ -2371,12 +2527,15 @@ class AgentManager:
             self._apply_pending_bootstrap_graph_refresh(agent_id)
             with (
                 hitl_thread_scope(thread_id),
+                tool_scope(agent_id, user_id, **context),
                 turn_model_scope(self._stream_model_label(agent_id, {}, thread_id)),
                 self._turn_model_access_for_thread(thread_id),
             ):
                 chunk_stream = self._harness_manager.resume_hitl(agent_id, thread_id, decisions)
                 try:
                     async for chunk in chunk_stream:
+                        if is_state_replay_chunk(chunk):
+                            continue
                         yield chunk
                 finally:
                     await close_event_stream(chunk_stream)
@@ -4993,6 +5152,9 @@ class AgentManager:
         from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
 
         team_host = is_team_agent(row)
+        # Digital employees are single-agent teams: they own a goal/task board
+        # of their own (docs/digital-employee-plan.md S1.3).
+        autonomous = bool(getattr(row, "autonomy_enabled", 0))
 
         cron_tools: list[Any] | None = None
         if not team_host and self._cron_manager is not None:
@@ -5033,6 +5195,97 @@ class AgentManager:
                 user_repo=self._repos.user_repo,
                 workspace_for=_mobile_workspace_for,
             )
+
+        app_tools: list[Any] = []
+        light_app_tools_enabled = False
+        if not team_host:
+            from octop.infra.apps.tasks import AppTaskService  # noqa: PLC0415
+            from octop.infra.apps.tool_policy import filter_app_tools  # noqa: PLC0415
+            from octop.infra.apps.tools import build_app_tools  # noqa: PLC0415
+            from octop.infra.apps.wiring import build_app_service  # noqa: PLC0415
+
+            public_base_url = self._config.public_base_url
+            if not public_base_url and self._config.tls.enabled and self._config.tls.domains:
+                public_base_url = f"https://{self._config.tls.domains[0]}"
+            app_service = build_app_service(repos=self._repos, workspaces=self)
+            task_service = AppTaskService(
+                app_service=app_service,
+                app_repo=self._repos.light_app_repo,
+                task_repo=self._repos.app_task_repo,
+                agents=self,
+                usage_repo=self._repos.usage_repo,
+                policy_repo=self._repos.user_policy_repo,
+                audit_repo=self._repos.audit_repo,
+            )
+            app_tools = filter_app_tools(
+                build_app_tools(
+                    app_service,
+                    public_base_url=public_base_url,
+                    repos=self._repos,
+                    task_service=task_service,
+                ),
+                cfg,
+            )
+            # The app tools are only reachable when the user kept them on for
+            # this agent; the prompt rules follow the tools, not the catalog.
+            # One disabled tool does not hide the rest, so the rules stay as
+            # long as a single app tool is still callable.
+            light_app_tools_enabled = bool(
+                {tool.name for tool in app_tools} - tools_disabled_set(cfg)
+            )
+
+        team_board_tools: list[Any] = []
+        if team_host or autonomous:
+            from octop.infra.agents.teams import (  # noqa: PLC0415
+                TeamCoordinator,
+                build_team_board_tools,
+            )
+
+            team_board_tools = build_team_board_tools(
+                goal_repo=self._repos.team_goal_repo,
+                task_repo=self._repos.team_task_repo,
+                deliverable_repo=self._repos.goal_deliverable_repo,
+                light_app_repo=self._repos.light_app_repo,
+                agent_repo=self._repos.agent_repo,
+                task_notify=self._task_notify,
+                event_recorder=TeamCoordinator(
+                    event_repo=self._repos.team_event_repo,
+                    runtime_repo=self._repos.team_runtime_repo,
+                ),
+                wait_repo=self._repos.team_wait_repo,
+                runtime_repo=self._repos.team_runtime_repo,
+                # A digital employee has no dispatch semantics: it owns its
+                # tasks, so it may not hand them to another agent.
+                self_only=autonomous and not team_host,
+                # Roster check for assignees. The decision path already
+                # validates against it; the tool path must too, or a host can
+                # dispatch this team's work to any agent id in the system.
+                member_ids_fn=(
+                    (lambda team_id: set(self._teams.member_ids(team_id))) if team_host else None
+                ),
+            )
+
+        team_drive_tools: list[Any] = []
+        if team_host and self._cron_manager is not None:
+            from octop.infra.agents.teams import build_team_drive_tools  # noqa: PLC0415
+
+            team_drive_tools = build_team_drive_tools(
+                cron_manager=self._cron_manager,
+                task_repo=self._repos.team_task_repo,
+                agent_repo=self._repos.agent_repo,
+                cron_repo=self._repos.cron_repo,
+                user_repo=self._repos.user_repo,
+                team_inbox=self.team_inbox(),
+                autopilot=self._team_autopilot,
+            )
+
+        team_ask_tools: list[Any] = []
+        if team_host or autonomous:
+            from octop.infra.agents.teams.ask_creator import (  # noqa: PLC0415
+                build_ask_creator_tool,
+            )
+
+            team_ask_tools = [build_ask_creator_tool()]
 
         from octop_harness.plugins import PluginRegistry, build_plugin_tools  # noqa: PLC0415
 
@@ -5078,7 +5331,16 @@ class AgentManager:
             plugin_tools,
             reserved={
                 str(getattr(t, "name", ""))
-                for t in [*(cron_tools or []), *knowledge_tools, *api_tools, *mobile_tools]
+                for t in [
+                    *(cron_tools or []),
+                    *knowledge_tools,
+                    *api_tools,
+                    *mobile_tools,
+                    *app_tools,
+                    *team_board_tools,
+                    *team_drive_tools,
+                    *team_ask_tools,
+                ]
             },
         )
         self._plugin_tool_labels[row.agent_id] = {
@@ -5092,9 +5354,12 @@ class AgentManager:
         global_policy = self._security.harness_policy()
         agent_override = cfg.get("security") if isinstance(cfg.get("security"), dict) else None
         policy = SecurityPolicy.merge(global_policy, agent_override)
+        # Agent-level overrides must not remove the app-directory write deny.
+        policy = enforce_mandatory_filesystem_rule(policy)
 
         from octop.infra.agents.middleware.binary_read_guard import BinaryReadGuardMiddleware
         from octop.infra.agents.middleware.browser_profile import BrowserProfileMiddleware
+        from octop.infra.agents.middleware.channel_context import ChannelContextMiddleware
         from octop.infra.agents.middleware.host_dispatch_guard import HostDispatchGuardMiddleware
         from octop.infra.agents.middleware.mcp_output_schema import (
             McpOutputSchemaMiddleware,
@@ -5106,6 +5371,7 @@ class AgentManager:
         from octop.infra.agents.middleware.team_file_target import TeamFileTargetMiddleware
         from octop.infra.agents.middleware.thread_artifacts import ThreadArtifactsMiddleware
         from octop.infra.agents.middleware.token_quota import TokenQuotaMiddleware
+        from octop.infra.agents.middleware.tool_audit import ToolAuditMiddleware
         from octop.infra.agents.middleware.workspace_image import (
             WorkspaceImageMaterializeMiddleware,
         )
@@ -5131,11 +5397,16 @@ class AgentManager:
                 usage_repo=self._repos.usage_repo,
             ),
             ReasoningRequestMiddleware(),
+            ChannelContextMiddleware(),
             TeamDispatchBriefingMiddleware(),
             TeamFileTargetMiddleware(agent_id=row.agent_id, lookup=self.get_agent),
             KnowledgeSearchHintMiddleware(),
             BrowserProfileMiddleware(),
             BinaryReadGuardMiddleware(),
+            ToolAuditMiddleware(
+                audit_repo=self._repos.audit_repo,
+                agent_id=row.agent_id,
+            ),
             *(() if harness_handles_mcp_tool_errors() else (McpOutputSchemaMiddleware(),)),
             WorkspaceImageMaterializeMiddleware(workspace=ws, locale=agent_locale),
             ThreadArtifactsMiddleware(
@@ -5145,6 +5416,15 @@ class AgentManager:
             ),
             OctopUiOffloadMiddleware(),
         ]
+        # Device tools run on the user's phone; the middleware only exposes the
+        # ones the latest phone turn declared and pauses every call for a
+        # response (or a rejection). Managed (ACP) agents own their tool loop.
+        from octop.infra.agents.managed import is_managed_agent as _is_managed_agent
+
+        if not _is_managed_agent(row):
+            from octop.infra.agents.device_tools import DeviceTools
+
+            agent_middleware.append(DeviceTools())
         if team_host:
             agent_middleware.append(HostDispatchGuardMiddleware(locale=agent_locale))
 
@@ -5154,6 +5434,10 @@ class AgentManager:
         merged_tools.extend(knowledge_tools)
         merged_tools.extend(api_tools)
         merged_tools.extend(mobile_tools)
+        merged_tools.extend(app_tools)
+        merged_tools.extend(team_board_tools)
+        merged_tools.extend(team_drive_tools)
+        merged_tools.extend(team_ask_tools)
         merged_tools.extend(plugin_tools)
         merged_tools.extend(
             shared_memory_tools(row, self._repos.secret_repo, self._repos.agent_repo.get)
@@ -5181,6 +5465,39 @@ class AgentManager:
         if not team_host and not bootstrap_marker_exists(ws):
             system_prompt = None
             memory = ()
+        elif light_app_tools_enabled:
+            # The app tools only make sense with their rules in view: a
+            # sandboxed single-file HTML, the octopApp SDK, and an approval
+            # step the model cannot skip.
+            from octop.infra.apps.prompt import append_light_app_system_prompt  # noqa: PLC0415
+            from octop.infra.utils.locale import locale_from_user_row  # noqa: PLC0415
+
+            system_prompt = append_light_app_system_prompt(
+                system_prompt,
+                locale=locale_from_user_row(
+                    self._repos.user_repo.get(row.user_id) if row.user_id else None
+                ),
+            )
+
+        if autonomous and not team_host:
+            # A digital employee gets its board tools but no dispatch path;
+            # without the briefing it does not know it is expected to run the
+            # work itself or to escalate instead of guessing.
+            from octop.i18n import tr  # noqa: PLC0415
+            from octop.infra.utils.locale import locale_from_user_row  # noqa: PLC0415
+
+            locale = locale_from_user_row(
+                self._repos.user_repo.get(row.user_id) if row.user_id else None
+            )
+            briefing = tr("teams.employee_briefing", locale)
+            # ``responsible_scope`` is the job description; without it the
+            # agent knows the board mechanics but not what it is for.
+            policy_repo = getattr(self._repos, "autonomy_policy_repo", None)
+            if policy_repo is not None:
+                scope = policy_repo.get(row.agent_id).responsible_scope.strip()
+                if scope:
+                    briefing = f"{briefing}\n\n{tr('teams.employee_scope', locale, scope=scope)}"
+            system_prompt = f"{system_prompt}\n\n{briefing}" if system_prompt else briefing
 
         mcp_server_configs: dict[str, Any] = {}
         if not team_host:
@@ -5327,9 +5644,26 @@ class AgentManager:
             )
             if team_host:
                 disabled = set(host_tools_disabled(disabled))
+            if autonomous and not team_host:
+                # The job spec can narrow the tool surface. Deny and allow are
+                # comma-separated tool names; deny wins, and an allow list
+                # disables every builtin it does not name.
+                autonomy_policy_repo = getattr(self._repos, "autonomy_policy_repo", None)
+                if autonomy_policy_repo is not None:
+                    spec = autonomy_policy_repo.get(row.agent_id)
+                    denied = _split_tool_names(spec.tool_scope_deny)
+                    allowed = _split_tool_names(spec.tool_scope_allow)
+                    disabled |= denied
+                    if allowed:
+                        from octop.infra.agents.settings.tool_catalog import (  # noqa: PLC0415
+                            BUILTIN_TOOL_CATALOG,
+                        )
+
+                        builtin = {item.name for item in BUILTIN_TOOL_CATALOG}
+                        disabled |= {name for name in builtin if name not in allowed}
             harness_cfg.tools_disabled = frozenset(disabled)
         applied = policy.apply_to_config(harness_cfg)
-        applied = self._apply_team_host_config(applied, row)
+        applied = self._apply_team_host_config(applied, row, builtin_tools=merged_tools)
         applied = self._merge_agently_write_interrupts(
             applied, self._connector_uid_for(row) if not team_host else None
         )
@@ -5341,6 +5675,45 @@ class AgentManager:
             )
         interrupt_on = apply_session_bypass(applied.interrupt_on, self._hitl_session_store)
         if interrupt_on is not applied.interrupt_on:
+            applied = replace(applied, interrupt_on=interrupt_on)
+        if not team_host:
+            from octop.infra.apps.hitl_preflight import (  # noqa: PLC0415
+                approval_needed as _app_approval_needed,
+            )
+
+            # Deleting an app destroys its data; keep approval mandatory even
+            # when the thread chose an allow-all HITL bypass. Setup tools and
+            # argument-conditional tools skip the card when the call is
+            # already known to fail or is owner-reversible, so a user does
+            # not pay for a pointless approval.
+            interrupt_on = dict(applied.interrupt_on or {})
+            ingress_repo = getattr(self._repos, "app_ingress_repo", None)
+            for tool_name in (
+                "app_add_service",
+                "app_import_rows",
+                "app_integration_test_ingress",
+                "app_integration_update_ingress",
+                "app_integration_update_webhook",
+                "app_set_table_visibility",
+            ):
+                entry = dict(
+                    interrupt_on.get(tool_name) or {"allowed_decisions": ["approve", "reject"]}
+                )
+                original_when = entry.get("when")
+
+                def _preflight_when(
+                    req: Any,
+                    *,
+                    _orig: Any = original_when,
+                    _repo: Any = ingress_repo,
+                ) -> bool:
+                    if _orig is not None and not _orig(req):
+                        return False
+                    return _app_approval_needed(req, ingress_repo=_repo)
+
+                entry["when"] = _preflight_when
+                interrupt_on[tool_name] = entry
+            interrupt_on["app_delete"] = {"allowed_decisions": ["approve", "reject"]}
             applied = replace(applied, interrupt_on=interrupt_on)
         model_retry = resolve_model_retry(cfg)
         prefix: list[Any] = call_guard_middleware(cfg)
@@ -5437,13 +5810,68 @@ class AgentManager:
             return cfg
         return replace(cfg, interrupt_on={**(cfg.interrupt_on or {}), **extra})
 
-    def _apply_team_host_config(self, cfg: HarnessAgentConfig, row: Any) -> HarnessAgentConfig:
+    def _ask_creator_interrupt(
+        self,
+        cfg: HarnessAgentConfig,
+        *,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        """Interrupt config for the ``ask_creator`` tool (INV-1).
+
+        The tool body always returns ``HEADLESS_FALLBACK`` — the only thing
+        that turns the call into a real pause is the graph-level
+        ``interrupt_on`` entry.  Any agent that carries the tool must carry
+        the interrupt too, or the escalation channel silently self-answers.
+
+        ``enabled`` mirrors the tool-mount condition in
+        ``_build_harness_config`` (``team_host or autonomy_enabled``).  It is
+        taken from the agent row rather than from the assembled tool list so
+        that callers which do not assemble tools (tests, offline paths) still
+        get the interrupt instead of silently losing it.
+        """
+        if "interrupt_on" not in _HARNESS_AGENT_CONFIG_FIELDS or not enabled:
+            return {}
+        from octop.infra.agents.teams.ask_creator import (  # noqa: PLC0415
+            ASK_CREATOR_TOOL_NAME,
+        )
+
+        return {
+            "interrupt_on": {
+                **(getattr(cfg, "interrupt_on", None) or {}),
+                ASK_CREATOR_TOOL_NAME: {
+                    "allowed_decisions": ["respond"],
+                    "description": "The host is asking its creator to decide.",
+                },
+            }
+        }
+
+    def _apply_team_host_config(
+        self,
+        cfg: HarnessAgentConfig,
+        row: Any,
+        *,
+        builtin_tools: list[Any] | None = None,
+    ) -> HarnessAgentConfig:
         from octop.infra.agents.teams import host_system_prompt, host_tools_disabled, is_team_agent
 
         if not is_team_agent(row):
+            plain: dict[str, Any] = {}
             if "peer_invoke_mode" in _HARNESS_AGENT_CONFIG_FIELDS:
-                return replace(cfg, peer_invoke_mode="sync")
-            return cfg
+                plain["peer_invoke_mode"] = "sync"
+            autonomous = bool(getattr(row, "autonomy_enabled", 0))
+            if autonomous and "team_enabled" in _HARNESS_AGENT_CONFIG_FIELDS:
+                # A digital employee runs unattended and has no dispatch
+                # semantics: a peer call blocks its turn synchronously and
+                # the work never reaches the board, so nobody settles it.
+                # Removing the peer middleware also removes ``agent_list``.
+                plain["team_enabled"] = False
+            # INV-1: an agent carrying the ask_creator tool must also carry the
+            # matching interrupt. The tool body always returns
+            # HEADLESS_FALLBACK, so without the interrupt the escalation
+            # channel silently self-answers. A digital employee
+            # (autonomy_enabled) carries the tool, so it needs this too.
+            plain.update(self._ask_creator_interrupt(cfg, enabled=autonomous))
+            return replace(cfg, **plain) if plain else cfg
         updates: dict[str, Any] = {}
         if "tools_disabled" in _HARNESS_AGENT_CONFIG_FIELDS:
             updates["tools_disabled"] = host_tools_disabled(
@@ -5458,7 +5886,14 @@ class AgentManager:
         if "skills_dir" in _HARNESS_AGENT_CONFIG_FIELDS:
             updates["skills_dir"] = None
         if "tools" in _HARNESS_AGENT_CONFIG_FIELDS:
-            updates["tools"] = None
+            # Hosts keep only the Octop-injected built-ins (board / drive tools);
+            # user-configured tool lists never leak onto a team host.
+            updates["tools"] = list(builtin_tools or []) or None
+        # ask_creator is a question pause, not an approval gate: respond only,
+        # and always on so the escalation channel exists regardless of the
+        # global HITL policy (mirrors ask_user_question). INV-1: the interrupt
+        # follows the tool, not the agent kind.
+        updates.update(self._ask_creator_interrupt(cfg, enabled=True))
         if "subagents_auto_load" in _HARNESS_AGENT_CONFIG_FIELDS:
             updates["subagents_auto_load"] = False
         if "bootstrap_enabled" in _HARNESS_AGENT_CONFIG_FIELDS:

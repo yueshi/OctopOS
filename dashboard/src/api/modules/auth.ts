@@ -253,6 +253,45 @@ export interface PublicCaptcha {
   site_key?: string;
 }
 
+export interface AppAccessPreview {
+  app_id: string;
+  app_name: string;
+  username: string;
+  display_name: string;
+  expires_at: number;
+}
+
+export interface AppAccessExchange extends LoginResponse {
+  redirect: string;
+  /** Always ``app``: the token only unlocks this MiniApp's routes. */
+  scope: string;
+  app_id: string;
+  /** Present when the personal link belongs to a guest account. */
+  guest_token?: string | null;
+  refresh_token?: string | null;
+  guest_expires_in?: number | null;
+  refresh_expires_in?: number | null;
+}
+
+export interface ChannelBindCode {
+  code: string;
+  /** Unix timestamp when the code stops working. */
+  expires_at: number;
+  ttl_seconds: number;
+}
+
+export interface ChannelBinding {
+  channel_type: string;
+  subject_id: string;
+  /** Bot/account key; empty for bindings created before identity v2. */
+  account_key?: string;
+  verified_at: number;
+}
+
+export interface ChannelBindingList {
+  identities: ChannelBinding[];
+}
+
 export interface OidcStatus {
   enabled: boolean;
   display_name: string;
@@ -455,6 +494,52 @@ export const authApi = {
     }
     return result;
   },
+
+  /** Read a MiniApp access link without consuming it. */
+  previewAppAccess: (code: string) =>
+    request<AppAccessPreview>("/auth/app-access/preview", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+
+  /** Consume a MiniApp access link and return an app-scoped login response. */
+  exchangeAppAccess: async (code: string): Promise<AppAccessExchange> => {
+    const raw = await request<
+      RawLoginResponse & { redirect: string; scope: string; app_id: string }
+    >("/auth/app-access/exchange", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+    const result = toLoginResult(raw);
+    if (isMfaChallenge(result)) {
+      throw new Error("Unexpected MFA challenge on app-access exchange");
+    }
+    return { ...raw, ...result };
+  },
+
+  /** Mint a one-time code to send to an agent's IM bot as `/bind <code>`. */
+  createChannelBindCode: () =>
+    request<ChannelBindCode>("/auth/channel-bindings/code", {
+      method: "POST",
+    }),
+
+  /** IM identities already bound to this account. */
+  listChannelBindings: () =>
+    request<ChannelBindingList>("/auth/channel-bindings"),
+
+  /** Remove one IM identity from this account. */
+  deleteChannelBinding: (
+    channelType: string,
+    subjectId: string,
+    accountKey = "",
+  ) =>
+    request<void>(
+      `/auth/channel-bindings?channel_type=${encodeURIComponent(
+        channelType,
+      )}&subject_id=${encodeURIComponent(subjectId)}` +
+        (accountKey ? `&account_key=${encodeURIComponent(accountKey)}` : ""),
+      { method: "DELETE" },
+    ),
 
   // --- MFA / passkeys (SPEC contract; backend may land in parallel) --------
 

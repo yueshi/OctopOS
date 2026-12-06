@@ -9,7 +9,7 @@ import time
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from octop_gateway.models import (
@@ -34,6 +34,7 @@ from octop.infra.agents.teams.team_manager import (
     stamp_team_host_chunk as _maybe_stamp_team_host,
 )
 from octop.infra.agents.turn_resources import attach_turn_knowledge, resolve_turn_mcp
+from octop.infra.auth.channel_binding import resolve_identity
 from octop.infra.errors import OctopError
 from octop.infra.gateway.cli.events import message_event_to_cli_chunks
 from octop.infra.gateway.hitl.coordinator import (
@@ -45,6 +46,7 @@ from octop.infra.gateway.hitl.coordinator import (
 )
 from octop.infra.gateway.hitl.format import normalize_hitl_request
 from octop.infra.gateway.hitl.phrases import ApprovalUtterance, match_approval_utterance
+from octop.infra.gateway.hitl.store import HitlPendingRecord, HitlPendingStore
 from octop.infra.gateway.hitl.stream_compat import install_harness_hitl_compat
 from octop.infra.gateway.media.attachment_hints import (
     content_blocks_need_vision,
@@ -65,13 +67,18 @@ from octop.infra.gateway.process.harness_request import (
     build_harness_request,
 )
 from octop.infra.gateway.process.message_keys import (
+    COMPOSER_CTX_KEY,
     INBOUND_ATTACHMENTS_KEY,
+    account_key_from_message,
+    chat_type_from_message,
     conversation_api_user_id,
     resolve_user_id_for_message,
+    sender_id_from_message,
     session_key_from_message,
     session_metadata_from_message,
 )
 from octop.infra.gateway.process.stream_project import (
+    StreamBudget,
     StreamProjectionState,
     enrich_tool_stream_chunk,
     project_stream,
@@ -83,6 +90,7 @@ from octop.infra.gateway.slash.parser import parse_slash
 from octop.infra.gateway.slash.runner import try_handle_slash
 from octop.infra.history.projection import (
     TurnHistoryTracker,
+    message_input,
     message_inputs,
 )
 from octop.infra.history.trajectory.settings import agent_trajectory_enabled
@@ -90,10 +98,56 @@ from octop.infra.users.preferences import (
     get_model_reasoning_from_json,
     get_preferred_model_from_json,
 )
+from octop.infra.utils.llm_text import format_channel_text, strip_internal_payloads
 from octop.infra.utils.locale import resolve_user_locale
 from octop.infra.utils.stream_close import close_event_stream
 from octop.infra.utils.turn_failure import log_failed_tool_results, log_turn_failure
 from octop.infra.utils.ulid import new_ulid
+
+
+@dataclass
+class _ChannelOutputTracker:
+    """Track whether a turn produced user-visible output after its last tool call.
+
+    ``collapse_to_invoke_response`` drops narration that leads into a tool call.
+    If the model then ends without a final answer, the IM user would receive
+    only ``COMPLETED`` and no message. This tracker mirrors that collapse rule
+    so the processor can emit a localized fallback instead of staying silent.
+    """
+
+    text_after_tool: bool = False
+    media: bool = False
+    error: bool = False
+
+    def observe(self, event: MessageEvent) -> None:
+        if event.type == MessageEventType.ERROR:
+            # The channel already delivered a visible error; do not append the
+            # empty-reply guard on top of it.
+            self.error = True
+            return
+        if event.type == MessageEventType.TOOL_START:
+            meta = event.metadata if isinstance(event.metadata, dict) else {}
+            tool_key = str(meta.get("tool_key") or meta.get("tool_name") or "")
+            if tool_key != "ask_agent":
+                self.text_after_tool = False
+            return
+        if event.type == MessageEventType.DELTA:
+            if any(isinstance(part, TextContent) and part.text.strip() for part in event.content):
+                self.text_after_tool = True
+            return
+        if event.type != MessageEventType.MESSAGE:
+            return
+        for part in event.content:
+            if isinstance(part, TextContent):
+                if part.text.strip():
+                    self.text_after_tool = True
+            else:
+                self.media = True
+
+    @property
+    def has_output(self) -> bool:
+        return self.text_after_tool or self.media or self.error
+
 
 if TYPE_CHECKING:
     from octop.infra.agents.manager import AgentManager
@@ -223,6 +277,24 @@ class _ResolvedModelRoute:
     automatic: bool
 
 
+def _strip_internal_memory_chunk(chunk: dict[str, Any]) -> dict[str, Any] | None:
+    """Strip octop-memory's internal audit JSON from a streamed token chunk.
+
+    Returns ``None`` when the chunk carried only the internal payload.
+    """
+    if chunk.get("type") != "token":
+        return chunk
+    content = chunk.get("content")
+    if not isinstance(content, str):
+        return chunk
+    cleaned = strip_internal_payloads(content)
+    if cleaned == content:
+        return chunk
+    if not cleaned.strip():
+        return None
+    return {**chunk, "content": cleaned}
+
+
 class _ResolvedTurnMcp(NamedTuple):
     """Harness names go to the model; shown names go on history chips."""
 
@@ -257,16 +329,23 @@ class GlobalProcessor:
         agent_repo: AgentRepo,
         user_repo: UserRepo,
         connector_repo: ConnectorRepo,
+        channel_identity_repo: Any | None = None,
+        channel_bind_code_repo: Any | None = None,
+        channel_link_code_repo: Any | None = None,
         knowledge_repo: Any | None = None,
         settings_repo: Any | None = None,
         provider_repo: Any | None = None,
         dispatcher: SlashDispatcher,
         usage_repo: Any | None = None,
+        runtime_repo: Any | None = None,
         thread_message_repo: Any | None = None,
         care_push_repo: Any | None = None,
         gateway: Any | None = None,
         hitl: HitlChannelCoordinator | None = None,
+        hitl_repo: Any | None = None,
         trajectory_service: Any | None = None,
+        history_archive: Any | None = None,
+        team_coordinator: Any | None = None,
     ) -> None:
         self._agent_manager = agent_manager
         self._thread_registry = thread_registry
@@ -274,6 +353,9 @@ class GlobalProcessor:
         self._agent_repo = agent_repo
         self._user_repo = user_repo
         self._connector_repo = connector_repo
+        self._channel_identity_repo = channel_identity_repo
+        self._channel_bind_code_repo = channel_bind_code_repo
+        self._channel_link_code_repo = channel_link_code_repo
         self._knowledge_services = (
             SimpleNamespace(
                 knowledge_repo=knowledge_repo,
@@ -285,11 +367,24 @@ class GlobalProcessor:
         )
         self._dispatcher = dispatcher
         self._usage_repo = usage_repo
+        self._runtime_repo = runtime_repo
         self._thread_message_repo = thread_message_repo
         self._care_push_repo = care_push_repo
         self._gateway = gateway
-        self._hitl = hitl or HitlChannelCoordinator()
+        self._hitl = hitl or HitlChannelCoordinator(
+            store=(
+                HitlPendingStore(repo=hitl_repo, event_recorder=team_coordinator)
+                if hitl_repo is not None
+                else None
+            )
+        )
+        if hitl_repo is not None:
+            # Recover still-open pauses from the ``hitl_pending`` table so a
+            # restart does not drop an approval the creator never answered.
+            self._hitl.store.load_persisted()
         self._trajectory_service = trajectory_service
+        self._history_archive = history_archive
+        self._team_coordinator = team_coordinator
         self._title_inflight: set[str] = set()
         self._pending_system_prompt: set[str] = set()
         self.teams = TeamManager(
@@ -300,13 +395,80 @@ class GlobalProcessor:
             usage_repo=usage_repo,
             gateway=gateway,
             hitl_coordinator=self._hitl,
+            runtime_repo=self._runtime_repo,
+            event_recorder=self._team_coordinator,
         )
+
+    async def _begin_history(
+        self, agent_id: str, thread_id: str, request: dict[str, Any], *, resume: bool = False
+    ) -> TurnHistoryTracker:
+        # Versioned history was retired upstream; keep the hook for forks that
+        # still ship ``octop.infra.history.recorder``.
+        try:
+            from octop.infra.history.recorder import RecordingTracker  # noqa: PLC0415
+        except ImportError:
+            return TurnHistoryTracker.from_request(request)
+
+        archive = self._history_archive
+        if archive is None:
+            return TurnHistoryTracker.from_request(request)
+        anchor = None
+        segments = await asyncio.to_thread(archive.store.segments, thread_id)
+        if archive.enabled and not segments and not resume:
+            # Pin the pre-switch checkpoint only for legacy threads lacking a
+            # usable projection. Do not load or rewrite their message bodies.
+            status = await asyncio.to_thread(archive.messages.projection_status, thread_id)
+            if status != "ready":
+                harness = self._agent_manager.get_agent(agent_id)
+                state = await harness.graph.aget_state({"configurable": {"thread_id": thread_id}})
+                if state is not None and getattr(state, "next", False):
+                    return TurnHistoryTracker.from_request(request)
+                checkpoint_config = getattr(state, "config", None)
+                if checkpoint_config and checkpoint_config.get("configurable", {}).get(
+                    "checkpoint_id"
+                ):
+                    anchor = {"checkpoint_config": checkpoint_config}
+                elif getattr(state, "values", {}).get("messages"):
+                    raise ValueError("Cannot pin the legacy history boundary")
+        turn = await asyncio.to_thread(
+            archive.begin, agent_id, thread_id, anchor=anchor, resume=resume
+        )
+        if turn is None:
+            return TurnHistoryTracker.from_request(request)
+        try:
+            tracker: Any = await asyncio.to_thread(
+                RecordingTracker, archive, turn, list(request.get("messages") or [])
+            )
+            await tracker.flush()
+            return cast(TurnHistoryTracker, tracker)
+        except BaseException:
+            try:
+                await asyncio.to_thread(
+                    archive.finish, turn["id"], "failed", error="initial_capture_failed"
+                )
+            except Exception:
+                logger.exception("failed to finalize history initialization thread=%s", thread_id)
+            raise
+
+    async def _finish_history(self, tracker: TurnHistoryTracker, *, completed: bool) -> None:
+        try:
+            from octop.infra.history.recorder import RecordingTracker  # noqa: PLC0415
+        except ImportError:
+            return
+
+        if isinstance(tracker, RecordingTracker):
+            if tracker.turn["format"] == "legacy" and completed and not tracker.paused:
+                return  # Finalize only after the legacy append commits.
+            await tracker.finish(completed=completed)
 
     async def _complete_resumed_history(
         self, thread_id: str, tracker: TurnHistoryTracker, *, completed: bool
     ) -> None:
-        if completed:
-            await self._record_turn_history(thread_id, tracker)
+        try:
+            if completed:
+                await self._record_turn_history(thread_id, tracker)
+        finally:
+            await self._finish_history(tracker, completed=completed)
 
     @property
     def hitl_coordinator(self) -> HitlChannelCoordinator:
@@ -705,6 +867,39 @@ class GlobalProcessor:
     async def on_reply(self, event: ReplyEvent) -> None:
         await self.teams.on_reply(event)
 
+    def _channel_identity(self, msg: InboundMessage, agent_row: Any) -> dict[str, Any]:
+        """Resolve the sender's verified IM identity for this turn.
+
+        IM senders still *act* as the agent owner for session ownership, but
+        ``owner_verified`` is the identity proof used by app data tools and
+        personal sign-in links. A non-owner binding is recorded in
+        ``sender_user_id`` (PR-12 uses it to choose join/invite links).
+        """
+        channel_type = msg.channel_type or ""
+        account_key = account_key_from_message(msg)
+        sender_id = sender_id_from_message(msg)
+        chat_type = chat_type_from_message(msg)
+        owner_user_id = agent_row.user_id if agent_row is not None else None
+        row = resolve_identity(
+            identity_repo=getattr(self, "_channel_identity_repo", None),
+            channel_type=channel_type,
+            sender_id=sender_id,
+            account_key=account_key,
+        )
+        sender_user_id = row.user_id if row is not None else None
+        owner_verified = (
+            chat_type == "dm" and owner_user_id is not None and sender_user_id == owner_user_id
+        )
+        return {
+            "account_key": account_key,
+            "sender_id": sender_id,
+            "sender_user_id": sender_user_id,
+            "chat_type": chat_type,
+            "owner_verified": owner_verified,
+            # Compatibility: the pre-PR-11 flag only ever meant owner-verified.
+            "identity_verified": owner_verified,
+        }
+
     def _slash_ctx(
         self,
         *,
@@ -714,21 +909,47 @@ class GlobalProcessor:
         session_key: str,
         metadata: dict[str, Any] | None = None,
     ) -> SlashCtx:
+        meta = metadata or {}
+        parts = session_key.split(":", 2)
+        subject = parts[2] if len(parts) >= 3 else str(user_id)
+        sender_id = str(meta.get("sender_id") or subject)
+        account_key = str(meta.get("account_key") or "")
+        agent_row = self._agent_repo.get(agent_id)
+        owner_user_id = agent_row.user_id if agent_row is not None else None
+        identity_row = resolve_identity(
+            identity_repo=getattr(self, "_channel_identity_repo", None),
+            channel_type=channel_type,
+            sender_id=sender_id,
+            account_key=account_key,
+        )
+        sender_user_id = identity_row.user_id if identity_row is not None else None
+        chat = session_key.rpartition(":")[2].strip().lower()
+        owner_verified = (
+            chat == "dm" and owner_user_id is not None and sender_user_id == owner_user_id
+        )
         return build_slash_ctx(
             gateway=self._gateway,
             thread_registry=self._thread_registry,
             agent_repo=self._agent_repo,
             connector_repo=self._connector_repo,
             user_repo=self._user_repo,
+            channel_identity_repo=getattr(self, "_channel_identity_repo", None),
+            channel_bind_code_repo=getattr(self, "_channel_bind_code_repo", None),
+            channel_link_code_repo=getattr(self, "_channel_link_code_repo", None),
+            audit_repo=self._audit_repo,
             agent_manager=self._agent_manager,
             usage_repo=self._usage_repo,
             agent_id=agent_id,
             user_id=user_id,
             channel_type=channel_type,
             session_key=session_key,
-            metadata=metadata,
+            metadata=meta,
             paths=self._agent_manager.paths,
             default_timezone=self._agent_manager.octop_config.default_timezone,
+            account_key=account_key,
+            sender_id=sender_id,
+            sender_user_id=sender_user_id,
+            owner_verified=owner_verified,
         )
 
     async def _relay_im_approval(
@@ -772,6 +993,7 @@ class GlobalProcessor:
                 outcome=slash_outcome,
                 history_finalize=_finalize,
                 member_hitl=self.teams.deliver_member_hitl,
+                record_decision=self._record_hitl_decision_cb,
             )
         else:
             assert utterance is not None
@@ -784,6 +1006,7 @@ class GlobalProcessor:
                 outcome=slash_outcome,
                 history_finalize=_finalize,
                 member_hitl=self.teams.deliver_member_hitl,
+                record_decision=self._record_hitl_decision_cb,
             )
         try:
             async for ev in stream:
@@ -1041,6 +1264,30 @@ class GlobalProcessor:
 
     # -- IM channel entry (MessageEvent stream) --------------------------------
 
+    @staticmethod
+    async def _format_channel_events(
+        events: AsyncIterator[MessageEvent],
+        channel_type: str,
+    ) -> AsyncIterator[MessageEvent]:
+        """Rewrite Markdown for plain-text transports (WeChat/QQ)."""
+        async for event in events:
+            if event.type in (MessageEventType.MESSAGE, MessageEventType.DELTA):
+                changed = False
+                content: list[Any] = []
+                for part in event.content:
+                    if isinstance(part, TextContent) and part.text:
+                        new_text = format_channel_text(
+                            strip_internal_payloads(part.text),
+                            channel_type,
+                        )
+                        if new_text != part.text:
+                            part = part.model_copy(update={"text": new_text})
+                            changed = True
+                    content.append(part)
+                if changed:
+                    event = event.model_copy(update={"content": content})
+            yield event
+
     async def __call__(self, msg: InboundMessage) -> AsyncIterator[MessageEvent]:
         from octop.infra.metrics import METRICS  # noqa: PLC0415
 
@@ -1053,13 +1300,33 @@ class GlobalProcessor:
             return
 
         agent_row = self._agent_repo.get(agent_id)
+        channel_type = msg.channel_type or "unknown"
         user_id = resolve_user_id_for_message(
             msg,
             agent_owner_id=agent_row.user_id if agent_row is not None else None,
         )
+        identity = self._channel_identity(msg, agent_row)
+        identity_verified = bool(identity["identity_verified"])
         session_key = session_key_from_message(msg, agent_id=agent_id)
-        channel_type = msg.channel_type or "unknown"
+        meta = dict(msg.metadata) if isinstance(msg.metadata, dict) else {}
+        meta.setdefault("account_key", identity["account_key"])
+        meta.setdefault("sender_id", identity["sender_id"])
         im_meta = session_metadata_from_message(msg)
+        bridge_turn_id = str(meta.get("bridge_turn_id") or "").strip()
+        if bridge_turn_id:
+            consume = getattr(self._gateway, "consume_im_bridge_cancel", None)
+            if callable(consume) and consume(bridge_turn_id):
+                # The Web client cancelled while this bridge turn was queued.
+                yield MessageEvent.completed()
+                return
+        if is_team_agent(agent_row) and self._team_coordinator is not None:
+            # Shadow ledger: a user message reached a team host over IM (v2 §11.2).
+            self._team_coordinator.record_user_message(
+                team_id=agent_id,
+                session_key=session_key,
+                channel_type=channel_type,
+                excerpt=str(msg.text or ""),
+            )
 
         cmd = parse_slash(msg.text)
         locale = resolve_user_locale(
@@ -1152,7 +1419,7 @@ class GlobalProcessor:
                     user_id=user_id,
                     channel_type=channel_type,
                     session_key=session_key,
-                    metadata=msg.metadata,
+                    metadata=meta,
                 ),
                 sink,
             )
@@ -1181,7 +1448,7 @@ class GlobalProcessor:
         model_route = self._resolve_harness_model_route(
             agent_id,
             thread_id,
-            None,
+            meta,
             user_id=user_id,
             needs_multimodal=content_blocks_need_vision(content),
         )
@@ -1190,38 +1457,57 @@ class GlobalProcessor:
             user_id=user_id,
             thread_id=thread_id,
             model_ref=model_ref,
-            meta=None,
+            meta=meta,
         )
+        explicit_mcp = meta.get("mcp_servers")
+        # A Web-originated turn always carries mcp_servers (possibly []), so
+        # the user can opt out of default_open for this turn.
+        if isinstance(explicit_mcp, list):
+            apply_defaults = False
+        else:
+            explicit_mcp = None
+            apply_defaults = True
         resolved_mcp = await self._resolve_turn_mcp_servers(
             agent_id=agent_id,
             user_id=user_id,
-            explicit=None,
-            apply_defaults=True,
+            explicit=explicit_mcp,
+            apply_defaults=apply_defaults,
             raise_on_failure=False,
         )
         mcp_servers = resolved_mcp.harness if resolved_mcp is not None else None
         shown_mcp = resolved_mcp.shown if resolved_mcp is not None else None
         message_kwargs: dict[str, Any] = {}
-        attachments = inbound_attachments_from_parts(msg.content)
+        composer = meta.get(COMPOSER_CTX_KEY)
+        if isinstance(composer, dict) and composer:
+            message_kwargs[COMPOSER_CTX_KEY] = composer
+        attachments = meta.get(INBOUND_ATTACHMENTS_KEY)
+        if not isinstance(attachments, list) or not attachments:
+            attachments = inbound_attachments_from_parts(msg.content)
         if attachments:
             message_kwargs[INBOUND_ATTACHMENTS_KEY] = attachments
         if mcp_servers:
-            from octop.infra.gateway.process.message_keys import (  # noqa: PLC0415
-                COMPOSER_CTX_KEY,
-                build_composer_context,
-            )
+            # Keep history chips aligned with the servers actually injected.
+            if isinstance(composer, dict) and composer:
+                stamped = dict(composer)
+                stamped["connectors"] = list(mcp_servers)
+                message_kwargs[COMPOSER_CTX_KEY] = stamped
+            else:
+                from octop.infra.gateway.process.message_keys import (  # noqa: PLC0415
+                    build_composer_context,
+                )
 
-            row = self._agent_repo.get(agent_id)
-            default_model = (row.default_model if row is not None else None) or None
-            composer = build_composer_context(
-                mcp_servers=shown_mcp,
-                skills=None,
-                target_agent_ids=None,
-                model_ref=model_ref,
-                default_model=default_model,
-            )
-            if composer:
-                message_kwargs[COMPOSER_CTX_KEY] = composer
+                row = self._agent_repo.get(agent_id)
+                default_model = (row.default_model if row is not None else None) or None
+                shown = shown_mcp if shown_mcp is not None else mcp_servers
+                built = build_composer_context(
+                    mcp_servers=shown,
+                    skills=meta.get("skills") if isinstance(meta.get("skills"), list) else None,
+                    target_agent_ids=None,
+                    model_ref=model_ref,
+                    default_model=default_model,
+                )
+                if built:
+                    message_kwargs[COMPOSER_CTX_KEY] = built
         request = build_harness_request(
             thread_id=thread_id,
             user_id=user_id,
@@ -1235,16 +1521,28 @@ class GlobalProcessor:
             message_kwargs=message_kwargs or None,
             reasoning_overrides=reasoning_overrides,
             api_user_id=conversation_api_user_id(msg),
+            identity_verified=identity_verified,
+            owner_verified=bool(identity["owner_verified"]),
+            sender_user_id=identity["sender_user_id"],
+            sender_id=str(identity["sender_id"]),
+            account_key=str(identity["account_key"]),
+            chat_type=str(identity["chat_type"]),
+            locale=locale,
         )
         self.teams.stamp_host_runtime(request, agent_id)
         knowledge_ids = self._attach_turn_knowledge_config(
             request,
             user_id=user_id,
-            is_admin=False,
-            explicit_ids=None,
+            is_admin=bool(meta.get("user_is_admin")),
+            explicit_ids=meta.get("knowledge_base_ids")
+            if isinstance(meta.get("knowledge_base_ids"), list)
+            else None,
             locale=locale,
             agent_id=agent_id,
         )
+        if "skills" in meta:
+            request["skills"] = meta["skills"]
+        self._apply_turn_hitl_policy(thread_id, meta)
         from octop.infra.gateway.process.message_keys import stamp_composer_fields  # noqa: PLC0415
 
         stamp_composer_fields(request, knowledge_base_ids=knowledge_ids)
@@ -1252,7 +1550,7 @@ class GlobalProcessor:
             request,
             agent_id=agent_id,
             thread_id=thread_id,
-            meta=None,
+            meta=meta,
             user_text=msg.text,
             mcp_servers=mcp_servers,
             locale=locale,
@@ -1264,12 +1562,24 @@ class GlobalProcessor:
         hitl_paused = False
         failure_saved = False
         usage_tracker = UsageTracker()
-        history_tracker = TurnHistoryTracker.from_request(request)
+        output_tracker = _ChannelOutputTracker()
+        origin = str((msg.metadata or {}).get("origin") or "")
+        active_started = channel_type not in {"dashboard", "cli", "mcp"}
+        turn_id = f"turn_{new_ulid()}"
+        history_tracker = await self._begin_history(agent_id, thread_id, request)
         self._mark_care_replied(
             agent_id=agent_id,
             thread_id=thread_id,
             history_tracker=history_tracker,
         )
+        if active_started:
+            await self._publish_thread_state(
+                user_id=user_id,
+                agent_id=agent_id,
+                thread_id=thread_id,
+                turn_id=turn_id,
+                active=True,
+            )
         projection_state = StreamProjectionState()
         try:
             turn_stream = project_stream(
@@ -1289,9 +1599,11 @@ class GlobalProcessor:
                     session_key=session_key,
                     channel_type=channel_type,
                 ),
+                budget=StreamBudget(),
             )
             try:
-                async for ev in turn_stream:
+                async for ev in self._format_channel_events(turn_stream, channel_type):
+                    output_tracker.observe(ev)
                     yield ev
             finally:
                 await close_event_stream(turn_stream)
@@ -1315,6 +1627,10 @@ class GlobalProcessor:
             failure_saved = True
             yield MessageEvent.error_event(message)
         else:
+            if stream_ok and not hitl_paused and not output_tracker.has_output:
+                from octop.i18n import tr  # noqa: PLC0415
+
+                yield MessageEvent.text(tr("stream_guard.empty_reply", locale))
             if stream_ok and not hitl_paused:
                 history_tracker.note_turn_duration(_elapsed_ms(turn_started))
                 await self._atouch_thread_after_turn(thread_id, msg.text)
@@ -1337,6 +1653,26 @@ class GlobalProcessor:
                 await self._persist_incomplete_turn(
                     thread_id, history_tracker, title_source=msg.text
                 )
+            elif not failure_saved:
+                await self._finish_history(history_tracker, completed=stream_ok and not hitl_paused)
+            if active_started:
+                self._touch_im_session_after_turn(
+                    channel_type=channel_type,
+                    session_key=session_key,
+                    thread_id=thread_id,
+                    origin=origin,
+                )
+                await self._publish_thread_state(
+                    user_id=user_id,
+                    agent_id=agent_id,
+                    thread_id=thread_id,
+                    turn_id=turn_id,
+                    active=False,
+                )
+            if bridge_turn_id:
+                clear = getattr(self._gateway, "clear_im_bridge_cancel", None)
+                if callable(clear):
+                    clear(bridge_turn_id)
         yield MessageEvent.completed()
 
     def cancel_agent_stream(self, agent_id: str, thread_id: str) -> None:
@@ -1378,10 +1714,22 @@ class GlobalProcessor:
             msg,
             agent_owner_id=agent_row.user_id if agent_row is not None else None,
         )
+        identity = self._channel_identity(msg, agent_row)
+        identity_verified = bool(identity["identity_verified"])
         session_key = session_key_from_message(msg, agent_id=agent_id)
         channel_type = msg.channel_type or "unknown"
+        meta = dict(msg.metadata) if isinstance(msg.metadata, dict) else {}
+        meta.setdefault("account_key", identity["account_key"])
+        meta.setdefault("sender_id", identity["sender_id"])
         im_meta = session_metadata_from_message(msg)
-        meta = msg.metadata or {}
+        if team_host and self._team_coordinator is not None:
+            # Shadow ledger: a user message reached a team host (v2 §11.2).
+            self._team_coordinator.record_user_message(
+                team_id=agent_id,
+                session_key=session_key,
+                channel_type=channel_type,
+                excerpt=str(msg.text or ""),
+            )
         locale = resolve_user_locale(
             user_repo=self._user_repo,
             user_id=user_id,
@@ -1407,6 +1755,7 @@ class GlobalProcessor:
                 outcome=slash_outcome,
                 history_finalize=self._complete_resumed_history,
                 member_hitl=self.teams.deliver_member_hitl,
+                record_decision=self._record_hitl_decision_cb,
             )
             try:
                 async for ev in slash_stream:
@@ -1576,6 +1925,8 @@ class GlobalProcessor:
             session_key=session_key,
             thread_id=thread_id,
             meta=meta,
+            identity_verified=identity_verified,
+            identity=identity,
         )
         history_tracker = TurnHistoryTracker.from_request(request)
         self._mark_care_replied(
@@ -1616,9 +1967,18 @@ class GlobalProcessor:
                 thread_id=thread_id,
                 policies=self._hitl.session_policies,
                 resume=lambda next_decisions: self._agent_manager.resume_hitl(
-                    agent_id, thread_id, next_decisions
+                    agent_id, thread_id, next_decisions, user_id=user_id
                 ),
             ):
+                stripped_chunk = _strip_internal_memory_chunk(chunk)
+                if stripped_chunk is None:
+                    logger.info(
+                        "dropped internal memory retention payload thread=%s agent=%s",
+                        thread_id,
+                        agent_id,
+                    )
+                    continue
+                chunk = stripped_chunk
                 usage_tracker.observe(chunk)
                 history_tracker.observe(chunk)
                 await self._aobserve_trajectory(
@@ -1673,6 +2033,7 @@ class GlobalProcessor:
                             live_tool_call_ids=live_tool_call_ids,
                             emitted_media_ids=emitted_media_ids,
                             emitted_attachment_keys=emitted_attachment_keys,
+                            allowed_tool_call_ids=live_tool_call_ids or None,
                         ):
                             yield _maybe_stamp_team_host(att, agent_id, team_host)
                     else:
@@ -1760,13 +2121,23 @@ class GlobalProcessor:
                         agent_id,
                         thread_id,
                         decisions,
+                        user_id=user_id,
                     ),
                     thread_id=thread_id,
                     policies=self._hitl.session_policies,
                     resume=lambda next_decisions: self._agent_manager.resume_hitl(
-                        agent_id, thread_id, next_decisions
+                        agent_id, thread_id, next_decisions, user_id=user_id
                     ),
                 ):
+                    stripped_chunk = _strip_internal_memory_chunk(chunk)
+                    if stripped_chunk is None:
+                        logger.info(
+                            "dropped internal memory retention payload thread=%s agent=%s",
+                            thread_id,
+                            agent_id,
+                        )
+                        continue
+                    chunk = stripped_chunk
                     usage_tracker.observe(chunk)
                     history_tracker.observe(chunk)
                     await self._aobserve_trajectory(
@@ -1835,9 +2206,10 @@ class GlobalProcessor:
         session_key: str,
         thread_id: str,
         meta: dict[str, Any],
+        identity_verified: bool = False,
+        identity: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        from octop.infra.gateway.process.message_keys import COMPOSER_CTX_KEY  # noqa: PLC0415
-
+        sender_identity = identity or {}
         media_backend = media_backend_for_agent(self._agent_manager, agent_id)
         source = f"{msg.channel_type}/{msg.channel_id}"
         locale = resolve_user_locale(
@@ -1930,6 +2302,13 @@ class GlobalProcessor:
             auto_route=model_route.automatic,
             message_kwargs=message_kwargs or None,
             reasoning_overrides=reasoning_overrides,
+            identity_verified=identity_verified,
+            owner_verified=bool(sender_identity.get("owner_verified")),
+            sender_user_id=sender_identity.get("sender_user_id"),
+            sender_id=str(sender_identity.get("sender_id") or ""),
+            account_key=str(sender_identity.get("account_key") or ""),
+            chat_type=str(sender_identity.get("chat_type") or ""),
+            locale=locale,
             message_id=client_message_id if isinstance(client_message_id, str) else None,
             api_user_id=conversation_api_user_id(msg),
         )
@@ -2041,6 +2420,10 @@ class GlobalProcessor:
         locale: str,
     ) -> dict[str, Any]:
         from octop.infra.agents.conversation_mode import execute_user_message
+        from octop.infra.agents.device_tools import remember_device_tools
+
+        device_names = (meta or {}).get("device_tools")
+        remember_device_tools(thread_id, device_names if isinstance(device_names, list) else None)
 
         if self._is_managed_agent(agent_id):
             return self._stamp_managed_session_mode(
@@ -2244,6 +2627,51 @@ class GlobalProcessor:
             payload=str(exc),
         )
 
+    async def _publish_thread_state(
+        self,
+        *,
+        user_id: int,
+        agent_id: str,
+        thread_id: str,
+        turn_id: str,
+        active: bool,
+    ) -> None:
+        publish = getattr(self._gateway, "publish_thread_updated", None)
+        if not callable(publish):
+            return
+        try:
+            await publish(
+                user_id=user_id,
+                agent_id=agent_id,
+                thread_id=thread_id,
+                turn_id=turn_id,
+                active=active,
+            )
+        except Exception:
+            logger.debug(
+                "thread update publish failed thread=%s active=%s",
+                thread_id,
+                active,
+                exc_info=True,
+            )
+
+    def _touch_im_session_after_turn(
+        self,
+        *,
+        channel_type: str,
+        session_key: str,
+        thread_id: str,
+        origin: str,
+    ) -> None:
+        if channel_type in {"dashboard", "cli", "mcp"} or not session_key:
+            return
+        hub = getattr(self._gateway, "ws_hub", None)
+        viewing = bool(hub is not None and hub.has_subscribers(thread_id))
+        if origin != "web" and not viewing:
+            self._thread_registry.increment_unread(session_key)
+        else:
+            self._thread_registry.touch_session(session_key)
+
     def _touch_thread_after_turn(self, thread_id: str, title_source: str | None) -> None:
         self._thread_registry.touch_last_active(thread_id)
         # An in-flight AI title must not be overwritten by the raw question.
@@ -2375,6 +2803,8 @@ class GlobalProcessor:
     ) -> None:
         if self._usage_repo is None or not usage:
             return
+        from octop.infra.agents.teams.service import usage_owner_id  # noqa: PLC0415
+
         resolved_ref = model_ref
         if not resolved_ref:
             try:
@@ -2387,6 +2817,7 @@ class GlobalProcessor:
             resolved_ref = getattr(cfg, "default_model", None) if cfg is not None else None
         agent_row = self._agent_repo.get(agent_id) if self._agent_repo is not None else None
         user_row = self._user_repo.get(user_id) if self._user_repo is not None else None
+        owner = usage_owner_id(self._agent_manager.get_row(agent_id))
         record_turn_usage(
             self._usage_repo,
             agent_id=agent_id,
@@ -2396,7 +2827,121 @@ class GlobalProcessor:
             model_ref=str(resolved_ref) if resolved_ref else None,
             agent_name=str(getattr(agent_row, "name", "") or ""),
             username=str(getattr(user_row, "username", "") or ""),
+            team_id=owner,
+            runtime_repo=(self._runtime_repo if owner else None),
         )
+
+    async def record_hitl_decision(
+        self,
+        *,
+        thread_id: str,
+        record: HitlPendingRecord,
+        decisions: list[dict[str, Any]],
+        status: Literal["approved", "rejected"],
+        policy: dict[str, Any] | None = None,
+    ) -> None:
+        """Persist a resolved approval/rejection into the thread transcript.
+
+        The pending card only lives in ``hitl_pending`` while open; without a
+        durable row a reload loses the decision and the transcript cannot show
+        what the user approved or rejected.
+        """
+        repo = self._thread_message_repo
+        if repo is None:
+            return
+        resolution: str | None = None
+        if status == "approved":
+            mode = str((policy or {}).get("mode") or "")
+            if mode == "allow_all":
+                resolution = "allow_all"
+            elif mode in ("allow_tool", "allow_tools"):
+                resolution = "allow_tool"
+            else:
+                resolution = "approve"
+        decision_message = next(
+            (
+                str(item.get("message") or "").strip()
+                for item in decisions
+                if isinstance(item, dict) and str(item.get("message") or "").strip()
+            ),
+            "",
+        )
+        payload: dict[str, Any] = {
+            "pending_id": record.pending_id,
+            "action_requests": record.action_requests,
+            "review_configs": record.review_configs,
+            "status": status,
+            **({"resolution": resolution} if resolution else {}),
+            **({"message": decision_message} if decision_message else {}),
+        }
+        item = message_input(
+            AIMessage(
+                content="",
+                id=f"hitl:{record.pending_id}",
+                additional_kwargs={"octop_hitl": payload},
+            )
+        )
+        if item is None:
+            return
+        try:
+            await asyncio.to_thread(repo.append_if_ready, thread_id, [item])
+        except Exception:  # noqa: BLE001 - a transcript write must not fail the resume
+            logger.warning(
+                "failed to record HITL decision thread=%s pending=%s",
+                thread_id,
+                record.pending_id,
+                exc_info=True,
+            )
+
+    async def _record_hitl_decision_cb(
+        self,
+        thread_id: str,
+        record: HitlPendingRecord,
+        decisions: list[dict[str, Any]],
+        status: Literal["approved", "rejected"],
+    ) -> None:
+        await self.record_hitl_decision(
+            thread_id=thread_id,
+            record=record,
+            decisions=decisions,
+            status=status,
+        )
+
+    async def deliver_resumed_reply_to_origin(
+        self,
+        *,
+        agent_id: str,
+        session_key: str,
+        channel_type: str,
+        text: str,
+    ) -> None:
+        """Push a dashboard-resolved resume reply back to its IM channel.
+
+        A pause can be approved from the Dashboard while the turn that created
+        it ran on an IM channel. That channel's turn already ended at the
+        pause, so the resumed answer (e.g. a MiniApp share link) must be
+        delivered explicitly or the IM user never sees it.
+        """
+        from octop.infra.gateway.threads import ThreadRegistry  # noqa: PLC0415
+
+        if not text.strip() or ThreadRegistry.is_virtual_channel(channel_type):
+            return
+        gateway = self._gateway
+        if gateway is None:
+            return
+        cleaned = format_channel_text(text, channel_type)
+        if not cleaned:
+            return
+        try:
+            await gateway.push_text_from_session(agent_id, session_key, cleaned)
+        except Exception:  # noqa: BLE001 - delivery must not fail the resume
+            logger.warning(
+                "failed to deliver HITL resume reply channel=%s agent=%s session=%s",
+                channel_type,
+                agent_id,
+                session_key,
+                exc_info=True,
+            )
 
     async def _persist_incomplete_turn(
         self,
@@ -2414,7 +2959,24 @@ class GlobalProcessor:
         thread_id: str,
         tracker: TurnHistoryTracker,
         agent_id: str | None = None,
+        *,
+        completed: bool = True,
     ) -> None:
+        try:
+            from octop.infra.history.recorder import RecordingTracker  # noqa: PLC0415
+        except ImportError:
+            RecordingTracker = None
+
+        tracker.completed = completed
+        if RecordingTracker is not None and isinstance(tracker, RecordingTracker):
+            if tracker.turn["format"] == "legacy":
+                await asyncio.to_thread(
+                    tracker.archive.messages.append_legacy_interval, thread_id, tracker.inputs
+                )
+                await tracker.finish(completed=completed)
+            elif not completed:
+                await tracker.finish(completed=False)
+            return
         if agent_id is None:
             row = await self._offloop(self._thread_registry.get_thread, thread_id)
             agent_id = getattr(row, "agent_id", None)

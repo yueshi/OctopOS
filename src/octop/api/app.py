@@ -7,10 +7,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from scalar_fastapi import get_scalar_api_reference
 
 from octop.api.middleware.jwt_auth import install as install_jwt_auth
@@ -97,7 +104,15 @@ def _install_exception_handlers(app: FastAPI) -> None:
                 exc_info=exc,
             )
         locale = resolve_request_locale(request)
-        return JSONResponse(status_code=exc.status, content=exc.to_envelope(locale=locale))
+        headers = None
+        if exc.code is ErrorCode.APP_BUSY:
+            retry_after = int(exc.details.get("retry_after", 60))
+            headers = {"Retry-After": str(retry_after)}
+        return JSONResponse(
+            status_code=exc.status,
+            content=exc.to_envelope(locale=locale),
+            headers=headers,
+        )
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
@@ -116,7 +131,7 @@ def build_app(server: OctopServer) -> FastAPI:
     )
 
     app = FastAPI(
-        title="Octop API",
+        title="OctopOS API",
         version="0.1.0",
         description=API_DESCRIPTION,
         openapi_url="/api/openapi.json" if enable_api_docs else None,
@@ -130,17 +145,28 @@ def build_app(server: OctopServer) -> FastAPI:
     bind_loopback_app(app)
     _install_exception_handlers(app)
 
-    if cfg and cfg.cors_origins:
+    if cfg and (cfg.cors_origins or cfg.games):
         from octop.api.deps import ACCESS_TOKEN_RESPONSE_HEADER
 
+        allow_origins = list(cfg.cors_origins)
+        allow_origins.extend(game.origin for game in cfg.games if game.origin not in allow_origins)
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=cfg.cors_origins,
+            allow_origins=allow_origins,
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
             expose_headers=[ACCESS_TOKEN_RESPONSE_HEADER],
         )
+
+    from octop.api.middleware.gzip import SelectiveGZipMiddleware
+
+    # Compress only dashboard text assets; API/SSE/downloads keep raw responses.
+    app.add_middleware(
+        SelectiveGZipMiddleware,
+        minimum_size=1024,
+        compresslevel=6,
+    )
 
     from octop.api.middleware.bridge_proxy import install as install_bridge_proxy
 
@@ -176,16 +202,25 @@ def build_app(server: OctopServer) -> FastAPI:
         agent_mcp,
         agent_tools,
         agents,
+        app_access,
+        app_access_link,
         app_config,
+        app_host_policy,
+        app_link_codes,
+        app_members,
+        apps,
         auth,
         auth_device,
         auth_ldap,
         auth_mfa,
         auth_oauth,
         auth_oidc,
+        autonomy,
         backup,
+        boards,
         bridge,
         browser,
+        channel_bindings,
         channels,
         chat,
         cloud,
@@ -195,8 +230,13 @@ def build_app(server: OctopServer) -> FastAPI:
         desktop,
         envs,
         experts,
+        external_events,
         file_checkpoints,
+        game_sessions,
+        goals,
+        guest,
         health,
+        hooks,
         i18n,
         internal_mcp,
         invites,
@@ -210,12 +250,14 @@ def build_app(server: OctopServer) -> FastAPI:
         memory_sharing,
         memory_storage,
         mobile,
+        notifications,
         ollama_models,
         onnx_models,
         plugins,
         preferences,
         proactive_care,
         providers,
+        public_apps,
         search,
         settings,
         setup,
@@ -223,6 +265,7 @@ def build_app(server: OctopServer) -> FastAPI:
         skills,
         slash,
         subagents,
+        tasks,
         teams,
         terminal,
         text_assist,
@@ -235,6 +278,7 @@ def build_app(server: OctopServer) -> FastAPI:
         voice,
         workspace,
         workspace_git,
+        workspace_preview,
     )
     from octop.api.routers.decision import router as decision_router
     from octop.api.routers.filesystem import router as filesystem_router
@@ -252,6 +296,8 @@ def build_app(server: OctopServer) -> FastAPI:
         [
             _RouterMount(setup.router, "/api", ["setup"]),
             _RouterMount(auth.router, "/api/auth", ["auth"]),
+            _RouterMount(app_access_link.router, "/api/auth", ["auth"]),
+            _RouterMount(channel_bindings.router, "/api/auth", ["auth"]),
             _RouterMount(auth_mfa.router, "/api/auth", ["auth"]),
             _RouterMount(auth_device.router, "/api/auth", ["auth"]),
             _RouterMount(auth_oidc.router, "/api/auth", ["auth"]),
@@ -266,7 +312,17 @@ def build_app(server: OctopServer) -> FastAPI:
             _RouterMount(user_groups.router, "/api/user-groups", ["users"]),
             _RouterMount(users.router, "/api/users", ["users"]),
             _RouterMount(agents.router, "/api/agents", ["agents"]),
+            _RouterMount(app_host_policy.router, "/api", ["agents"]),
             _RouterMount(agent_tools.router, "/api", ["agents"]),
+            _RouterMount(app_access.router, "/api", ["apps"]),
+            _RouterMount(app_link_codes.router, "/api", ["apps"]),
+            _RouterMount(app_members.router, "/api", ["apps"]),
+            _RouterMount(guest.router, "/api", ["apps"]),
+            _RouterMount(apps.router, "/api", ["apps"]),
+            _RouterMount(boards.router, "/api", ["boards"]),
+            _RouterMount(game_sessions.router, "/api", ["apps"]),
+            _RouterMount(public_apps.router, "/api", ["apps"]),
+            _RouterMount(public_apps.page_router, "", []),
             _RouterMount(acp.router, "/api", ["agents"]),
             _RouterMount(agent_mcp.router, "/api", ["agent-mcp"]),
             _RouterMount(chat.router, "/api", ["chat"]),
@@ -306,9 +362,15 @@ def build_app(server: OctopServer) -> FastAPI:
             _RouterMount(mbti.router, "/api", ["mbti"]),
             _RouterMount(experts.router, "/api", ["experts"]),
             _RouterMount(teams.router, "/api", ["teams"]),
+            _RouterMount(tasks.router, "/api", ["tasks"]),
+            _RouterMount(autonomy.router, "/api", ["agents"]),
+            _RouterMount(goals.router, "/api", ["goals"]),
+            _RouterMount(hooks.router, "/api/hooks", ["external-events"]),
+            _RouterMount(external_events.router, "/api/external", ["external-events"]),
             _RouterMount(managed.router, "/api", ["agents"]),
             _RouterMount(text_assist.router, "/api", ["text-assist"]),
             _RouterMount(workspace.router, "/api", ["workspace"]),
+            _RouterMount(workspace_preview.router, "/api", ["workspace"]),
             _RouterMount(workspace_git.router, "/api", ["git"]),
             _RouterMount(file_checkpoints.router, "/api", ["git"]),
             _RouterMount(agent_files.router, "/api", ["agent_files"]),
@@ -318,6 +380,7 @@ def build_app(server: OctopServer) -> FastAPI:
             _RouterMount(memory_mcp.router, "/api", ["memory"]),
             _RouterMount(memory_portable.router, "/api", ["memory"]),
             _RouterMount(memory_storage.router, "/api", ["memory"]),
+            _RouterMount(notifications.router, "/api", ["notifications"]),
             _RouterMount(proactive_care.router, "/api", ["proactive-care"]),
             _RouterMount(usage.router, "/api", ["usage"]),
             _RouterMount(usage.admin_router, "/api/admin", ["admin"]),
@@ -357,13 +420,27 @@ def build_app(server: OctopServer) -> FastAPI:
         async def api_docs() -> HTMLResponse:
             return get_scalar_api_reference(
                 openapi_url=app.openapi_url,
-                title="Octop API",
+                title="OctopOS API",
             )
 
     if enable_dashboard:
         dashboard_dir = Path(__file__).parent.parent / "dashboard"
         index_file = dashboard_dir / "index.html"
         if index_file.exists():
+
+            @app.get("/login/app-accesscode={token}", include_in_schema=False)
+            async def wechat_mangled_access_link(token: str) -> RedirectResponse:
+                """Recover a link mangled by WeChat's in-app browser.
+
+                WeChat drops the ``#`` from ``#code=...`` and appends ``code=``
+                to the path (``/login/app-accesscode=...``), so the SPA route
+                never matches and the user lands on the login screen. Redirect
+                to the query form the confirm page also accepts.
+                """
+                return RedirectResponse(
+                    f"/login/app-access?code={quote(token, safe='')}",
+                    status_code=302,
+                )
 
             @app.get("/{full_path:path}", include_in_schema=False)
             async def spa_fallback(full_path: str) -> FileResponse:

@@ -12,10 +12,12 @@ import { Dropdown, Spin, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import {
   Activity,
+  AppWindow,
   BookOpen,
   Check,
   FilePen,
   FolderOpen,
+  Gamepad2,
   GitBranch,
   Globe,
   Plus,
@@ -38,6 +40,7 @@ import { resolveBrowserProfile } from "../../../utils/browserProfile";
 import type { DockTab, DockTabId } from "../hooks/useChatDockPanel";
 import { dockFileBasename } from "../utils/dockFilePath";
 import styles from "../index.module.less";
+import GameFrame from "../../../components/MiniAppFrame/GameFrame";
 import WorkspaceDrawer from "../../Agent/Workspace/components/WorkspaceDrawer";
 import ChatDockFileList from "./ChatDockFileList";
 import FilePanelContent from "./FilePanelContent";
@@ -47,6 +50,8 @@ import TurnDiffPanelContent from "./TurnDiffPanelContent";
 import KnowledgeCitationPanelContent from "./KnowledgeCitationPanelContent";
 import ChatDockToolUiContent from "./ChatDockToolUiContent";
 import TrajectoryDrawer from "./TrajectoryDrawer";
+import ChatDockSessionApps from "./ChatDockSessionApps";
+import type { SessionApp } from "../utils/sessionApps";
 
 const TerminalPage = lazy(() => import("../../Control/Terminal"));
 
@@ -80,6 +85,8 @@ interface ChatDockPanelProps {
   filePaths: Array<string | { path: string; agentId?: string }>;
   agentNameById?: Record<string, string>;
   openTabs: DockTab[];
+  /** MiniApps created in this conversation (the dock "apps" tab). */
+  sessionApps?: readonly SessionApp[];
   activeTabId: DockTabId | null;
   onSelectTab: (id: DockTabId) => void;
   onCloseTab: (id: DockTabId) => void;
@@ -238,6 +245,7 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
   filePaths,
   agentNameById,
   openTabs,
+  sessionApps = [],
   activeTabId,
   onSelectTab,
   onCloseTab,
@@ -459,6 +467,11 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
                 <Terminal size={16} strokeWidth={2} aria-hidden />
                 <span>{t("chat.dockTerminalTitle", "终端")}</span>
               </>
+            ) : tab.kind === "apps" ? (
+              <>
+                <AppWindow size={16} strokeWidth={2} aria-hidden />
+                <span>{t("chat.dockMiniApps", "小程序")}</span>
+              </>
             ) : tab.kind === "git" ? (
               <>
                 <GitBranch size={16} strokeWidth={2} aria-hidden />
@@ -477,6 +490,11 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
                     tab.toolName ??
                     t("chat.dockToolUiTitle", "Plugin tool")}
                 </span>
+              </>
+            ) : tab.kind === "game" ? (
+              <>
+                <Gamepad2 size={16} strokeWidth={2} aria-hidden />
+                <span title={tab.session.name}>{tab.session.name}</span>
               </>
             ) : tab.kind === "knowledge" ? (
               <>
@@ -589,6 +607,18 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
       overlayMenuOpen={addTabMenuOpen}
     >
       <div className={styles.dockTabBodies}>
+        {openTabs.some((tab) => tab.kind === "apps") && (
+          <div
+            className={styles.dockTabBody}
+            hidden={activeTab?.kind !== "apps"}
+            style={{
+              display: activeTab?.kind === "apps" ? "flex" : "none",
+            }}
+          >
+            <ChatDockSessionApps apps={sessionApps} />
+          </div>
+        )}
+
         {openTabs.some((tab) => tab.kind === "files") && (
           <div
             className={styles.dockTabBody}
@@ -794,6 +824,26 @@ const ChatDockPanel: React.FC<ChatDockPanelProps> = ({
             </div>
           );
         })}
+
+        {openTabs
+          .filter(
+            (tab): tab is Extract<DockTab, { kind: "game" }> =>
+              tab.kind === "game",
+          )
+          .map((tab) => {
+            const isActive =
+              activeTab?.kind === "game" && activeTab.id === tab.id;
+            return (
+              <div
+                key={tab.id}
+                className={styles.dockTabBody}
+                hidden={!isActive}
+                style={{ display: isActive ? "flex" : "none" }}
+              >
+                <GameFrame appId={tab.appId} session={tab.session} />
+              </div>
+            );
+          })}
       </div>
     </ChatDockPanelShell>
   );

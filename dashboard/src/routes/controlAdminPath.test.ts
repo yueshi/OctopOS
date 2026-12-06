@@ -6,18 +6,21 @@ import {
   pathPermissionKeys,
   PERM,
 } from "../utils/permissions";
-import { isWorkbenchPath, resolveSelectedKey, routeConfigs } from "./index";
+import {
+  isBoardPresentPath,
+  isWorkbenchPath,
+  resolveSelectedKey,
+  routeConfigs,
+} from "./index";
 
 describe("pathPermissionKeys", () => {
   it("matches workbench and legacy aliases", () => {
     expect(isWorkbenchPath("/workbench")).toBe(true);
     expect(pathPermissionKeys("/workbench")).toEqual([...PERM.workbench]);
-    expect(pathPermissionKeys("/workbench/terminal")).toEqual([
-      ...PERM.terminal,
-    ]);
+    expect(pathPermissionKeys("/workbench/terminal")).toBe("admin");
     expect(pathPermissionKeys("/workbench/browser")).toEqual([...PERM.browser]);
     expect(pathPermissionKeys("/workbench/cloud")).toEqual([...PERM.cloud]);
-    expect(pathPermissionKeys("/terminal")).toEqual([...PERM.terminal]);
+    expect(pathPermissionKeys("/terminal")).toBe("admin");
     expect(pathPermissionKeys("/remote-browser")).toEqual([...PERM.browser]);
   });
 
@@ -171,6 +174,15 @@ describe("pathPermissionKeys", () => {
         "/admin/advanced",
       ),
     ).toBe(false);
+  });
+});
+
+describe("board presentation path", () => {
+  it("only matches the standalone /view route", () => {
+    expect(isBoardPresentPath("/apps/boards/board_1/view")).toBe(true);
+    expect(isBoardPresentPath("/apps/boards/board_1/view/")).toBe(true);
+    expect(isBoardPresentPath("/apps/boards/board_1")).toBe(false);
+    expect(isBoardPresentPath("/apps/app_1")).toBe(false);
   });
 });
 

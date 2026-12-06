@@ -25,6 +25,12 @@ from octop.infra.agents.manager import AgentManager
 from octop.infra.agents.plugins.manager import PluginManager
 from octop.infra.agents.providers.store import sync_provider_preset_models
 from octop.infra.agents.subagents.catalog import SubagentCatalog, default_package_root
+from octop.infra.apps.scheduler import AppSourceScheduler, build_scheduler, build_source_service
+from octop.infra.apps.task_runner import (
+    AppTaskRunner,
+    build_task_runner,
+    build_task_service,
+)
 from octop.infra.control.mobile.config_probe import ensure_mobile_capabilities_probed
 from octop.infra.cron.manager import CronManager
 from octop.infra.db.factory import open_database, should_defer_control_plane_db
@@ -290,8 +296,14 @@ class AppRuntime:
     cron_manager: CronManager
     user_manager: UserManager
     proactive_scheduler: ProactiveCareScheduler
+    source_scheduler: AppSourceScheduler | None = None
+    task_runner: AppTaskRunner | None = None
     trajectory_service: TrajectoryService | None = None
     bridge_manager: Any | None = None
+    team_sweeper: Any | None = None
+    external_event_service: Any | None = None
+    external_event_worker: Any | None = None
+    external_expert_target: Any | None = None
 
     def replace_services(self, services: SharedServices, config: OctopConfig) -> None:
         """Retarget all runtime singletons onto a new SharedServices / config.
@@ -313,6 +325,71 @@ class AppRuntime:
             from octop.infra.history.trajectory.store import TrajectoryStore  # noqa: PLC0415
 
             self.trajectory_service.replace_store(TrajectoryStore(services.trajectory_event_repo))
+        if self.source_scheduler is not None:
+            self.source_scheduler.replace_persistence(
+                repo=services.light_app_repo,
+                schedule_repo=services.repos.app_schedule_repo,
+                service=build_source_service(
+                    services=services, workspaces=self.agent_registry, config=config
+                ),
+            )
+        if self.task_runner is not None:
+            self.task_runner.replace_persistence(
+                task_repo=services.repos.app_task_repo,
+                service=build_task_service(
+                    services=services,
+                    workspaces=self.agent_registry,
+                    agents=self.agent_registry,
+                ),
+                notification_repo=services.repos.notification_repo,
+                user_repo=services.repos.user_repo,
+            )
+        connector_runner: Any | None = None
+        if self.external_event_service is not None:
+            from octop.infra.events.connector_poll import (  # noqa: PLC0415
+                build_connector_runner,
+            )
+            from octop.infra.events.service import ExternalEventService  # noqa: PLC0415
+
+            connector_runner = build_connector_runner(services=services, config=config)
+            self.external_event_service = ExternalEventService(
+                repos=services.repos,
+                secret_repo=services.secret_repo,
+                connector_runner=connector_runner,
+            )
+        if self.external_event_worker is not None:
+            from octop.infra.cron.delivery import CronDeliveryService  # noqa: PLC0415
+            from octop.infra.events.expert_target import ExpertTarget  # noqa: PLC0415
+
+            expert_target = ExpertTarget(
+                gateway=self.gateway,
+                agent_manager=self.agent_registry,
+                delivery=CronDeliveryService(
+                    gateway=self.gateway,
+                    agent_manager=self.agent_registry,
+                    repos=services.repos,
+                ),
+                repos=services.repos,
+            )
+            self.external_expert_target = expert_target
+            self.external_event_worker.replace_persistence(
+                repos=services.repos,
+                app_service=build_source_service(
+                    services=services, workspaces=self.agent_registry, config=config
+                ),
+                coordinator=self.gateway.team_coordinator,
+                resolve_team_target=(
+                    self.gateway.team_autopilot.resolve_target
+                    if self.gateway.team_autopilot is not None
+                    else None
+                ),
+                push_user=self.gateway.ws_hub.push_to_user,
+                expert_delivery=expert_target.deliver,
+                event_service=self.external_event_service,
+                connector_runner=connector_runner,
+            )
+        if self.team_sweeper is not None:
+            self.team_sweeper.replace_repos(services.repos)
 
 
 class OctopServer:
@@ -474,6 +551,20 @@ class OctopServer:
             config.database.driver,
         )
 
+    def _record_team_boot_events(self) -> None:
+        """Shadow ledger: one runtime.boot per team per process (v2 §11.2)."""
+        assert self.services is not None
+        from octop.infra.agents.teams import TeamCoordinator, is_team_agent  # noqa: PLC0415
+
+        repos = self.services.repos
+        coordinator = TeamCoordinator(
+            event_repo=repos.team_event_repo,
+            runtime_repo=repos.team_runtime_repo,
+        )
+        for row in repos.agent_repo.list_all():
+            if is_team_agent(row):
+                coordinator.record_boot(row.agent_id)
+
     async def _open_control_plane(self, config: OctopConfig) -> None:
         """Open the DB and boot the runtime; on failure, undo it so a retry starts clean."""
         db = open_database(config, self.paths)
@@ -530,6 +621,7 @@ class OctopServer:
         self.plugin_manager.seed_bundled()
         self.plugin_manager.load_installed(install_deps=True)
 
+        self._record_team_boot_events()
         from octop.infra.utils.browser_media import (  # noqa: PLC0415
             configure_browser_idle_timeout,
         )
@@ -610,6 +702,13 @@ class OctopServer:
         hitl_session_store = gateway.processor.hitl_coordinator.session_policies
         hitl_session_store.replace_repo(self.services.repos.thread_repo)
         registry.set_hitl_session_store(hitl_session_store)
+        registry.set_task_notify(gateway.ws_hub.push_to_user)
+
+        # Phase 3: team_runtime is authoritative; legacy drive cron rows are
+        # folded into it and a process-wide sweeper replaces the wake cron.
+        if gateway.team_autopilot is not None:
+            registry.set_team_autopilot(gateway.team_autopilot)
+            await gateway.team_autopilot.migrate_legacy_drive_jobs(cron_mgr)
 
         care_service = ProactiveCareService(
             gateway=gateway,
@@ -636,6 +735,20 @@ class OctopServer:
 
         await registry.boot()
         registry.schedule_idle_reclaim_sweep()
+        team_sweeper = None
+        if gateway.team_coordinator is not None:
+            from octop.infra.agents.teams.sweeper import (  # noqa: PLC0415
+                TeamSweeper,
+                install_team_sweeper,
+            )
+
+            team_sweeper = TeamSweeper(
+                repos=self.services.repos,
+                coordinator=gateway.team_coordinator,
+                timezone=config.default_timezone,
+            )
+            team_sweeper.recover_inflight()
+            install_team_sweeper(cron_mgr, team_sweeper)
         await gateway.refresh_media_backends()
 
         user_mgr = UserManager(self.services)
@@ -681,14 +794,72 @@ class OctopServer:
             token_signer=_sign_user_token,
         )
 
+        source_scheduler = build_scheduler(
+            services=self.services, workspaces=registry, config=config
+        )
+        source_scheduler.start()
+        task_runner = build_task_runner(
+            services=self.services,
+            workspaces=registry,
+            agents=registry,
+            config=config,
+            notification_repo=self.services.repos.notification_repo,
+            user_repo=self.services.repos.user_repo,
+            push=gateway.ws_hub.push_to_user,
+        )
+        task_runner.start()
+
+        from octop.infra.events.connector_poll import (  # noqa: PLC0415
+            build_connector_runner,
+        )
+        from octop.infra.events.expert_target import ExpertTarget  # noqa: PLC0415
+        from octop.infra.events.service import ExternalEventService  # noqa: PLC0415
+        from octop.infra.events.worker import ExternalEventWorker  # noqa: PLC0415
+
+        connector_runner = build_connector_runner(services=self.services, config=config)
+        expert_target = ExpertTarget(
+            gateway=gateway,
+            agent_manager=registry,
+            delivery=cron_delivery,
+            repos=self.services.repos,
+        )
+        external_event_service = ExternalEventService(
+            repos=self.services.repos,
+            secret_repo=self.services.secret_repo,
+            connector_runner=connector_runner,
+        )
+        external_event_worker = ExternalEventWorker(
+            repos=self.services.repos,
+            app_service=build_source_service(
+                services=self.services, workspaces=registry, config=config
+            ),
+            coordinator=gateway.team_coordinator,
+            resolve_team_target=(
+                gateway.team_autopilot.resolve_target
+                if gateway.team_autopilot is not None
+                else None
+            ),
+            push_user=gateway.ws_hub.push_to_user,
+            expert_delivery=expert_target.deliver,
+            event_service=external_event_service,
+            connector_runner=connector_runner,
+        )
+        external_event_worker.start()
+
         self.app_runtime = AppRuntime(
             agent_registry=registry,
             gateway=gateway,
             cron_manager=cron_mgr,
             user_manager=user_mgr,
             proactive_scheduler=proactive_scheduler,
+            source_scheduler=source_scheduler,
+            task_runner=task_runner,
             trajectory_service=trajectory_service,
             bridge_manager=bridge_mgr,
+            team_sweeper=team_sweeper,
+            external_event_service=external_event_service,
+            external_event_worker=external_event_worker,
+            external_expert_target=expert_target,
         )
         from octop.infra.knowledge.gate import (  # noqa: PLC0415
             warn_if_local_embedding_deps_missing,
@@ -797,7 +968,7 @@ class OctopServer:
                 "\n\033[33m"
                 "╔══════════════════════════════════════════════════════════╗\n"
                 "║  Octop first-run wizard password (one-time use):          ║\n"
-                "║  Saved to the local password file (not printed to logs). ║\n"
+                "║  Saved to the local password file (not printed to logs). ║"
                 "║  Open the dashboard and paste it into the setup wizard.  ║\n"
                 f"║  {file_label:<54}  ║\n"
                 "╚══════════════════════════════════════════════════════════╝"
@@ -831,6 +1002,12 @@ class OctopServer:
             await agently_auth.close()
             if self.app_runtime is not None:
                 rt = self.app_runtime
+                if rt.external_event_worker is not None:
+                    await rt.external_event_worker.shutdown()
+                if rt.task_runner is not None:
+                    await rt.task_runner.shutdown()
+                if rt.source_scheduler is not None:
+                    await rt.source_scheduler.shutdown()
                 await rt.proactive_scheduler.shutdown()
                 await rt.cron_manager.shutdown()
                 await rt.gateway.shutdown()

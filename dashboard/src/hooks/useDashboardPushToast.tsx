@@ -1,4 +1,4 @@
-import { App } from "antd";
+import { App, Button, Space } from "antd";
 import { Bell } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -6,7 +6,10 @@ import { useNavigate } from "react-router-dom";
 import { buildDashboardNotifyWsUrl } from "../api/modules/wsNotifications";
 import { getAuthToken } from "../api/request";
 import { useAgent, type OctopAgent } from "../context/AgentContext";
+import { appsApi } from "../api/modules/apps";
 import { ExpertIcon } from "../pages/Experts/components/iconForName";
+import { message } from "../utils/antdMessage";
+import { apiErrorMessage } from "../utils/apiError";
 import {
   ManagedAvatarMark,
   managedRunnerId,
@@ -36,6 +39,41 @@ import styles from "./useDashboardPushToast.module.less";
 
 const PING_INTERVAL_MS = 25_000;
 const MAX_RETRY_MS = 15_000;
+
+interface ApprovalRequiredFrame {
+  type: "approval_required";
+  agent_id: string;
+  thread_id?: string;
+  deep_link?: string;
+}
+
+interface ThreadUpdatedFrame {
+  type: "thread.updated";
+  agent_id: string;
+  thread_id: string;
+  turn_active?: boolean;
+  unread_count?: number;
+}
+
+interface AppAccessRequestFrame {
+  type: "app_access_request";
+  request_id: string;
+  agent_id: string;
+  app_id?: string | null;
+  app_name?: string;
+  requester?: string;
+  deep_link?: string;
+}
+
+interface AppAccessResolvedFrame {
+  type: "app_access_resolved";
+  request_id: string;
+  agent_id: string;
+  app_id?: string | null;
+  app_name?: string;
+  status: "approved" | "rejected";
+  deep_link?: string;
+}
 
 function browserStorage(): Storage | null {
   try {
@@ -301,6 +339,50 @@ export function useDashboardPushToast(): void {
         ) {
           return;
         }
+        const frame = raw as Partial<
+          | ApprovalRequiredFrame
+          | ThreadUpdatedFrame
+          | AppAccessRequestFrame
+          | AppAccessResolvedFrame
+        >;
+        if (frame?.type === "app_access_request") {
+          showAccessRequestToast(frame as AppAccessRequestFrame);
+          return;
+        }
+        if (frame?.type === "app_access_resolved") {
+          showAccessResolvedToast(frame as AppAccessResolvedFrame);
+          return;
+        }
+        if (frame?.type === "approval_required") {
+          showApprovalToast(frame as ApprovalRequiredFrame);
+          return;
+        }
+        if (frame?.type === "thread.updated") {
+          const updated = frame as ThreadUpdatedFrame;
+          const threadId = String(updated.thread_id || "").trim();
+          if (!threadId) return;
+          if (updated.turn_active) {
+            // Keep the optimistic Web bubble intact while the turn is running;
+            // refresh only the sidebar's active/unread state.
+            emitSessionEvent({
+              kind: "sessionsChanged",
+              sessionId: "",
+              agentId: updated.agent_id,
+            });
+            return;
+          }
+          void refreshRef.current({ silent: true });
+          // The chat socket's turn.ended frame may still be in flight on another
+          // WebSocket; force the stale marker so an open thread refetches even if
+          // its local streaming flag has not cleared yet.
+          invalidateHistory(threadId, { force: true });
+          emitSessionEvent({
+            kind: "sessionsChanged",
+            sessionId: threadId,
+            agentId: updated.agent_id,
+          });
+          return;
+        }
         const parsed = parseDashboardPushFrame(raw);
         if (!parsed) return;
         void refreshRef.current({ silent: true });
@@ -367,4 +449,175 @@ export function useDashboardPushToast(): void {
       }
     };
   }, []);
+
+  async function resolveAccessRequest(
+    frame: AppAccessRequestFrame,
+    approve: boolean,
+  ) {
+    const noticeKey = `access-request-${frame.request_id}`;
+    try {
+      const updated = approve
+        ? await appsApi.approveAccessRequest(frame.request_id)
+        : await appsApi.rejectAccessRequest(frame.request_id);
+      notificationRef.current.destroy(noticeKey);
+      if (approve && updated.status === "pending") {
+        message.info(
+          tRef.current(
+            "apps.accessRequests.partiallyApproved",
+            "Your part is done; waiting for the other owner.",
+          ),
+        );
+      } else {
+        message.success(
+          tRef.current(
+            approve
+              ? "apps.accessRequests.approved"
+              : "apps.accessRequests.rejected",
+            approve ? "Access approved" : "Access rejected",
+          ),
+        );
+      }
+    } catch (err) {
+      message.error(
+        apiErrorMessage(
+          err,
+          tRef.current(
+            "apps.accessRequests.failed",
+            "Could not resolve the request",
+          ),
+          tRef.current,
+        ),
+      );
+    }
+  }
+
+  function showAccessRequestToast(frame: AppAccessRequestFrame) {
+    if (!frame.request_id) return;
+    const noticeKey = `access-request-${frame.request_id}`;
+    const detail = [frame.requester, frame.app_name || frame.app_id]
+      .filter(Boolean)
+      .join(" → ");
+    notificationRef.current.open({
+      key: noticeKey,
+      placement: "bottomRight",
+      className: styles.notice,
+      message: (
+        <span className={styles.header}>
+          <PushToastIcon />
+          <span className={styles.title}>
+            {tRef.current("apps.desktop.accessRequestTitle")}
+          </span>
+        </span>
+      ),
+      description: (
+        <div>
+          <div className={styles.body}>{detail}</div>
+          <Space size={8} style={{ marginTop: 8 }}>
+            <Button
+              size="small"
+              type="primary"
+              onClick={(event) => {
+                event.stopPropagation();
+                void resolveAccessRequest(frame, true);
+              }}
+            >
+              {tRef.current("apps.accessRequests.approve", "Approve")}
+            </Button>
+            <Button
+              size="small"
+              onClick={(event) => {
+                event.stopPropagation();
+                void resolveAccessRequest(frame, false);
+              }}
+            >
+              {tRef.current("apps.accessRequests.reject", "Reject")}
+            </Button>
+          </Space>
+        </div>
+      ),
+      duration: null,
+      closable: true,
+      onClick: () => {
+        notificationRef.current.destroy(noticeKey);
+        // The server omits deep_link for owners who cannot open the app page
+        // (for example an expert owner without an app ACL).
+        if (frame.deep_link) navigateRef.current(frame.deep_link);
+      },
+    });
+  }
+
+  function showAccessResolvedToast(frame: AppAccessResolvedFrame) {
+    if (!frame.request_id) return;
+    const noticeKey = `access-resolved-${frame.request_id}`;
+    const name = frame.app_name || frame.app_id || "";
+    const approved = frame.status === "approved";
+    notificationRef.current.open({
+      key: noticeKey,
+      placement: "bottomRight",
+      className: styles.notice,
+      message: (
+        <span className={styles.header}>
+          <PushToastIcon />
+          <span className={styles.title}>
+            {tRef.current("apps.desktop.accessResolvedTitle")}
+          </span>
+        </span>
+      ),
+      description: (
+        <span className={styles.body}>
+          {tRef.current(
+            approved
+              ? "apps.desktop.accessApproved"
+              : "apps.desktop.accessRejected",
+            { name },
+          )}
+        </span>
+      ),
+      duration: 8,
+      closable: true,
+      onClick: () => {
+        notificationRef.current.destroy(noticeKey);
+        const path =
+          frame.deep_link ||
+          (frame.app_id ? `/apps/${encodeURIComponent(frame.app_id)}` : "");
+        if (path) navigateRef.current(path);
+      },
+    });
+  }
+
+  function showApprovalToast(frame: ApprovalRequiredFrame) {
+    const agent = agentsRef.current.find((a) => a.agent_id === frame.agent_id);
+    const accent = agent?.color?.trim() || "#6366f1";
+    const title = agent?.name
+      ? tRef.current("teams.approvalToast.title", { name: agent.name })
+      : tRef.current("teams.approvalToast.titleFallback");
+    const noticeKey = `approval-${frame.agent_id}-${Date.now()}`;
+    notificationRef.current.open({
+      key: noticeKey,
+      placement: "bottomRight",
+      className: styles.notice,
+      style: {
+        ["--push-accent" as string]: accent,
+      },
+      message: (
+        <span className={styles.header}>
+          <PushToastIcon agent={agent} />
+          <span className={styles.title}>{title}</span>
+        </span>
+      ),
+      description: (
+        <span className={styles.body}>
+          {tRef.current("teams.approvalToast.description")}
+        </span>
+      ),
+      duration: null,
+      closable: true,
+      onClick: () => {
+        notificationRef.current.destroy(noticeKey);
+        navigateRef.current(
+          frame.deep_link || `/chat/${frame.agent_id}/${frame.thread_id ?? ""}`,
+        );
+      },
+    });
+  }
 }

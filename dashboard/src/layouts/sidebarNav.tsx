@@ -18,13 +18,16 @@ import {
   Package,
   HardDrive,
   GraduationCap,
+  ListChecks,
   Shield,
   PanelsTopLeft,
+  AppWindow,
+  Webhook,
 } from "lucide-react";
 import type { OctopUser } from "../api/modules/auth";
 import { navAllowed, userCan } from "../utils/permissions";
 
-export const EXPANDED_WIDTH = 220;
+export const EXPANDED_WIDTH = 240;
 export const COLLAPSED_WIDTH = 56;
 
 const iconSize = 16;
@@ -68,6 +71,7 @@ export interface NavSection {
 /** Every nav item key the sidebar can show. Keep in sync with `SIDEBAR_NAV_KEYS` in `octop.infra.users.preferences`. */
 export const SIDEBAR_NAV_KEYS = [
   "chat",
+  "apps",
   "experts",
   "tasks",
   "token-usage",
@@ -77,10 +81,12 @@ export const SIDEBAR_NAV_KEYS = [
   "skill-packages",
   "knowledge-bases",
   "bridge",
+  "external-events",
   "workbench",
   "remote-desktop",
   "acp",
   "admin-users",
+  "admin-setup-plans",
   "models",
   "admin-storage",
   "admin-plugins",
@@ -131,10 +137,12 @@ export const SIDEBAR_GROUPED_NAV_KEYS = [
   "skill-packages",
   "knowledge-bases",
   "bridge",
+  "external-events",
   "workbench",
   "remote-desktop",
   "acp",
   "admin-users",
+  "admin-setup-plans",
   "models",
   "admin-storage",
   "admin-plugins",
@@ -159,6 +167,12 @@ export function buildNavSections(
       path: "/chat",
       icon: <MessageSquareText size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.chat",
+    },
+    {
+      key: "apps",
+      path: "/apps/all",
+      icon: <AppWindow size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.apps",
     },
   ];
   if (navAllowed(user, "experts")) {
@@ -236,6 +250,12 @@ export function buildNavSections(
       labelKey: "nav.bridge",
     });
   }
+  settingsItems.push({
+    key: "external-events",
+    path: "/external-events",
+    icon: <Webhook size={iconSize} strokeWidth={iconStroke} />,
+    labelKey: "nav.externalEvents",
+  });
   if (settingsItems.length > 0) {
     sections.push({
       id: "settings",
@@ -289,6 +309,14 @@ export function buildNavSections(
       path: "/admin/users",
       icon: <UsersIcon size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.adminUsers",
+    });
+  }
+  if (navAllowed(user, "admin-setup-plans")) {
+    adminItems.push({
+      key: "admin-setup-plans",
+      path: "/admin/setup-plans",
+      icon: <ListChecks size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.adminSetupPlans",
     });
   }
   if (navAllowed(user, "models")) {

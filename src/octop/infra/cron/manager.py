@@ -218,6 +218,7 @@ class CronManager:
                 script_lang=task.script_lang,
                 script_source=task.script_source,
                 script_path=task.script_path,
+                meta=dict(spec.meta or {}),
                 enabled=spec.enabled,
             )
             row = self._repos.cron_repo.get(spec.cron_id)

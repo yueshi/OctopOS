@@ -23,6 +23,7 @@ PREFERENCES_KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 SIDEBAR_NAV_KEYS = frozenset(
     {
         "chat",
+        "apps",
         "experts",
         "tasks",
         "token-usage",
@@ -32,6 +33,7 @@ SIDEBAR_NAV_KEYS = frozenset(
         "skill-packages",
         "knowledge-bases",
         "bridge",
+        "external-events",
         "workbench",
         "remote-desktop",
         "acp",

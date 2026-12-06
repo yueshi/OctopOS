@@ -10,7 +10,7 @@ import {
 } from "../utils/desktopChrome";
 import styles from "./PageShell.module.less";
 
-const { Title } = Typography;
+const { Text, Title } = Typography;
 
 /** One option for URL-synced path tabs (Workbench / Personalization). */
 export interface PathTabOption {
@@ -28,6 +28,10 @@ export interface PathTabsConfig {
 interface PageShellProps {
   title: string;
   subtitle?: string;
+  /** Leading control rendered before the title (e.g. a back button). */
+  leading?: ReactNode;
+  /** Inline badge rendered after the title. */
+  titleSuffix?: ReactNode;
   /** Right-aligned action buttons shown alongside the title. */
   actions?: React.ReactNode;
   /**
@@ -55,6 +59,11 @@ interface PageShellProps {
    * padding or allowing fill layouts to manage their own pinned footer inset.
    */
   bottomGap?: number;
+  /**
+   * Drop the page/card padding so the content fills the viewport edges.
+   * Used by pages whose own layout is the canvas (e.g. the workbench board).
+   */
+  flush?: boolean;
   children: React.ReactNode;
 }
 
@@ -106,6 +115,8 @@ function PathTabsSegmented({
 function PageShell({
   title,
   subtitle,
+  leading,
+  titleSuffix,
   actions,
   pathTabs,
   agentScoped,
@@ -114,14 +125,16 @@ function PageShell({
   fill,
   titleGap,
   bottomGap,
+  flush,
   children,
 }: PageShellProps) {
   const isMobile = useIsMobile();
   const { activeAgent } = useAgent();
-  const outerPad = isMobile ? 12 : 32;
-  const outerPadTop = isMobile ? 12 : 24;
+  const outerPad = flush ? (isMobile ? 8 : 12) : isMobile ? 12 : 32;
+  const outerPadTop = flush ? (isMobile ? 8 : 12) : isMobile ? 12 : 24;
   // Bottom is tighter than the sides. Desktop was 32 + 24; keep about half.
   const outerPadBottomPx = isMobile ? outerPad : 16;
+  const contentPad = flush ? 0 : isMobile ? 12 : 24;
   const contentPadBottomPx = 12;
   /** Fill layout, or mobile path-tabs that must stay pinned above the body. */
   const pinBody = Boolean(fill || (isMobile && pathTabs));
@@ -173,19 +186,37 @@ function PageShell({
           paddingRight: titleRowEndPadding(outerPad),
         }}
       >
-        <div>
-          <Title
-            level={4}
+        <div style={{ minWidth: 0 }}>
+          <div
             style={{
-              margin: 0,
-              lineHeight: "28px",
-              fontSize: 20,
-              fontWeight: 600,
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              minWidth: 0,
             }}
           >
-            {title}
-          </Title>
-          {subtitle ? <p className={styles.subtitle}>{subtitle}</p> : null}
+            {leading}
+            <Title
+              level={4}
+              style={{
+                margin: 0,
+                lineHeight: "28px",
+                fontSize: 20,
+                fontWeight: 600,
+              }}
+            >
+              {title}
+            </Title>
+            {titleSuffix}
+          </div>
+          {subtitle && (
+            <Text
+              type="secondary"
+              style={{ fontSize: 13, marginTop: 4, display: "block" }}
+            >
+              {subtitle}
+            </Text>
+          )}
         </div>
         {titleActions && (
           <div style={{ flexShrink: 0, paddingTop: 2 }}>{titleActions}</div>
@@ -205,9 +236,11 @@ function PageShell({
         className={DESKTOP_NO_DRAG_CLASS}
         style={{
           flex: 1,
-          background: "transparent",
-          borderRadius: 8,
-          padding: 0,
+          background: flush
+            ? "transparent"
+            : "var(--fn-bg-container, var(--fn-bg-elevated))",
+          borderRadius: flush ? 0 : 8,
+          padding: contentPad,
           paddingBottom: hasBottomGap
             ? pinBody
               ? `${bottomGap}px`

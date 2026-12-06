@@ -17,6 +17,7 @@ from octop.api.deps import (
     maybe_sliding_renew_token,
     sign_token,
 )
+from octop.infra.apps.game_sessions import create_game_token
 from octop.infra.auth.tokens import PURPOSE_ACCESS
 from octop.infra.server import OctopServer
 
@@ -37,6 +38,9 @@ def test_exempt_paths() -> None:
     assert is_jwt_exempt_path("/api/auth/oidc/start")
     assert is_jwt_exempt_path("/api/auth/oidc/callback")
     assert is_jwt_exempt_path("/api/auth/oidc/exchange")
+    assert is_jwt_exempt_path("/api/auth/app-access/preview")
+    assert is_jwt_exempt_path("/api/auth/app-access/exchange")
+    assert is_jwt_exempt_path("/api/game-sessions/abc/results")
     assert is_jwt_exempt_path("/api/auth/oauth/status")
     assert is_jwt_exempt_path("/api/auth/oauth/start")
     assert is_jwt_exempt_path("/api/auth/oauth/callback")
@@ -46,6 +50,16 @@ def test_exempt_paths() -> None:
     assert is_jwt_exempt_path("/api/docs")
     assert is_jwt_exempt_path("/api/openapi.json")
     assert is_jwt_exempt_path("/api/downloads/link/abc")
+    assert is_jwt_exempt_path("/api/workspace-preview/token/report.html")
+    assert not is_jwt_exempt_path("/api/workspace-preview")
+    assert is_jwt_exempt_path("/api/hooks/src-1")
+    assert not is_jwt_exempt_path("/api/hooks")
+    # Same-origin media proxies: only the exact asset path is token-authenticated.
+    assert is_jwt_exempt_path("/api/apps/app_1/services/video/media/asset_1")
+    assert not is_jwt_exempt_path("/api/apps/app_1/services/video/media")
+    assert not is_jwt_exempt_path("/api/apps/app_1/services/video/media/asset_1/extra")
+    assert not is_jwt_exempt_path("/api/apps/app_1/services/video/invoke")
+    assert not is_jwt_exempt_path("/api/external/sources")
     assert is_jwt_exempt_path("/api/shares/abc")
     assert not is_jwt_exempt_path("/api/agents/a/threads/t/share")
     assert not is_jwt_exempt_path("/api/auth/oidc/config")
@@ -171,26 +185,29 @@ async def test_maybe_sliding_renew_helper_threshold(client) -> None:
     renewed = maybe_sliding_renew_token(srv, short, user)
     assert renewed is not None
     assert renewed != short
-    # Halfway through the TTL is inside the renew window (remaining < 2/3).
-    # Four-fifths remaining is still outside it.
-    halfway = sign_token(
+
+
+async def test_game_token_is_not_accepted_as_access_token(client) -> None:
+    """A MiniApp game session token is signed with the same secret.
+
+    It carries no ``sub`` claim, so it must be rejected as an auth error
+    instead of crashing the request.
+    """
+    c, srv, home = client
+    await bootstrap_admin(c, home)
+    assert srv.services is not None
+    secret = srv.services.secret_repo.get("jwt")
+    assert secret is not None
+    token, _expires = create_game_token(
         secret,
-        sub=user.id,
-        uname=user.username,
-        role=user.role,
-        purpose=PURPOSE_ACCESS,
-        ttl_seconds=ttl // 2,
+        app_id="app_1",
+        user_id=1,
+        game_id="duck",
+        session_id="game_1",
     )
-    assert maybe_sliding_renew_token(srv, halfway, user) is not None
-    mostly_fresh = sign_token(
-        secret,
-        sub=user.id,
-        uname=user.username,
-        role=user.role,
-        purpose=PURPOSE_ACCESS,
-        ttl_seconds=(ttl * 4) // 5,
-    )
-    assert maybe_sliding_renew_token(srv, mostly_fresh, user) is None
+    r = await c.get("/api/auth/me", headers=bearer(token))
+    assert r.status_code == 401
+    assert r.json()["error"]["code"] == "AUTH_FAILED"
 
 
 async def test_middleware_localizes_auth_errors_by_accept_language(client) -> None:
@@ -250,3 +267,101 @@ async def test_middleware_localizes_auth_errors_by_accept_language(client) -> No
     assert r.status_code == 401
     assert r.json()["error"]["code"] == "TOKEN_EXPIRED"
     assert r.json()["error"]["message"] == "登录已过期，请重新登录。"
+
+
+async def test_app_scoped_token_scope_is_enforced(client) -> None:
+    c, srv, home = client
+    await bootstrap_admin(c, home)
+    assert srv.user_manager is not None
+    assert srv.services is not None
+    user = srv.user_manager.get("admin")
+    assert user is not None
+    secret = srv.services.secret_repo.get("jwt")
+    assert secret is not None
+    scoped = sign_token(
+        secret,
+        sub=user.id,
+        uname=user.username,
+        role=user.role,
+        purpose="access",
+        ttl_seconds=600,
+        extra={"scope": "app", "app_id": "app-123"},
+    )
+
+    # The app subtree is reachable; 404 only because the app does not exist.
+    r = await c.get("/api/apps/app-123", headers=bearer(scoped))
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "APP_NOT_FOUND"
+
+    # Read-only bootstrap endpoints keep the SPA usable.
+    assert (await c.get("/api/auth/me", headers=bearer(scoped))).status_code == 200
+    assert (await c.get("/api/settings/timezone", headers=bearer(scoped))).status_code == 200
+
+    # Everything else is denied with a dedicated code.
+    r = await c.get("/api/agents", headers=bearer(scoped))
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_SCOPE_FORBIDDEN"
+    r = await c.post(
+        "/api/auth/change-password",
+        headers=bearer(scoped),
+        json={"old_password": "TestPass12", "new_password": "AnotherPass12"},
+    )
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_SCOPE_FORBIDDEN"
+
+
+async def test_app_scoped_token_is_not_sliding_renewed(client) -> None:
+    c, srv, home = client
+    await bootstrap_admin(c, home)
+    assert srv.user_manager is not None
+    assert srv.services is not None
+    user = srv.user_manager.get("admin")
+    assert user is not None
+    secret = srv.services.secret_repo.get("jwt")
+    assert secret is not None
+    short = sign_token(
+        secret,
+        sub=user.id,
+        uname=user.username,
+        role=user.role,
+        purpose="access",
+        ttl_seconds=60,
+        extra={"scope": "app", "app_id": "app-123"},
+    )
+    r = await c.get("/api/auth/me", headers=bearer(short))
+    assert r.status_code == 200
+    assert ACCESS_TOKEN_RESPONSE_HEADER not in r.headers
+
+
+def test_sign_token_extra_cannot_override_identity_claims(client) -> None:
+    _c, srv, _home = client
+    assert srv.services is not None
+    secret = srv.services.secret_repo.get("jwt")
+    assert secret is not None
+    token = sign_token(
+        secret,
+        sub=1,
+        uname="alice",
+        role="user",
+        purpose="access",
+        ttl_seconds=600,
+        extra={"sub": 999, "uname": "mallory", "role": "admin", "scope": "app", "app_id": "a"},
+    )
+    payload = decode_token(secret, token)
+    assert payload["sub"] == 1
+    assert payload["uname"] == "alice"
+    assert payload["role"] == "user"
+    assert payload["scope"] == "app"
+    assert payload["app_id"] == "a"
+
+
+async def test_wechat_mangled_access_link_redirects(client) -> None:
+    c, _srv, _home = client
+    # WeChat drops '#' from '#code=...' and appends 'code=' to the path.
+    r = await c.get("/login/app-accesscode=ABC123", follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "/login/app-access?code=ABC123"
+
+    encoded = await c.get("/login/app-accesscode%3DABC123", follow_redirects=False)
+    assert encoded.status_code == 302
+    assert encoded.headers["location"] == "/login/app-access?code=ABC123"

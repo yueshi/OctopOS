@@ -13,6 +13,7 @@ import {
   FULLSCREEN_PATHS,
   MOBILE_FULLSCREEN_PATHS,
   SELF_HEADER_PATHS,
+  isBoardPresentPath,
   isWorkbenchPath,
 } from "../../routes";
 import { CHAT_HISTORY_RAIL_ID, isChatPath } from "../chatHistoryRail";
@@ -65,7 +66,9 @@ export default function MainLayout() {
   useDashboardPushToast();
   useKeyboardOffset();
   const isMinimalLayout = layoutMode === "minimal";
+  const isPresentation = isBoardPresentPath(currentPath);
   const isFullscreen =
+    isPresentation ||
     FULLSCREEN_PATHS.has(currentPath) ||
     [...FULLSCREEN_PATHS].some((p) => currentPath.startsWith(p + "/")) ||
     (isMobile && MOBILE_FULLSCREEN_PATHS.has(currentPath));
@@ -263,7 +266,6 @@ export default function MainLayout() {
           {/* macOS only: one drag strip beside the traffic lights. Windows drags
               from the caption menu row, not from the page. */}
           {shellTopBand > 0 && <DesktopWindowDragBand position="absolute" />}
-
           <div
             style={{
               flex: 1,
@@ -286,43 +288,45 @@ export default function MainLayout() {
               />
             )}
 
-            <div
-              style={{
-                position: "relative",
-                flexShrink: 0,
-                alignSelf: "stretch",
-                display: "flex",
-                minHeight: 0,
-              }}
-            >
-              <Sidebar
-                selectedKey={selectedKey}
-                collapsed={collapsed}
-                onToggle={toggleCollapsed}
-                onNavFold={handleNavRailToggle}
-                isMobile={isMobile}
-              />
-              {!isMobile && (
-                <RailEdgeControl
-                  expanded={!collapsed}
-                  onToggle={handleNavRailToggle}
-                  side="end"
-                  label={
-                    collapsed
-                      ? t("layout.expandNav", "展开导航栏")
-                      : t("layout.collapseNav", "收起导航栏")
-                  }
-                  hint={`${
-                    collapsed
-                      ? t("layout.expandNav", "展开导航栏")
-                      : t("layout.collapseNav", "收起导航栏")
-                  } (${railShortcutLabel("toggle-nav", isMacPlatform())})`}
-                  shortcut={railShortcutAria("toggle-nav")}
+            {!isPresentation && (
+              <div
+                style={{
+                  position: "relative",
+                  flexShrink: 0,
+                  alignSelf: "stretch",
+                  display: "flex",
+                  minHeight: 0,
+                }}
+              >
+                <Sidebar
+                  selectedKey={selectedKey}
+                  collapsed={collapsed}
+                  onToggle={toggleCollapsed}
+                  onNavFold={handleNavRailToggle}
+                  isMobile={isMobile}
                 />
-              )}
-            </div>
+                {!isMobile && (
+                  <RailEdgeControl
+                    expanded={!collapsed}
+                    onToggle={handleNavRailToggle}
+                    side="end"
+                    label={
+                      collapsed
+                        ? t("layout.expandNav", "展开导航栏")
+                        : t("layout.collapseNav", "收起导航栏")
+                    }
+                    hint={`${
+                      collapsed
+                        ? t("layout.expandNav", "展开导航栏")
+                        : t("layout.collapseNav", "收起导航栏")
+                    } (${railShortcutLabel("toggle-nav", isMacPlatform())})`}
+                    shortcut={railShortcutAria("toggle-nav")}
+                  />
+                )}
+              </div>
+            )}
 
-            {isChatRoute && !isMinimalLayout && (
+            {isChatRoute && !isMinimalLayout && !isPresentation && (
               <div
                 id={CHAT_HISTORY_RAIL_ID}
                 style={{
@@ -349,6 +353,7 @@ export default function MainLayout() {
               }}
             >
               {isMobile &&
+                !isPresentation &&
                 !(
                   SELF_HEADER_PATHS.has(currentPath) ||
                   [...SELF_HEADER_PATHS].some((p) =>

@@ -267,6 +267,153 @@
   overflow: hidden;
 }
 
+/* Dock "apps" tab: MiniApps created in this conversation. */
+.sessionAppsList {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+}
+
+.sessionAppsRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--fn-color-brand-border);
+  border-radius: 8px;
+  background: var(--fn-bg-elevated);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--fn-transition-fast, 0.15s ease),
+    background var(--fn-transition-fast, 0.15s ease);
+
+  &:hover {
+    border-color: var(--fn-color-brand);
+    background: var(--fn-color-brand-bg);
+  }
+}
+
+.sessionAppThumb,
+.sessionAppThumbEmpty {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+}
+
+.sessionAppThumb {
+  object-fit: cover;
+}
+
+.sessionAppThumbEmpty {
+  display: grid;
+  place-items: center;
+  color: var(--fn-color-brand);
+  background: var(--fn-color-brand-bg);
+}
+
+.sessionAppsRowMain {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sessionAppsRowMeta {
+  font-size: 12px;
+}
+
+.sessionAppsRowChevron {
+  flex: none;
+  color: var(--fn-text-tertiary);
+}
+
+.sessionAppsEmpty {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  padding: 24px;
+}
+
+.sessionAppsOpen {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sessionAppsBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--fn-color-brand-border);
+}
+
+.sessionAppsInfoBtn,
+.sessionAppsRefreshBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--fn-color-brand-border);
+  border-radius: 50%;
+  cursor: pointer;
+  transition:
+    color var(--fn-transition-fast, 0.15s ease),
+    border-color var(--fn-transition-fast, 0.15s ease),
+    background var(--fn-transition-fast, 0.15s ease);
+
+  &:focus-visible {
+    outline: none;
+  }
+}
+
+/* Brand-tinted target: the info entry should stand out from the flat bar. */
+.sessionAppsInfoBtn {
+  color: var(--fn-color-brand);
+  background: var(--fn-color-brand-bg);
+
+  &:hover,
+  &:focus-visible {
+    color: #fff;
+    border-color: var(--fn-color-brand);
+    background: var(--fn-color-brand);
+  }
+}
+
+.sessionAppsRefreshBtn {
+  color: var(--fn-text-secondary);
+  background: var(--fn-bg-elevated);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--fn-color-brand);
+    border-color: var(--fn-color-brand);
+    background: var(--fn-color-brand-bg);
+  }
+}
+
+.sessionAppsFrame {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #fff;
+}
+
 .dockTerminalLoading {
   flex: 1;
   min-height: 0;
@@ -293,6 +440,18 @@
     width: 100% !important;
     max-width: 100% !important;
     box-sizing: border-box;
+  }
+}
+
+.dockToolUiBodyApp {
+  padding: 0;
+  display: flex;
+  overflow: hidden;
+
+  > * {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
   }
 }
 

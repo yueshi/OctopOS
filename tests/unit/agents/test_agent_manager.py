@@ -18,7 +18,9 @@ import pytest
 
 from octop.config import OctopConfig
 from octop.i18n.domains.agents import NO_MODELS_CONFIGURED, format_agent_start_error
-from octop.infra.agents.manager import AgentManager, _memory_extract_settings
+from octop.infra.agents.manager import AgentManager, _memory_extract_settings, is_state_replay_chunk
+from octop.infra.apps.prompt import light_app_system_prompt
+from octop.infra.apps.tools import APP_TOOL_NAMES
 from octop.infra.backend.resolver import default_agent_backend_spec
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
@@ -262,6 +264,22 @@ def test_apply_team_host_config_forces_async_ask_agent(manager: AgentManager) ->
     if hasattr(out, "todos_enabled"):
         assert out.todos_enabled is False
     assert "Host dispatch" in (out.system_prompt or "") or "主持人调度" in (out.system_prompt or "")
+
+
+def test_apply_team_host_config_registers_ask_creator_interrupt(
+    manager: AgentManager,
+) -> None:
+    """ask_creator rides the interrupt channel respond-only, always on for hosts."""
+    from dataclasses import replace as dc_replace
+
+    from octop_harness.config import HarnessAgentConfig
+
+    manager._teams.member_ids = MagicMock(return_value=["mem-a"])  # type: ignore[method-assign]
+    cfg = HarnessAgentConfig(workspace_dir=manager.paths.ensure_agent_workspace("host"))
+    out = manager._apply_team_host_config(cfg, dc_replace(_row(agent_id="host"), kind="team"))
+    entry = (getattr(out, "interrupt_on", None) or {}).get("ask_creator")
+    assert entry is not None
+    assert entry["allowed_decisions"] == ["respond"]
 
 
 def test_apply_expert_config_forces_sync_ask_agent(manager: AgentManager) -> None:
@@ -995,18 +1013,107 @@ def test_build_harness_config_includes_cronjob_tools_when_cron_manager_set(
         "cronjob_run_now",
         "search_knowledge",
         "octop_api",
+        "app_inspect_file",
+        "app_propose_plan",
+        "app_get_plan",
+        "app_cancel_plan",
+        "app_list",
+        "app_list_bindings",
+        "app_add_service",
+        "app_list_services",
+        "app_remove_service",
+        "app_open",
+        "app_share_link",
+        "app_create",
+        "app_create_from_template",
+        "app_add_table",
+        "app_update_schema",
+        "app_alter_schema",
+        "app_set_table_visibility",
+        "app_set_capabilities",
+        "app_write_html",
+        "app_read_data",
+        "app_append_row",
+        "app_update_row",
+        "app_delete_row",
+        "app_import_rows",
+        "app_save_asset",
+        "app_set_preview",
+        "app_integration_list",
+        "app_integration_health",
+        "app_integration_trace",
+        "app_integration_create_ingress",
+        "app_integration_update_ingress",
+        "app_integration_delete_ingress",
+        "app_integration_test_ingress",
+        "app_integration_create_webhook",
+        "app_integration_update_webhook",
+        "app_integration_delete_webhook",
+        "app_integration_test_webhook",
+        "app_delete",
+        "app_run_task",
+        "app_get_task",
+        "app_list_tasks",
+        "app_cancel_task",
     }
 
 
 def test_build_harness_config_includes_search_knowledge_without_cron(
     manager: AgentManager,
 ) -> None:
+    from octop.infra.agents.middleware.channel_context import ChannelContextMiddleware
     from octop.infra.knowledge.hint import KnowledgeSearchHintMiddleware
 
     cfg = manager._build_harness_config(_row(agent_id="AGT001"))
     assert cfg.tools is not None
-    assert {t.name for t in cfg.tools} == {"search_knowledge", "octop_api"}
+    assert {t.name for t in cfg.tools} == {
+        "search_knowledge",
+        "octop_api",
+        "app_inspect_file",
+        "app_propose_plan",
+        "app_get_plan",
+        "app_cancel_plan",
+        "app_list",
+        "app_list_bindings",
+        "app_add_service",
+        "app_list_services",
+        "app_remove_service",
+        "app_open",
+        "app_share_link",
+        "app_create",
+        "app_create_from_template",
+        "app_add_table",
+        "app_update_schema",
+        "app_alter_schema",
+        "app_set_table_visibility",
+        "app_set_capabilities",
+        "app_write_html",
+        "app_read_data",
+        "app_append_row",
+        "app_update_row",
+        "app_delete_row",
+        "app_import_rows",
+        "app_save_asset",
+        "app_set_preview",
+        "app_integration_list",
+        "app_integration_health",
+        "app_integration_trace",
+        "app_integration_create_ingress",
+        "app_integration_update_ingress",
+        "app_integration_delete_ingress",
+        "app_integration_test_ingress",
+        "app_integration_create_webhook",
+        "app_integration_update_webhook",
+        "app_integration_delete_webhook",
+        "app_integration_test_webhook",
+        "app_delete",
+        "app_run_task",
+        "app_get_task",
+        "app_list_tasks",
+        "app_cancel_task",
+    }
     assert any(isinstance(item, KnowledgeSearchHintMiddleware) for item in (cfg.middleware or []))
+    assert any(isinstance(item, ChannelContextMiddleware) for item in (cfg.middleware or []))
 
 
 def test_build_harness_config_keeps_opt_in_skills_off(manager: AgentManager) -> None:
@@ -1242,7 +1349,66 @@ def test_build_harness_config_keeps_system_prompt_after_bootstrap(
         config_json=json.dumps({"backend": _fs_backend(ws)}),
     )
     cfg = manager._build_harness_config(row)
+    # The light-app rules are appended to the persona, not swapped for it.
+    assert cfg.system_prompt is not None
+    assert cfg.system_prompt.startswith("MBTI persona prompt")
+    assert light_app_system_prompt("zh") in cfg.system_prompt
+
+
+def test_build_harness_config_adds_light_app_prompt_for_bootstrapped_agent(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    agent_id = "AGT_APPS"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        config_json=json.dumps({"backend": _fs_backend(ws)}),
+    )
+    cfg = manager._build_harness_config(row)
+    assert cfg.system_prompt is not None
+    assert "octopApp" in cfg.system_prompt
+
+
+def test_build_harness_config_skips_light_app_prompt_when_app_tools_disabled(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    agent_id = "AGT_NOAPP"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        system_prompt="MBTI persona prompt",
+        config_json=json.dumps(
+            {"backend": _fs_backend(ws), "tools_disabled": list(APP_TOOL_NAMES)},
+        ),
+    )
+    cfg = manager._build_harness_config(row)
     assert cfg.system_prompt == "MBTI persona prompt"
+
+
+def test_build_harness_config_keeps_light_app_prompt_when_one_app_tool_disabled(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    agent_id = "AGT_PART"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        system_prompt="MBTI persona prompt",
+        config_json=json.dumps(
+            {"backend": _fs_backend(ws), "tools_disabled": ["app_delete"]},
+        ),
+    )
+    cfg = manager._build_harness_config(row)
+    assert cfg.system_prompt is not None
+    assert light_app_system_prompt("zh") in cfg.system_prompt
 
 
 def test_bootstrap_complete_defers_graph_refresh(manager: AgentManager) -> None:
@@ -1451,6 +1617,110 @@ async def test_stream_applies_bootstrap_refresh_after_turn(manager: AgentManager
     assert chunks == [{"type": "token", "content": "hi"}]
     agent._init_graph.assert_called_once()
     assert agent_id not in manager._bootstrap_graph_refresh_pending
+
+
+@pytest.mark.parametrize(
+    ("chunk", "expected"),
+    [
+        (
+            {"type": "token", "content": "old", "node": "PatchToolCallsMiddleware.before_agent"},
+            True,
+        ),
+        (
+            {"type": "reasoning", "content": "old", "node": "PIIMiddleware[api_key].after_model"},
+            True,
+        ),
+        (
+            {
+                "type": "usage",
+                "usage": {"input_tokens": 10},
+                "node": "SummarizationMiddleware.before_model",
+            },
+            True,
+        ),
+        (
+            {
+                "type": "tool_result",
+                "messages": [],
+                "node": "PatchToolCallsMiddleware.before_agent",
+            },
+            True,
+        ),
+        ({"type": "token", "content": "new", "node": "model"}, False),
+        ({"type": "tool_result", "messages": [], "node": "tools"}, False),
+        (
+            {
+                "type": "tool_result",
+                "messages": [],
+                "node": "HumanInTheLoopMiddleware.wrap_tool_call",
+            },
+            False,
+        ),
+        ({"type": "state_update", "node": "PatchToolCallsMiddleware.before_agent"}, False),
+        ({"type": "token", "content": "x"}, False),
+        ("not-a-dict", False),
+    ],
+)
+def test_is_state_replay_chunk(chunk: Any, expected: bool) -> None:
+    assert is_state_replay_chunk(chunk) is expected
+
+
+@pytest.mark.asyncio
+async def test_stream_drops_state_replay_chunks(manager: AgentManager) -> None:
+    agent_id = "AGT_REPLAY"
+    harness_manager = MagicMock()
+    replay = {
+        "type": "token",
+        "content": "old answer",
+        "node": "PatchToolCallsMiddleware.before_agent",
+    }
+    real = {"type": "token", "content": "new answer", "node": "model"}
+    replay_usage = {
+        "type": "usage",
+        "usage": {"input_tokens": 10},
+        "node": "PatchToolCallsMiddleware.before_agent",
+    }
+    replay_tool = {
+        "type": "tool_result",
+        "messages": [],
+        "node": "PatchToolCallsMiddleware.before_agent",
+    }
+    done = {"type": "done"}
+
+    async def fake_stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        for chunk in (replay, real, replay_usage, replay_tool, done):
+            yield chunk
+
+    harness_manager.stream = fake_stream
+    manager._harness_manager = harness_manager
+
+    chunks = [chunk async for chunk in manager.stream(agent_id, {"thread_id": "thr-replay"})]
+
+    assert chunks == [real, done]
+
+
+@pytest.mark.asyncio
+async def test_resume_hitl_drops_state_replay_chunks(manager: AgentManager) -> None:
+    agent_id = "AGT_REPLAY"
+    harness_manager = MagicMock()
+    replay = {
+        "type": "token",
+        "content": "old answer",
+        "node": "PatchToolCallsMiddleware.before_agent",
+    }
+    real = {"type": "token", "content": "new answer", "node": "model"}
+    done = {"type": "done"}
+
+    async def fake_resume(*_args: Any, **_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        for chunk in (replay, real, done):
+            yield chunk
+
+    harness_manager.resume_hitl = fake_resume
+    manager._harness_manager = harness_manager
+
+    chunks = [chunk async for chunk in manager.resume_hitl(agent_id, "thr-replay", [])]
+
+    assert chunks == [real, done]
 
 
 @pytest.mark.asyncio
@@ -1818,11 +2088,74 @@ def test_build_harness_config_keeps_fs_permissions_for_local_shell_guard(
     assert not any(isinstance(item, FilesystemGuardMiddleware) for item in (cfg.middleware or []))
 
 
+def test_build_harness_config_denies_app_dir_writes(manager: AgentManager) -> None:
+    from octop_harness.middleware.filesystem_guard import filesystem_guard_block_reason
+
+    cfg = manager._build_harness_config(
+        _row(config_json=json.dumps({"backend": {"type": "local_shell", "virtual_mode": True}})),
+    )
+    assert cfg.permissions
+    assert filesystem_guard_block_reason(
+        cfg.permissions,
+        tool_name="write_file",
+        params={"file_path": "apps/app_abc123/app.html"},
+    )
+    assert (
+        filesystem_guard_block_reason(
+            cfg.permissions,
+            tool_name="read_file",
+            params={"file_path": "apps/app_abc123/app.html"},
+        )
+        is None
+    )
+
+
 def test_build_harness_config_without_default_model(manager: AgentManager) -> None:
     cfg = manager._build_harness_config(_row())
     assert cfg.name == "agent_01AGENT"
     assert cfg.system_prompt is None
     assert cfg.backend == _expected_default_backend(manager, "01AGENT")
+
+
+def test_build_harness_config_conditionally_requests_app_approval(
+    manager: AgentManager,
+) -> None:
+    cfg = manager._build_harness_config(_row())
+    assert cfg.interrupt_on is not None
+    # Share links are owner/admin checked and audited by the tool; the
+    # channel-bound personal link must not require a second approval.
+    assert "app_share_link" not in cfg.interrupt_on
+
+    def when(tool_name: str, args: dict[str, object]) -> bool:
+        predicate = cfg.interrupt_on[tool_name].get("when")
+        assert callable(predicate)
+        return bool(predicate(SimpleNamespace(tool_call={"name": tool_name, "args": args})))
+
+    assert when("app_set_table_visibility", {"app_id": "app_1", "public": False}) is False
+    assert when("app_set_table_visibility", {"app_id": "app_1", "public": True}) is True
+    assert (
+        when(
+            "app_integration_update_webhook",
+            {"app_id": "app_1", "webhook_id": "wh_1", "enabled": False},
+        )
+        is False
+    )
+    assert (
+        when(
+            "app_integration_update_webhook",
+            {"app_id": "app_1", "webhook_id": "wh_1", "enabled": True},
+        )
+        is True
+    )
+
+    # Owner-reversible or non-mutating tools leave the forced HITL tier.
+    for name in (
+        "app_set_capabilities",
+        "app_integration_delete_ingress",
+        "app_integration_delete_webhook",
+        "app_integration_test_webhook",
+    ):
+        assert name not in cfg.interrupt_on
 
 
 @pytest.mark.asyncio
@@ -3408,3 +3741,123 @@ async def test_restore_respects_runtime_capability_and_expert_scope(
     finally:
         for row in rows:
             await manager.stop(row.agent_id)
+
+
+@pytest.mark.asyncio
+async def test_delete_refuses_while_the_agent_owns_light_apps(manager: AgentManager) -> None:
+    agent_id = "AGT_APPS"
+    manager._repos.agent_repo.create(agent_id=agent_id, user_id=None, name="apps")
+    owner_id = manager._repos.user_repo.create(username="app-owner", password_hash="h", role="user")
+    manager._repos.light_app_repo.create(
+        app_id="app_ABC123",
+        agent_id=agent_id,
+        owner_user_id=owner_id,
+        name="Tracker",
+        description="",
+    )
+    harness_manager = MagicMock()
+    harness_manager.aremove_agent = AsyncMock()
+    manager._harness_manager = harness_manager
+
+    with pytest.raises(OctopError) as exc:
+        await manager.delete(agent_id)
+    assert exc.value.code is ErrorCode.AGENT_HAS_APPS
+    assert exc.value.details["count"] == 1
+    assert manager.get_row(agent_id) is not None
+
+    # Forcing the delete goes through.
+    await manager.delete(agent_id, force=True)
+    assert manager.get_row(agent_id) is None
+
+
+def test_build_harness_config_applies_app_tool_risk_limit(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    from octop.infra.apps.tool_policy import APP_TOOL_RISKS, RISK_READ
+
+    agent_id = "AGT_READONLY_APPS"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    (ws / ".bootstrapped").write_text("", encoding="utf-8")
+    row = replace(
+        _row(agent_id=agent_id),
+        config_json=json.dumps(
+            {
+                "backend": _fs_backend(ws),
+                "app_tool_max_risk": "read",
+            }
+        ),
+    )
+    cfg = manager._build_harness_config(row)
+    assert cfg.tools is not None
+    app_tools = [tool for tool in cfg.tools if tool.name in APP_TOOL_RISKS]
+    assert app_tools
+    assert all(APP_TOOL_RISKS[tool.name] == RISK_READ for tool in app_tools)
+    assert "app_append_row" not in {tool.name for tool in app_tools}
+
+
+def test_hitl_resume_context_restores_weixin_session(manager: AgentManager) -> None:
+    user_id = manager._repos.user_repo.create(username="bound", password_hash="h", role="user")
+    agent_id = "AGT_BOUND"
+    manager._repos.agent_repo.create(agent_id=agent_id, user_id=user_id, name="bound-bot")
+    channel_id = "CH_BOUND"
+    manager._repos.channel_repo.create(
+        channel_id=channel_id,
+        agent_id=agent_id,
+        user_id=user_id,
+        kind="weixin",
+        name="weixin",
+        config_json=json.dumps({}),
+    )
+    session_key = f"{agent_id}:weixin:wx-bound:dm"
+    manager._repos.session_repo.upsert(
+        session_key=session_key,
+        agent_id=agent_id,
+        user_id=user_id,
+        channel_type="weixin",
+        chat_type="dm",
+        thread_id="thr_bound",
+        channel_subject_id="wx-bound",
+        channel_chat_type="dm",
+        channel_id=channel_id,
+    )
+    manager._repos.hitl_repo.create(
+        session_key=session_key,
+        thread_id="thr_bound",
+        kind="approval",
+        payload={"channel_type": "weixin", "user_id": user_id},
+    )
+
+    context = manager._hitl_resume_context("thr_bound")
+
+    assert context == {
+        "source": f"weixin/{channel_id}",
+        "session_key": session_key,
+        "chat_type": "dm",
+        "identity_verified": False,
+        "owner_verified": False,
+        "sender_user_id": None,
+        "sender_id": "wx-bound",
+        "account_key": channel_id,
+    }
+
+    # A /bind-verified owner keeps the flag across HITL resume.
+    bound = manager._repos.channel_identity_repo.bind(
+        channel_type="weixin",
+        sender_id="wx-bound",
+        user_id=user_id,
+    )
+    assert bound is not None
+    context = manager._hitl_resume_context("thr_bound")
+    assert context["identity_verified"] is True
+    assert context["owner_verified"] is True
+    assert context["sender_user_id"] == user_id
+
+    # An approval by a different user must not inherit the owner's identity.
+    context = manager._hitl_resume_context("thr_bound", acting_user_id=user_id + 1)
+    assert context["identity_verified"] is False
+    assert context["owner_verified"] is False
+    # An admin approval from the dashboard is a trusted source, so the IM
+    # tool gate does not block the tool that was approved.
+    assert context["source"] == f"dashboard/{user_id + 1}"

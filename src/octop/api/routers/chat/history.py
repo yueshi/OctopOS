@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from octop.api.common.agent import agent_is_shared, require_agent_row
-from octop.api.common.agent_workspace import resolve_agent_workspace_dir
+from octop.api.common.agent_workspace import (
+    agent_facing_workspace_dir,
+)
 from octop.api.deps import current_user, get_server
 from octop.api.routers.chat.models import ForkThreadBody, RebindSessionBody, RenameThreadBody
 from octop.api.routers.chat.serialize import (
@@ -20,17 +21,17 @@ from octop.api.routers.chat.serialize import (
     _clamp_history_limit,
     _load_projected_thread_messages,
 )
-from octop.i18n import error_message
+from octop.i18n import error_message, tr
 from octop.infra.agents.security.hitl_session import parse_hitl_session_policy
 from octop.infra.agents.threads.artifact import thread_artifacts_payload
 from octop.infra.agents.threads.context_breakdown import SEGMENT_KEYS, compute_context_breakdown
 from octop.infra.agents.threads.fork import fork_dashboard_thread
-from octop.infra.agents.workspace.dir import agent_facing_workspace_dir_from_config
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.hitl.coordinator import pending_hitl_payload
 from octop.infra.gateway.threads import ThreadRegistry, thread_row_has_messages, thread_visible_to
 from octop.infra.history.trajectory.service import TrajectoryService
-from octop.infra.utils.locale import resolve_request_locale
+from octop.infra.notifications import create_notification
+from octop.infra.utils.locale import resolve_request_locale, resolve_user_locale
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -183,16 +184,6 @@ def _history_migration_payload(server: Any, *, agent_id: str, user_id: int) -> d
     }
 
 
-def _agent_facing_workspace_dir(server: Any, agent_id: str) -> Path:
-    """Agent-visible workspace_dir for artifact path joins (not host root_dir map)."""
-    registry = getattr(getattr(server, "app_runtime", None), "agent_registry", None)
-    if registry is not None and hasattr(registry, "get_config"):
-        facing = agent_facing_workspace_dir_from_config(registry.get_config(agent_id))
-        if facing:
-            return Path(facing)
-    return resolve_agent_workspace_dir(server, agent_id)
-
-
 def _require_thread(
     server: Any,
     agent_id: str,
@@ -220,6 +211,11 @@ def _require_thread(
     return row
 
 
+def _thread_channel_chat_type(session_key: str) -> str:
+    parts = str(session_key or "").split(":", 3)
+    return parts[3] if len(parts) == 4 and parts[3] else "dm"
+
+
 @router.get("/agents/{agent_id}/threads", summary="List threads")
 async def list_threads(
     agent_id: str,
@@ -242,7 +238,7 @@ async def list_threads(
     bound = thread_registry.get_bound_thread_id(
         ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=effective_uid)
     )
-    workspace_dir = _agent_facing_workspace_dir(server, agent_id)
+    workspace_dir = agent_facing_workspace_dir(server, agent_id)
     hub = server.app_runtime.gateway.ws_hub
     hitl_store = server.app_runtime.gateway.processor.hitl_coordinator.store
     awaiting_ids = hitl_store.pending_thread_ids(agent_id=agent_id, user_id=effective_uid)
@@ -270,6 +266,7 @@ async def list_threads(
             "thread_id": r.thread_id,
             "title": r.title,
             "channel_type": r.channel_type,
+            "channel_chat_type": _thread_channel_chat_type(r.session_key),
             "session_key": r.session_key,
             "last_active": r.last_active,
             "created_at": r.created_at,
@@ -515,7 +512,33 @@ async def get_thread_history(
         agent_id=agent_id,
         user_id=None if row.contributed else effective_uid,
     )
-    workspace_dir = _agent_facing_workspace_dir(server, agent_id)
+    if hitl_pending and as_user is None and server.services is not None:
+        # The pause itself lives in the harness store; mirror it into the
+        # durable notification inbox so a reload does not lose the prompt.
+        pending_id = str(hitl_pending.get("pending_id") or "")
+        if pending_id:
+            try:
+                agent_row = server.services.agent_repo.get(agent_id)
+                raw_name = getattr(agent_row, "name", None) if agent_row is not None else None
+                agent_name = (
+                    str(raw_name) if isinstance(raw_name, str) and raw_name.strip() else agent_id
+                )
+                locale = resolve_user_locale(
+                    user_repo=server.services.user_repo,
+                    user_id=user.id,
+                )
+                await create_notification(
+                    server.services.notification_repo,
+                    user_id=user.id,
+                    kind="approval",
+                    title=tr("notifications.hitl.title", locale),
+                    body=tr("notifications.hitl.body", locale, name=agent_name),
+                    path=f"/chat/{agent_id}/{thread_id}",
+                    dedupe_key=f"approval:{pending_id}",
+                )
+            except Exception:  # noqa: BLE001 - history must still render
+                logger.warning("failed to persist HITL notification", exc_info=True)
+    workspace_dir = agent_facing_workspace_dir(server, agent_id)
     return {
         "thread_id": thread_id,
         "messages": messages,

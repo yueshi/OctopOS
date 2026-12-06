@@ -56,7 +56,8 @@ admin can clear the lockout with `POST /api/users/{id}/unlock-login`.
 
 `/api/docs`, `/api/openapi.json`, `/api/health`, `/api/setup/*`,
 `/api/auth/login`, `/api/auth/captcha`, `/api/auth/oidc/status`, `/api/auth/oidc/start`,
-`/api/auth/oidc/callback`, `/api/auth/oidc/exchange`, `/api/auth/oauth/status`,
+`/api/auth/oidc/callback`, `/api/auth/oidc/exchange`,
+`/api/auth/app-access/preview`, `/api/auth/app-access/exchange`, `/api/auth/oauth/status`,
 `/api/auth/oauth/start`, `/api/auth/oauth/callback`, `/api/auth/oauth/exchange`,
 `/api/auth/ldap/status`, `/api/auth/passkey/status`,
 `/api/connectors/oauth/callback`, and `/api/internal/mcp/*`. All other routes are JWT-gated by
@@ -87,7 +88,7 @@ process starts. `GET /api/envs` redacts `OCTOP_CAPTCHA_SECRET` as
 If you serve the dashboard behind a CSP, allow
 `challenges.cloudflare.com`; `js.hcaptcha.com`, `newassets.hcaptcha.com`,
 `api.hcaptcha.com`; `www.google.com`, `www.gstatic.com`;
-`turing.captcha.qcloud.com`, `captcha.qq.com`, `ssl.captcha.qq.com`. Octop
+`turing.captcha.qcloud.com`, `captcha.qq.com`, `ssl.captcha.qq.com`. OctopOS
 does not set these headers itself.
 
 ## Setup & auth
@@ -103,11 +104,17 @@ does not set these headers itself.
 | `POST`   | `/setup/test-provider` | public | Ping a provider draft (kind/base_url/api_key/model) |
 | `POST`   | `/setup/finish` | public | Finalise setup and unlock the rest of the API |
 | `GET`    | `/auth/captcha` | public | `{provider, site_key?}` for the login widget; 503 while setup is required |
-| `POST`   | `/auth/login` | public | body `{username, password, captcha_token?}` (`username` may be email) → `{access_token, role, user, ...}`. When no local password matches, the credentials are retried against the configured LDAP directory; a first directory login provisions an Octop account (unless `auto_provision` is off) and derives the role from `admin_groups` |
+| `POST`   | `/auth/login` | public | body `{username, password, captcha_token?}` (`username` may be email) → `{access_token, role, user, ...}`. When no local password matches, the credentials are retried against the configured LDAP directory; a first directory login provisions an OctopOS account (unless `auto_provision` is off) and derives the role from `admin_groups` |
 | `GET`    | `/auth/oidc/status` | public | OIDC login availability and provider display name |
 | `POST`   | `/auth/oidc/start` | public | body `{redirect_after?}` → identity-provider authorization URL |
 | `GET`    | `/auth/oidc/callback` | public | Identity-provider callback; redirects to dashboard login completion |
 | `POST`   | `/auth/oidc/exchange` | public | body `{code}` → same JWT response as `/auth/login` |
+| `POST`   | `/auth/app-access/preview` | public | body `{code}` → `{app_id, app_name, username, display_name, expires_at}`; read-only, does not consume |
+| `POST`   | `/auth/app-access/exchange` | public | body `{code}` → app-scoped JWT (`scope: "app"`, `app_id`, 2h TTL) plus `redirect`; guest links also return `guest_token` / `refresh_token`. Consumes the one-time MiniApp access link. Only this app's routes and read-only bootstrap endpoints are allowed. The redirect opens the MiniApp full-screen runtime (no dashboard shell) |
+| `POST`   | `/auth/channel-bindings/code` | user | Mint a one-time IM bind code (5 min) to send as `/bind <code>` in a private chat |
+| `GET`    | `/auth/channel-bindings` | user | `{identities: [{channel_type, account_key, subject_id, verified_at}]}` bound to this account |
+| `DELETE` | `/auth/channel-bindings` | user | Query `channel_type`, `subject_id`, optional `account_key` → `204`; only removes bindings owned by the caller |
+| `POST`   | `/apps/{app_id}/link-code` | app or platform token | Mint a 5-minute one-time `/link <code>` handshake code for this app; requires active app membership |
 | `GET`    | `/auth/oidc/config` | admin | OIDC provider configuration and callback URL; client secret is omitted |
 | `PUT`    | `/auth/oidc/config` | admin | Write OIDC provider configuration; `client_secret` is write-only |
 | `POST`   | `/auth/oidc/config/test` | admin | Verify configured discovery metadata and JWKS endpoint |
@@ -196,7 +203,7 @@ and `allow_download` still apply to users who can already view the package.
 
 | Path | Auth | Notes |
 |------|------|-------|
-| `WS /agents/{id}/chat/ws?token=<jwt>` | owner | Primary dashboard turn endpoint. Send `{"type":"user_turn", ...}` frames (optional `hitl_policy` is a thread-scoped tool-approval bypass); server replies with harness stream chunks ending in `{"type":"done"}` or `{"type":"error","message":"..."}`. `{"type":"ping"}` → `{"type":"pong"}`. `{"type":"subscribe","thread_id"}` → `{"type":"turn_status","thread_id","active"}` plus a `steer.queue_snapshot` baseline (attach to an in-flight turn without cancelling on disconnect). `{"type":"cancel","thread_id"}` stops the active turn and discards its queued steers (explicit stop; disconnect alone does **not** cancel). See [Mid-turn steering](#mid-turn-steering) for steer frames. |
+| `WS /agents/{id}/chat/ws?token=<jwt>` | owner | Primary dashboard turn endpoint. Send `{"type":"user_turn", ...}` frames (optional `hitl_policy` is a thread-scoped tool-approval bypass; optional `reply_via: "im" | "web"` defaults to `web` — `im` routes a Web turn on an IM DM thread through that IM channel and sends only the assistant reply to IM; if that IM session is already busy the server first sends `{"type":"turn.queued","turn_id","thread_id","agent_id","channel_type"}`); server replies with harness stream chunks ending in `{"type":"done"}` or `{"type":"error","message":"..."}`. `{"type":"ping"}` → `{"type":"pong"}`. `{"type":"subscribe","thread_id"}` → `{"type":"turn_status","thread_id","active"}` plus a `steer.queue_snapshot` baseline (attach to an in-flight turn without cancelling on disconnect). `{"type":"cancel","thread_id","turn_id"?}` stops the active turn and discards its queued steers (explicit stop; disconnect alone does **not** cancel). For a queued `turn.queued` bridge turn, include its returned `turn_id` so the queued turn is dropped before it starts. See [Mid-turn steering](#mid-turn-steering) for steer frames. |
 | `GET /agents/{id}/chat/welcome` | agent access | `{welcome_message, quick_prompts, task_examples}`; `task_examples` is `null` when the workspace field is absent |
 | `POST /text/assist` | JWT | Unified polish/generate: body `{kind, text?, context?, locale?, default_model?, agent_id?}` → `{text}`. Form kinds require `context.name`; `chat.prompt` requires `text`. Model defaults to automatic routing. |
 | `POST /agents/{id}/chat/polish` | owner | **Deprecated** compat alias for `POST /text/assist` with `kind=chat.prompt` |
@@ -401,6 +408,194 @@ Bundled experts live in `src/octop/infra/agents/experts/library/`
 (en/zh divisions); the catalog is locale-aware via
 `Accept-Language` / user preference.
 
+## Goals & deliverables (experts and teams)
+
+Both expert and team hosts use the same goal ledger (the owning agent id is the
+goal's `team_id`) plus optional deliverables. Deliverables are preset by the
+creator and later carry the actual workspace file, link, or text artifact.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET` | `/agents/{agent_id}/goals` | owner | goals + deliverables; `?status=` |
+| `POST` | `/agents/{agent_id}/goals` | owner | body `{title, description?, success_criteria?, deliverables?}`; archives the previous active goal |
+| `PATCH` | `/agents/{agent_id}/goals/{goal_id}` | owner | update title / description / success_criteria |
+| `POST` | `/agents/{agent_id}/goals/{goal_id}/deliverables` | owner | add an expected deliverable |
+| `PATCH` | `/agents/{agent_id}/goals/{goal_id}/deliverables/{deliverable_id}` | owner | status (`pending/produced`) + artifact (`file/link/text`) |
+| `DELETE` | `/agents/{agent_id}/goals/{goal_id}/deliverables/{deliverable_id}` | owner | remove a deliverable |
+
+Team hosts can also update deliverables from the conversation with the
+`deliverable_update` tool. Expert goals are user-facing tracking; team goals
+also update `team_runtime`/`team_events` and are visible to the decision unit.
+
+## Expert teams — board & drive
+
+Team hosts keep a goal/task board (design:
+`docs/team-autopilot-design.html`, runtime v2: `docs/team-drive-v2.md`).
+All routes below are team-owner only. The autopilot loop is authoritative in
+`team_runtime`; legacy `cron_jobs.meta.kind = "team_drive"` rows are migrated
+into it at boot and then removed.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET`    | `/teams/{team_id}/goals` | owner | goals, newest first; `?status=` filter |
+| `POST`   | `/teams/{team_id}/goals` | owner | body `{title, description?, success_criteria?}` → active goal; the previous active goal is archived (one north star per team) |
+| `GET`    | `/teams/{team_id}/tasks` | owner | board tasks; `?status=` / `?goal_id=` filters |
+| `PATCH`  | `/teams/{team_id}/tasks/{task_id}` | owner | CAS update: body `{status?, priority?, due_at?, expected_version}`; stale `expected_version` → `409 TEAM_TASK_CONFLICT`, illegal transition → `400 TEAM_TASK_INVALID_TRANSITION` |
+| `GET`    | `/teams/{team_id}/runtime` | owner | runtime status/mode, active goal/decision, heartbeat, budget counters, open waits |
+| `POST`   | `/teams/{team_id}/drive/start` | owner | body `{heartbeat_interval_sec?, trigger?}`; sets `mode=autopilot`, `status=running`, drops legacy drive crons, kicks the first decision when there is work |
+| `POST`   | `/teams/{team_id}/drive/pause` | owner | body `{reason?}` → `paused_user`; timers are deferred, in-flight work is kept |
+| `POST`   | `/teams/{team_id}/drive/resume` | owner | reactivates deferred waits and kicks one decision |
+| `POST`   | `/teams/{team_id}/drive/finish` | owner | marks the active goal `done`, `status=finishing`; no new decisions/dispatches |
+| `POST`   | `/teams/{team_id}/drive/stop` | owner | kill switch — removes legacy drive cron rows, drains queued dispatches, cancels open tasks and waits; idempotent |
+| `GET`    | `/teams/{team_id}/decisions` | owner | decision audit, newest first; `?limit=` |
+| `GET`    | `/teams/{team_id}/waits` | owner | wait ledger; `?status=` / `?limit=` |
+| `POST`   | `/teams/{team_id}/waits/{wait_id}/resolve` | owner | body `{status: "approved"\|"rejected", note?}`; settles a decision-level approval wait and resumes/blocks its task. Member HITL pauses (`external_ref` set) must be resolved in their conversation card → `409 TEAM_WAIT_CONFLICT` |
+
+Plan-level `wait_approval` rows are what the resolve route settles; they have
+no `external_ref`. A wait with `external_ref` is a paused member's HITL card —
+answer it in that conversation (dashboard or IM) so the member graph can
+resume. Pending plan approvals are listed by `GET /teams/{id}/runtime`
+(`open_waits[]`) and rendered in the board's approval bar.
+
+The host agent mutates the same board through built-in tools
+(`goal_set` / `task_create` / `task_update` / `task_list`,
+`drive_enable` / `drive_disable` / `drive_list`), so the server-side
+state machine guards both writers. With the phase-3 runtime attached,
+`drive_enable` starts/updates `team_runtime` instead of creating a cron job.
+
+### Board events (notifications WS)
+
+The dashboard notifications socket (`WS /notifications/ws?token=<jwt>`,
+same `ping`/`pong` protocol as chat) carries, among others:
+
+- `{"type":"team.task.updated","team_id","task_id","status","version"}` —
+  pushed to the team creator whenever a board write lands (host tool,
+  dashboard PATCH, plan application or dispatch). The payload is minimal;
+  clients refetch the board.
+- `{"type":"team.goal.updated","team_id","goal_id","status"}` — active goal
+  changed.
+- `{"type":"team.runtime.updated","team_id","status","mode","active_decision_id"}`
+  — start/pause/resume/finish/stop or a dispatch status change.
+- `{"type":"team.decision.updated","team_id","decision_id"}` — a decision was
+  committed or failed; clients refetch `/decisions`.
+- `{"type":"team.wait.updated","team_id","wait_id","kind","status","task_id"}`
+  — wait created/settled/timed out; clients refetch `/waits` and the board.
+- `{"type":"approval_required","agent_id","team_id","thread_id","pending_id","task_id","deep_link"}`
+  — a cron-driven turn hit a HITL pause (tool approval or `ask_creator`
+  question); `deep_link` opens the paused conversation.
+
+## Notifications
+
+Durable, per-user notification inbox behind the desktop notification center.
+Approval and access-request rows survive a refresh, another tab, and a device
+switch; chat reply hints remain client-local and ephemeral.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `GET` | `/notifications?limit=50&unread_only=false` | user | Newest first; returns `{notifications, unread}` |
+| `POST` | `/notifications/{notification_id}/read` | owner | Idempotent; returns `{ok: true}` |
+| `POST` | `/notifications/read-all` | user | Returns `{updated}` |
+| `DELETE` | `/notifications` | user | Clears the caller's inbox; returns `{deleted}` |
+
+Rows are scoped to the signed-in user. `dedupe_key` is unique per user, so a
+repeated approval or access request updates the existing row instead of
+creating a duplicate. The notification socket also emits
+`{"type":"notification","notification":{...}}` after a row is persisted, and
+`notification.read` / `notification.read_all` / `notification.cleared` when one
+tab changes read state.
+
+## External events (webhooks & connector polls)
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| `POST` | `/hooks/{source_id}` | HMAC | Public webhook ingress; no JWT; webhook sources only |
+| `POST`/`GET` | `/external/sources` | user | Create a source (`webhook` / `connector_poll`); webhook secret returned once |
+| `PATCH`/`DELETE` | `/external/sources/{source_id}` | owner | Rename / enable / replace poll config / delete (cascades) |
+| `POST` | `/external/sources/{source_id}/rotate-secret` | owner | New HMAC secret for webhook sources, returned once |
+| `POST` | `/external/sources/{source_id}/poll` | owner | Queue a connector_poll run now |
+| `GET` | `/external/connector-tools` | user | Read-only tools of a connector instance (`instance_id`) |
+| `POST`/`GET` | `/external/subscriptions` | user | Fan-out rules (`expert` / `team` / `app` targets) |
+| `PATCH`/`DELETE` | `/external/subscriptions/{id}` | owner | Enable/disable, retarget, delete |
+| `GET` | `/external/events` | user | Received events (`source_id`, `limit`, `offset`) |
+| `GET` | `/external/deliveries` | user | Delivery status (`source_id`, `status`, `limit`) |
+| `POST` | `/external/deliveries/{id}/retry` | owner | Requeue a `failed` / `dead` delivery |
+
+Webhook headers:
+
+- `X-Octop-Timestamp` — Unix seconds; must be within ±300s.
+- `X-Octop-Signature` — hex HMAC-SHA256 of `"{timestamp}.{raw_body}"`; a
+  `sha256=` prefix is accepted.
+- `X-Octop-Event-Id` / `X-Octop-Event-Type` / `X-Octop-Occurred-At` — optional;
+  event type falls back to the JSON `event_type`/`type` field or
+  `external.event`. Repeating the same event id is deduplicated.
+
+Bodies are capped at 256 KiB; the event is stored before any agent work.
+Events and their deliveries are retained for 30 days. The acceptance response
+returns `deliveries` (subscriptions fanned out) and `rate_limited`
+(subscriptions skipped because their `max_per_minute` was hit).
+
+Delivery is **at-least-once**: a failed delivery is retried with backoff, and a
+consumer that already ran may be invoked again after a crash. The event
+`status` reports fan-out at ingest (`no_subscribers` / `dispatched`), not the
+final delivery outcome; use `/external/deliveries` for that. See
+[event-model.md](./event-model.md) for the per-target guarantees.
+
+`connector_poll` source config:
+
+```json
+{
+  "instance_id": "…",
+  "tool": "list_orders",
+  "args": {"limit": 20},
+  "interval_seconds": 300,
+  "event_type": "order.updated",
+  "cursor_arg": "since",
+  "cursor_path": "updated_at",
+  "items_path": "data.items",
+  "id_path": "id",
+  "summary_path": "title",
+  "occurred_at_path": "created_at"
+}
+```
+
+The tool must be in-process and read-only. `cursor_arg` is added to `args`
+from the stored cursor; `cursor_path` is the per-item field used to advance
+it. `items_path` locates the result list; an empty path accepts a top-level
+array or `items` / `data` / `records`.
+
+Subscription modes:
+
+- `expert.turn` — runs one expert turn in a dedicated `dashboard:external`
+  session with `usage_source=external_event`; stopped experts retry with
+  backoff. `coalesce_seconds` batches adjacent events into one turn.
+- `expert.notify` — dashboard/toast only; no model call.
+- `team.judge` — appends `team_events(external.event)` for an autopilot team;
+  the decision snapshot includes the event summary.
+- `team.notify` — dashboard toast only; no decision.
+- `app.refresh` — requires `mapping.source_id` (a MiniApp data source).
+- `app.import` — writes rows from `payload.records` (or `mapping.records_path`)
+  into the app table named by `mapping.table`. `mapping.columns` maps source →
+  destination. `mapping.mode` defaults to `append`; pass `"replace"` to
+  overwrite the whole table. In append mode, `mapping.upsert_key` switches to
+  upsert semantics; without it, `client_request_id` derived from the event id
+  makes retries idempotent. An empty/missing record list is rejected so an
+  event cannot wipe the table. PII-looking column values are blanked by
+  default (`include_pii` is not exposed on the event path yet); the affected
+  columns and counts are recorded in the delivery `result`.
+- `app.inbox` — appends the event to the app's inbox (`light_app_events`).
+  The page reads it with `GET /api/apps/{app_id}/events?since=` and
+  acknowledges with `POST /api/apps/{app_id}/events/ack`; the SDK exposes
+  `octopApp.events()` / `ackEvents(ids)`. Delivery also pushes an `app_event`
+  frame to the app owner, but the dashboard consumer for that frame is not
+  wired yet — polling remains the source of truth.
+- `webhook.post` — POSTs the event to a MiniApp owner's declared outbound
+  webhook. The endpoint is created with `POST /api/apps/{app_id}/webhooks`
+  (owner/admin) and the page emits with `POST /api/apps/{app_id}/events/emit`
+  behind the `events.emit` capability. Requests carry `X-Octop-Event-Id`,
+  `X-Octop-Timestamp` and `X-Octop-Signature: sha256=HMAC_SHA256(secret,
+  timestamp + "." + raw_body)`. Delivery is at-least-once; 2xx succeeds,
+  408/425/429/5xx retry, other 4xx dead-letters.
+
 ## Workspace, skills, subagents, memory, files
 
 | Method | Path | Auth | Notes |
@@ -585,9 +780,9 @@ for non-`/` paths.
 | `GET`    | `/connectors/oauth/callback` | public | OAuth redirect target |
 | `GET`    | `/connectors/oauth/pending/{state_id}` | user | poll the OAuth result |
 
-Custom MCP OAuth (streamable HTTP, public HTTPS URL only): Octop discovers the authorization
-server from the MCP URL (401 / RFC 9728 protected-resource metadata), registers a client
-dynamically (DCR), stores encrypted tokens in the custom MCP spec, and injects `Authorization:
+Custom MCP OAuth (streamable HTTP, public HTTPS URL only): OctopOS discovers the authorization
+server from the MCP URL (401 / RFC 9728 protected-resource metadata), requires dynamic client
+registration (DCR), stores encrypted tokens in the custom MCP spec, and injects `Authorization:
 Bearer` when loading tools. Loopback and LAN MCP URLs may use HTTP and do not use remote OAuth
 discovery.
 
@@ -621,9 +816,9 @@ the client drops the stored tokens, so the server asks for authorization again.
 |--------|------|------|-------|
 | `POST`/`GET`/… | `/internal/mcp/*` | public (mTLS / network-isolated) | MCP gateway used by octop-harness agents (not the dashboard) |
 
-## Octop Agent MCP Gateway
+## OctopOS Agent MCP Gateway
 
-External agents call installed Octop experts through the authenticated
+External agents call installed OctopOS experts through the authenticated
 Streamable HTTP endpoint:
 
 `POST/GET/DELETE /mcp/agents`
@@ -640,7 +835,7 @@ The server exposes three tools:
 | `resume_octop_expert` | Resume a call that stopped for tool approval or user input |
 
 `call_octop_expert` returns `thread_id`. Store this value in the external
-agent's working state. Pass it only when the next task must use the same Octop
+agent's working state. Pass it only when the next task must use the same OctopOS
 conversation. Omit it for a new task. MCP threads cannot attach to dashboard,
 CLI, or IM threads.
 
@@ -702,7 +897,7 @@ endpoint (public, mounted directly in `api/app.py`).
 | `WS`/`POST`/`GET`/… | `/agents/{aid}/terminal` | owner | AI-assisted remote PTY |
 | `GET` | `/agents/{aid}/terminal/context` | owner | recent terminal context for the AI helper |
 | `WS`/`POST`/`GET`/… | `/browser/...` | user | octop-browser sessions, live stream, record/replay |
-| `POST` | `/browser/shutdown` | user | stop the current user's Octop-managed Chrome |
+| `POST` | `/browser/shutdown` | user | stop the current user's OctopOS-managed Chrome |
 | `POST` | `/agents/{aid}/upload` | user | multipart upload → `{workspace}/inbound/` |
 | `POST` | `/agents/{aid}/files/access-urls` | user | refresh inbound media URLs (signed) |
 | `GET`  | `/agents/{aid}/files/{path}` | owner | read an inbound file |
@@ -787,4 +982,13 @@ dashboard mirrors every code under `apiErrors.*` in
 | `WORKSPACE_PATH_INVALID` | 400 | Path outside the agent's workspace |
 | `STORAGE_BACKEND_UNREACHABLE` | 502 | Remote backend connect / list failed |
 | `CONNECTOR_OAUTH_FAILED` | 400 | OAuth flow could not complete |
+| `EXTERNAL_SOURCE_NOT_FOUND` | 404 | Webhook source missing or disabled |
+| `EXTERNAL_SOURCE_INVALID` | 400 | Source name/kind invalid |
+| `EXTERNAL_SIGNATURE_INVALID` | 401 | Webhook HMAC mismatch |
+| `EXTERNAL_TIMESTAMP_INVALID` | 401 | Webhook timestamp missing or outside ±300s |
+| `EXTERNAL_PAYLOAD_TOO_LARGE` | 413 | Webhook body exceeds 256 KiB |
+| `EXTERNAL_RATE_LIMITED` | 429 | Too many webhook events for this source |
+| `EXTERNAL_SUBSCRIPTION_INVALID` | 400 | Subscription target/mode/config invalid |
+| `EXTERNAL_TARGET_INVALID` | 400 | Target missing or not writable by the source owner |
+| `EXTERNAL_EVENT_INVALID` | 400 | Event body, type or delivery retry state invalid |
 | `INTERNAL_ERROR` | 500 | Unhandled exception (logged with traceback) |

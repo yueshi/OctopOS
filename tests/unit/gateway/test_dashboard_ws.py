@@ -51,7 +51,7 @@ _STEER_PROTOCOL_TYPES = frozenset(
 
 
 def _stream_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop mid-turn steer protocol frames for legacy stream assertions."""
+    """Drop protocol frames and turn ids for legacy stream assertions."""
     out: list[dict[str, Any]] = []
     for frame in frames:
         ftype = frame.get("type")
@@ -269,6 +269,11 @@ async def test_ws_channel_streams_chunks() -> None:
     assert {"type": "done", "thread_id": "thread-1", "turn_id": turn_id} in frames
     assert frames[-1]["type"] == "turn.ended"
     assert frames[-1]["thread_id"] == "thread-1"
+    assert all(
+        frame.get("turn_id") == turn_id
+        for frame in frames
+        if frame.get("type") in ("token", "done")
+    )
     assert hub.is_turn_active("thread-1") is False
 
 

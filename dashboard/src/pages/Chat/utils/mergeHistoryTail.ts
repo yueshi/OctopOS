@@ -18,6 +18,25 @@ export function inFlightTail(current: ChatMessage[]): ChatMessage[] {
   return current.slice(idx);
 }
 
+function newestTimestamp(messages: ChatMessage[]): number {
+  let newest = 0;
+  for (const message of messages) {
+    newest = Math.max(newest, message.timestamp || 0);
+  }
+  return newest;
+}
+
+/**
+ * A genuine local turn starts with a user row newer than the fetched page.
+ * An assistant-only fragment (page reloaded mid-turn) or a cached old turn
+ * (the page window moved past it) must not be appended after server rows.
+ */
+function localTurnIsNewer(tail: ChatMessage[], loaded: ChatMessage[]): boolean {
+  const userIdx = lastUserIndex(tail);
+  if (userIdx < 0) return false;
+  return (tail[userIdx].timestamp || 0) > newestTimestamp(loaded);
+}
+
 function assistantRichness(messages: ChatMessage[]): number {
   let score = 0;
   for (const message of messages) {
@@ -51,8 +70,22 @@ function localTailRicher(local: ChatMessage[], server: ChatMessage[]): boolean {
   return toolRichness(local) > toolRichness(server);
 }
 
-/** Match local and cached turns by the persisted user message id. */
 function sameUserTurn(
+  base: ChatMessage[],
+  tail: ChatMessage[],
+): { baseUserIdx: number; tailUserIdx: number } | null {
+  const baseUserIdx = lastUserIndex(base);
+  const tailUserIdx = lastUserIndex(tail);
+  if (baseUserIdx < 0 || tailUserIdx < 0) return null;
+  if (base[baseUserIdx].id !== tail[tailUserIdx].id) return null;
+  return { baseUserIdx, tailUserIdx };
+}
+
+/**
+ * True when `base` already ends with this local turn (server persisted it
+ * under different ids). A later send of the same text is kept.
+ */
+function sameTurnAlreadyLoaded(
   base: ChatMessage[],
   tail: ChatMessage[],
 ): { baseUserIdx: number; tailUserIdx: number } | null {
@@ -238,7 +271,7 @@ export function preserveLocalComposerContext(
 export function mergeHistoryWithLocalTail(
   loaded: ChatMessage[],
   current: ChatMessage[],
-  isStreaming = false,
+  _isStreaming = false,
 ): ChatMessage[] {
   if (current.length === 0) return loaded;
 
@@ -248,11 +281,12 @@ export function mergeHistoryWithLocalTail(
   );
 
   if (firstOverlap < 0) {
-    // Missing from the latest page does not mean newer: it may be old cache
-    // outside the page. Only a send created in this running store can append.
-    const pending = newSendIndex(current, loadedIds);
-    if (pending < 0) return loaded;
-    return appendPendingTurn(loaded, current.slice(pending));
+    const tail = inFlightTail(current);
+    // Orphaned live fragment or a cached turn older than the server page:
+    // the page is authoritative.
+    if (!localTurnIsNewer(tail, loaded)) return loaded;
+    if (sameTurnAlreadyLoaded(loaded, tail)) return loaded;
+    return [...loaded, ...tail];
   }
 
   let lastOverlap = firstOverlap;
@@ -298,44 +332,9 @@ export function mergeHistoryWithLocalTail(
   const serverAfter = loadedOverlap >= 0 ? loaded.slice(loadedOverlap + 1) : [];
   // User row is stored and the reply is not in this page yet.
   if (serverAfter.length === 0) return [...base, ...localTail];
-  const live =
-    isStreaming || localTail.some((message) => message.status === "streaming");
-  if (
-    live &&
-    !serverAfter.some((message) => message.role === "user") &&
-    localTailRicher(localTail, serverAfter)
-  ) {
-    return [...base.slice(0, base.length - serverAfter.length), ...localTail];
-  }
-  return base;
-}
-
-/**
- * Place a not-yet-stored question after history, but keep a stored reply that
- * is newer than that question behind it. A long tool turn can fill the latest
- * page with the answer before the optimistic user id is in the page.
- */
-function appendPendingTurn(
-  before: ChatMessage[],
-  pendingTurn: ChatMessage[],
-): ChatMessage[] {
-  const user = pendingTurn.find((message) => message.role === "user");
-  const userTs = user?.timestamp ?? 0;
-  if (!user || userTs <= 0) return [...before, ...pendingTurn];
-  // A page that already has an older timestamp is real history: a row with
-  // no timestamp stays with that history. A page with no older timestamp is
-  // the tail of this turn, including when the stored answer has no timestamp.
-  const hasOlderTimestamp = before.some((message) => {
-    const ts = message.timestamp ?? 0;
-    return ts > 0 && ts <= userTs;
-  });
-  const older: ChatMessage[] = [];
-  const newer: ChatMessage[] = [];
-  for (const message of before) {
-    const ts = message.timestamp ?? 0;
-    const afterQuestion = ts > userTs || (ts <= 0 && !hasOlderTimestamp);
-    if (afterQuestion) newer.push(message);
-    else older.push(message);
-  }
-  return [...older, ...pendingTurn, ...newer];
+  // Same rule: an orphan fragment or an old cached turn must not be appended
+  // after the server's complete copy of the turn.
+  if (!localTurnIsNewer(localTail, loaded)) return base;
+  if (sameTurnAlreadyLoaded(serverAfter, localTail)) return base;
+  return [...base, ...localTail];
 }

@@ -444,6 +444,8 @@ export function ModelListEditor({
       reasoning_effort_type: model.reasoning_config?.effort_type ?? "enum",
       reasoning_adapter: model.reasoning_config?.adapter ?? "thinking",
       input: model.input ?? ["text"],
+      purpose:
+        model.embedding || model.task === "embedding" ? "embedding" : "chat",
     });
     setModelVisibility(model.visibility === "groups" ? "groups" : "all");
     setModelGroupIds(model.group_ids ?? []);

@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import {
   PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   GraduationCap,
   Users,
   Globe,
@@ -21,7 +23,7 @@ import PlanReadyCard from "./components/PlanReadyCard";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useHitlEnabled } from "../../hooks/useHitlEnabled";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { navAllowed, userCan } from "../../utils/permissions";
+import { navAllowed } from "../../utils/permissions";
 import { useChat } from "./hooks/useChat";
 import { useSessions, fetchAndSyncSessionArtifacts } from "./hooks/useSessions";
 import * as chatStore from "./hooks/chatStore";
@@ -57,6 +59,7 @@ import {
   WORKBENCH_BROWSER_PATH,
 } from "./utils/chromeInstallGate";
 import { isFileToolName } from "./constants";
+import { appsApi } from "../../api/modules/apps";
 import { browserApi } from "../../api/modules/browser";
 import { octopThreadsApi } from "../../api/modules/octopThreads";
 import type { TokenUsage } from "../../api/types";
@@ -86,7 +89,18 @@ import {
 } from "../../utils/sharedExpert";
 import { isRemoteShadowAgent } from "../../utils/remoteExpert";
 import { isTeamAgent, teamMemberChatOption } from "../../utils/teamAgent";
+import {
+  CHANNEL_LABEL_KEYS,
+  CHANNEL_LABELS,
+  type ChannelKey,
+} from "../Agent/Channels/components/constants";
 import ChatDockPanels from "./components/ChatDockPanels";
+import {
+  collectSessionApps,
+  mergeSessionApps,
+  sessionAppsFromSummaries,
+  type SessionApp,
+} from "./utils/sessionApps";
 import type { ChatDockAddTabHandlers } from "./components/ChatDockPanel";
 import { ChatFilePreviewProvider } from "./ChatFilePreviewContext";
 import { ChatAgentProfileProvider } from "./ChatAgentProfileContext";
@@ -124,6 +138,9 @@ import {
 } from "../../plugins/toolRenderers";
 import styles from "./index.module.less";
 
+const NON_IM_CHANNEL_TYPES = new Set(["dashboard", "cli", "mcp", "agentchat"]);
+const IM_DM_CHAT_TYPES = new Set(["dm", "direct", "p2p", "single"]);
+
 export default function ChatPage() {
   return <ChatPageInner />;
 }
@@ -145,7 +162,6 @@ function ChatPageInner() {
   const user = useCurrentUser();
   const { layoutMode } = useLayoutMode();
   const isMinimalLayout = layoutMode === "minimal";
-  const canTerminal = userCan(user, "terminal");
   const canConfigureModels = navAllowed(user, "models");
   const chatHistoryRail = useChatHistoryRail();
   const [shareTarget, setShareTarget] = useState<{
@@ -229,6 +245,8 @@ function ChatPageInner() {
   const shareLinks =
     publicShareAvailable() && !isRemoteShadowAgent(activeAgent ?? {});
   const agentChatReady = isAgentChatReady(activeAgent?.state, activeAgent);
+  // Admins may only open the terminal of experts they created.
+  const canTerminal = user?.role === "admin" && Boolean(activeAgent?.is_owner);
   const trajectoryEnabled =
     activeAgent !== null && activeAgent.config?.enable_trajectory !== false;
   const sharedExpertViewer = isSharedExpertViewer(activeAgent ?? {}, user);
@@ -319,6 +337,37 @@ function ChatPageInner() {
     ensureThreadInList,
   } = useSessions(resolvedAgentId ?? null);
 
+  // Design B: on an IM thread the composer replies through that IM session by
+  // default. "Web only" is the escape hatch and never sends anything to IM.
+  const [replyVia, setReplyVia] = useState<"im" | "web">("im");
+  const activeChannelType = useMemo(
+    () =>
+      sessions.find((session) => session.id === activeThreadId)?.channelType ??
+      "dashboard",
+    [sessions, activeThreadId],
+  );
+  const activeChannelChatType = useMemo(
+    () =>
+      sessions.find((session) => session.id === activeThreadId)
+        ?.channelChatType ?? "dm",
+    [sessions, activeThreadId],
+  );
+  // Group/shared IM threads are not silently bridged: only DM owner threads
+  // have an unambiguous reply recipient.
+  const canBridgeIm =
+    !NON_IM_CHANNEL_TYPES.has(activeChannelType) &&
+    IM_DM_CHAT_TYPES.has(activeChannelChatType);
+  const activeChannelLabel = useMemo(() => {
+    if (!canBridgeIm) return null;
+    const key = activeChannelType as ChannelKey;
+    return Object.prototype.hasOwnProperty.call(CHANNEL_LABELS, key)
+      ? t(CHANNEL_LABEL_KEYS[key], CHANNEL_LABELS[key])
+      : activeChannelType;
+  }, [activeChannelType, canBridgeIm, t]);
+  useEffect(() => {
+    setReplyVia("im");
+  }, [activeThreadId]);
+
   const handleLoadMoreSessions = useCallback(() => {
     void loadMoreSessions(activeThreadId ?? undefined);
   }, [loadMoreSessions, activeThreadId]);
@@ -354,6 +403,16 @@ function ChatPageInner() {
         antMessage.info(t("chat.streamResumed"));
         return;
       }
+      if (event.kind === "turnQueued") {
+        const key = activeThreadId || "__empty__";
+        if (event.sessionId !== key) return;
+        antMessage.info(
+          t("chat.bridge.queued", {
+            channel: activeChannelLabel ?? "IM",
+          }),
+        );
+        return;
+      }
       if (event.kind !== "streamEnd") return;
       const key = activeThreadId || "__empty__";
       if (event.sessionId !== key || !resolvedAgentId || key === "__empty__") {
@@ -361,7 +420,7 @@ function ChatPageInner() {
       }
       void fetchAndSyncSessionArtifacts(resolvedAgentId, key);
     });
-  }, [activeThreadId, resolvedAgentId, t]);
+  }, [activeThreadId, resolvedAgentId, t, activeChannelLabel]);
 
   // Refresh thread artifacts after file-producing tools finish (mid-turn updates).
   useEffect(() => {
@@ -401,6 +460,24 @@ function ChatPageInner() {
     clearMessages,
     resumeHitl,
   } = useChat(activeThreadId, resolvedAgentId, isTeamChat);
+
+  // A turn attached mid-flight (page reload / WS resume) never received the
+  // tokens streamed before the attach. Once it ends and history is persisted,
+  // refetch silently so the visible answer is complete without a page reload.
+  useEffect(() => {
+    return chatStore.onStreamEvent((event) => {
+      if (event.kind !== "streamEnd" || !event.incomplete) return;
+      const key = activeThreadId || "__empty__";
+      if (event.sessionId !== key || key === "__empty__") return;
+      window.setTimeout(() => {
+        const snap = chatStore.getSnapshot(key);
+        // Team members may still be streaming into the same turn; wait for
+        // the room's final finish instead of replacing their live bubbles.
+        if (snap.isStreaming || snap.liveSpeakers.length > 0) return;
+        void refreshHistory(key);
+      }, 300);
+    });
+  }, [activeThreadId, refreshHistory]);
 
   const hasPendingHitlPause = useMemo(
     () => hasPendingHitl(messages),
@@ -456,11 +533,73 @@ function ChatPageInner() {
     toggleWorkspacePanel,
     toggleSidePanel,
     toggleTerminalPanel,
+    toggleSessionApps,
     openToolUiTab,
     focusToolUiTab,
+    openGameTab,
     closeTab: closeDockTab,
     setActiveTab: setDockActiveTab,
   } = useChatDockPanel(isMobile, resolvedAgentId);
+
+  /** MiniApps created in this conversation — the dock "apps" tab. */
+  const transcriptSessionApps = useMemo(
+    () => collectSessionApps(messages),
+    [messages],
+  );
+  const transcriptAppIds = transcriptSessionApps
+    .map((app) => app.app_id)
+    .join("\u0000");
+  const sessionAppsOpen = dockOpen && activeTabId === "apps";
+  const sessionAppsThread = `${resolvedAgentId ?? ""}\u0000${
+    activeThreadId ?? ""
+  }`;
+  const [threadSessionApps, setThreadSessionApps] = useState<{
+    thread: string;
+    apps: SessionApp[];
+  } | null>(null);
+  // History only holds the latest page, so a MiniApp opened earlier in the
+  // conversation is absent from the transcript. Ask the server for the whole
+  // thread while the panel is shown; the transcript keeps live cards visible
+  // until that answer lands.
+  useEffect(() => {
+    if (!sessionAppsOpen || !resolvedAgentId || !activeThreadId) {
+      setThreadSessionApps(null);
+      return;
+    }
+    let alive = true;
+    appsApi
+      .inThread(resolvedAgentId, activeThreadId)
+      .then((data) => {
+        if (alive) {
+          setThreadSessionApps({
+            thread: sessionAppsThread,
+            apps: sessionAppsFromSummaries(data.apps),
+          });
+        }
+      })
+      .catch(() => {
+        if (alive) setThreadSessionApps(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [
+    sessionAppsOpen,
+    resolvedAgentId,
+    activeThreadId,
+    sessionAppsThread,
+    transcriptAppIds,
+  ]);
+  const sessionApps = useMemo(
+    () =>
+      mergeSessionApps(
+        threadSessionApps?.thread === sessionAppsThread
+          ? threadSessionApps.apps
+          : null,
+        transcriptSessionApps,
+      ),
+    [threadSessionApps, sessionAppsThread, transcriptSessionApps],
+  );
 
   const chromeCheckInFlightRef = useRef(false);
   const bridgeConnectionId =
@@ -582,9 +721,10 @@ function ChatPageInner() {
     setPluginUiDockHandlers({
       openSidePanel: openToolUiTab,
       closeSidePanel: closeToolUiPanel,
+      openGamePanel: openGameTab,
     });
     return () => setPluginUiDockHandlers({});
-  }, [openToolUiTab, closeToolUiPanel]);
+  }, [openToolUiTab, closeToolUiPanel, openGameTab]);
 
   const composerSession = useMemo(
     () => sessions.find((session) => session.id === activeThreadId) ?? null,
@@ -889,7 +1029,10 @@ function ChatPageInner() {
         antMessage.warning(t("chat.hitl.finishPendingFirst"));
         return;
       }
-      handleSend(text, attachments, overrides);
+      const sendVia =
+        overrides?.replyVia ??
+        (canBridgeIm && replyVia === "im" ? "im" : "web");
+      handleSend(text, attachments, { ...overrides, replyVia: sendVia });
     },
     [
       interceptUserMessage,
@@ -900,6 +1043,8 @@ function ChatPageInner() {
       resumeHitl,
       sharedTurnBusy,
       t,
+      canBridgeIm,
+      replyVia,
     ],
   );
 
@@ -912,6 +1057,14 @@ function ChatPageInner() {
       // Bypass skill-recording intercept — queued text must not be swallowed
       // after it has already left the queue. Target the queued thread/agent so
       // background streamEnd flushes do not send into the active session.
+      const targetSession = sessions.find(
+        (session) => session.id === ctx.threadId,
+      );
+      const targetChannelType = targetSession?.channelType ?? "dashboard";
+      const targetChatType = targetSession?.channelChatType ?? "dm";
+      const bridgeTarget =
+        !NON_IM_CHANNEL_TYPES.has(targetChannelType) &&
+        IM_DM_CHAT_TYPES.has(targetChatType);
       const ok = handleSend(item.text, item.attachments, {
         composerContext: item.composerContext,
         modelRef: item.modelRef,
@@ -921,13 +1074,14 @@ function ChatPageInner() {
         selectedTargetAgents: item.composerContext?.targetAgents,
         threadId: ctx.threadId,
         agentId: ctx.agentId || undefined,
+        replyVia: bridgeTarget ? "im" : "web",
       });
       if (!ok) {
         antMessage.error(t("chat.queue.flushFailed"));
       }
       return ok;
     },
-    [handleSend, t],
+    [handleSend, t, sessions],
   );
 
   const membersStillTalking =
@@ -1503,6 +1657,7 @@ function ChatPageInner() {
         openToolUiPanel={openToolUiTab}
         closeToolUiPanel={closeToolUiPanel}
         focusToolUiPanel={focusToolUiTab}
+        openGamePanel={openGameTab}
       >
         {chatHistoryRail
           ? createPortal(chatSidebarPanel, chatHistoryRail)
@@ -1575,6 +1730,27 @@ function ChatPageInner() {
                 ) : null}
                 {resolvedAgentId && !sharedExpertViewer && (
                   <div className={styles.mobileToolbarRight}>
+                    <button
+                      className={styles.menuBtn}
+                      onClick={toggleSessionApps}
+                      title={
+                        sessionAppsOpen
+                          ? t("chat.sessionAppsClose", "收起小程序侧栏")
+                          : t("chat.sessionAppsOpen", "打开小程序侧栏")
+                      }
+                      aria-label={
+                        sessionAppsOpen
+                          ? t("chat.sessionAppsClose", "收起小程序侧栏")
+                          : t("chat.sessionAppsOpen", "打开小程序侧栏")
+                      }
+                      aria-pressed={sessionAppsOpen}
+                    >
+                      {sessionAppsOpen ? (
+                        <PanelRightClose size={18} strokeWidth={1.8} />
+                      ) : (
+                        <PanelRightOpen size={18} strokeWidth={1.8} />
+                      )}
+                    </button>
                     <button
                       className={styles.menuBtn}
                       onClick={() => setAgentProfileOpen(true)}
@@ -1657,6 +1833,8 @@ function ChatPageInner() {
                   forkDisabledHint={sessionForkDisabledHint}
                   isTeam={isTeamChat}
                   agent={activeAgent}
+                  appsOpen={sessionAppsOpen}
+                  onToggleApps={toggleSessionApps}
                   sideSlot={sidePanelToggle}
                 />
               ) : (
@@ -2043,6 +2221,7 @@ function ChatPageInner() {
               onCancel={cancelStream}
               onNewChat={handleNewChat}
               isStreaming={isStreaming}
+              turnStartedAt={thinkingStartedAt}
               holdSend={membersStillTalking}
               isTeam={isTeamChat}
               disabled={
@@ -2073,6 +2252,9 @@ function ChatPageInner() {
                   ? handleComposerHitlPolicyChange
                   : undefined
               }
+              replyVia={replyVia}
+              replyViaLabel={activeChannelLabel}
+              onReplyViaChange={setReplyVia}
               lockThreadSettings={composerSession?.owned === false}
               availableConnectors={isTeamChat ? undefined : chatConnectors}
               selectedConnectors={isTeamChat ? [] : selectedConnectors}
@@ -2114,6 +2296,7 @@ function ChatPageInner() {
             filePaths={sharedExpertViewer ? [] : panelFilePaths}
             agentNameById={dockAgentNameById}
             openTabs={openTabs}
+            sessionApps={sessionApps}
             activeTabId={activeTabId}
             onSelectTab={setDockActiveTab}
             onCloseTab={closeDockTab}

@@ -258,6 +258,11 @@ interface TerminalPageProps {
   isVisible?: boolean;
   /** Hide standalone page chrome when hosted inside Workbench. */
   embedded?: boolean;
+  /**
+   * Pin the terminal to one expert (desktop windows). Defaults to the
+   * dashboard active agent. Sessions keep their own agent once connected.
+   */
+  agentId?: string;
 }
 
 export default function TerminalPage({

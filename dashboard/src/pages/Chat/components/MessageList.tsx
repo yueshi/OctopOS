@@ -33,6 +33,7 @@ import {
   type MessageGroup,
 } from "../utils/messageGrouping";
 import { resolveLiveSpeakerNames } from "../utils/liveSpeakerLabel";
+import { dedupeAppCardMessages } from "../utils/appCardDedupe";
 import { useAgent } from "../../../context/AgentContext";
 import {
   nextCanLoadOlder,
@@ -126,6 +127,7 @@ interface GroupRenderContext {
   composerLookups?: ComposerTagLookups;
   isStreaming?: boolean;
   liveSpeakers?: ReadonlyArray<string>;
+  thinkingStartedAt?: number | null;
   lastBrowserGroupIndex: number;
   lastAssistantGroupIndex: number;
   lastUserGroupIndex: number;
@@ -178,6 +180,7 @@ function renderMessageGroup(
           <AssistantTurnView
             messages={[msg]}
             agentId={ctx.agentId}
+            startedAt={ctx.thinkingStartedAt}
             isTurnInProgress={isTurnInProgress}
             afterLatestUser={afterLatestUser}
             liveSpeakers={ctx.liveSpeakers}
@@ -235,6 +238,7 @@ function renderMessageGroup(
       <AssistantTurnView
         messages={group.messages}
         agentId={ctx.agentId}
+        startedAt={ctx.thinkingStartedAt}
         isTurnInProgress={isTurnInProgress}
         afterLatestUser={afterLatestUser}
         liveSpeakers={ctx.liveSpeakers}
@@ -312,9 +316,16 @@ export default function MessageList(props: MessageListProps) {
   /** First group id when an older-page load starts. Appends must not count as prepends. */
   const prependAnchorIdRef = useRef<string | null>(null);
 
+  // One app card per MiniApp per conversation: the first explicit open wins,
+  // later opens (and internal app_write_html results) join the folded tools.
+  const displayMessages = useMemo(
+    () => dedupeAppCardMessages(messages),
+    [messages],
+  );
   const messageGroups = useMemo(
-    () => groupConsecutiveAssistantMessages(messages, agentId ?? undefined),
-    [messages, agentId],
+    () =>
+      groupConsecutiveAssistantMessages(displayMessages, agentId ?? undefined),
+    [displayMessages, agentId],
   );
   const messageGroupsRef = useRef(messageGroups);
   messageGroupsRef.current = messageGroups;
@@ -791,6 +802,7 @@ export default function MessageList(props: MessageListProps) {
       composerLookups,
       isStreaming,
       liveSpeakers,
+      thinkingStartedAt,
       lastBrowserGroupIndex,
       lastAssistantGroupIndex,
       lastUserGroupIndex,
@@ -816,6 +828,7 @@ export default function MessageList(props: MessageListProps) {
       composerLookups,
       isStreaming,
       liveSpeakers,
+      thinkingStartedAt,
       lastBrowserGroupIndex,
       lastAssistantGroupIndex,
       lastUserGroupIndex,

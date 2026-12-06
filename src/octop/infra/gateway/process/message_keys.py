@@ -160,17 +160,55 @@ def conversation_api_user_id(msg: InboundMessage) -> int | None:
 
 
 def subject_id_from_message(msg: InboundMessage) -> str:
+    """Reply/conversation subject: the peer in a DM, the chat in a group."""
     if msg.channel_subject and msg.channel_subject.subject_id:
         return msg.channel_subject.subject_id
     return "0"
 
 
+def sender_id_from_message(msg: InboundMessage) -> str:
+    """Stable platform sender id.
+
+    Group adapters keep the author in ``metadata.sender_id``; in a DM the
+    channel subject is the sender. Fall back to the subject when an adapter
+    does not provide the explicit field.
+    """
+    raw = str((msg.metadata or {}).get("sender_id") or "").strip()
+    return raw or subject_id_from_message(msg)
+
+
+def account_key_from_message(msg: InboundMessage) -> str:
+    """Bot/account dimension for an IM identity.
+
+    Adapters may pass the platform app/bot id in ``metadata.account_key``.
+    Until every adapter provides it, the Octop channel instance id is the
+    stable fallback: one channel row is one bot, so two bots never share an
+    identity by accident.
+    """
+    raw = str((msg.metadata or {}).get("account_key") or "").strip()
+    return raw or str(msg.channel_id or "").strip()
+
+
 def chat_type_from_message(msg: InboundMessage) -> str:
+    """Normalize adapter vocabularies to ``dm``/``group``.
+
+    Adapters differ: Feishu uses ``p2p``/``group``, WeCom ``single``/``group``,
+    DingTalk ``conversation_type`` ("1"/"2"), and some put the value on the
+    channel subject rather than metadata.
+    """
     meta = msg.metadata or {}
-    ct = meta.get("chat_type")
-    if ct in (ThreadRegistry.CHAT_TYPE_DM, ThreadRegistry.CHAT_TYPE_GROUP):
-        return str(ct)
-    if meta.get("chat_type") == "group" or meta.get("is_group"):
+    ct = str(meta.get("chat_type") or "").strip().lower()
+    if ct == ThreadRegistry.CHAT_TYPE_GROUP or bool(meta.get("is_group")):
+        return ThreadRegistry.CHAT_TYPE_GROUP
+    if ct in {ThreadRegistry.CHAT_TYPE_DM, "direct", "single", "p2p", "private"}:
+        return ThreadRegistry.CHAT_TYPE_DM
+    subject_chat = str(getattr(msg.channel_subject, "chat_type", "") or "").strip().lower()
+    if subject_chat == ThreadRegistry.CHAT_TYPE_GROUP:
+        return ThreadRegistry.CHAT_TYPE_GROUP
+    conversation_type = str(
+        meta.get("conversation_type") or meta.get("conversationType") or ""
+    ).strip()
+    if conversation_type in {"2", "group"}:
         return ThreadRegistry.CHAT_TYPE_GROUP
     return ThreadRegistry.CHAT_TYPE_DM
 
@@ -230,6 +268,9 @@ _PERSISTED_META_KEYS = (
     "ws_connection_id",
     "session_id",
     "task_id",
+    "account_key",
+    "sender_id",
+    "sender_name",
 )
 
 

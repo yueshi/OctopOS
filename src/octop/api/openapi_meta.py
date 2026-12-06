@@ -10,7 +10,7 @@ from fastapi.openapi.utils import get_openapi
 from octop.api.deps import is_jwt_exempt_path
 
 API_DESCRIPTION = """\
-**Octop** is a smarter, self-hosted AI assistant for multiple users and agents. All routes are served under `/api`.
+**OctopOS** is a smarter, self-hosted AI assistant for multiple users and agents. All routes are served under `/api`.
 
 ## Authentication
 
@@ -54,6 +54,10 @@ Text-type dashboard pushes (cron reminders, proactive care) also emit
 `{"type":"dashboard_push", ...}` on `/api/notifications/ws` (same `?token=` auth) so the
 SPA can show a toast even when the chat socket is not subscribed.
 
+MiniApp access requests emit `{"type":"app_access_request", ...}` on the same socket with a
+`deep_link` to `/apps/{app_id}`; dashboard clients show a toast and the desktop notification
+center can jump straight to the approval banner.
+
 HITL resume still uses `POST /api/agents/{agent_id}/chat/hitl/resume` (SSE).
 """
 
@@ -70,8 +74,20 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "description": "Create and configure AI agents; start, stop, and inspect runtime status.",
     },
     {
+        "name": "apps",
+        "description": "MiniApps built by agents: single-file HTML UIs backed by a validated CSV table, with owner/collaborator access control.",
+    },
+    {
+        "name": "boards",
+        "description": "Personal workbench boards: named 12-column layouts of MiniApps with CAS-guarded edits.",
+    },
+    {
         "name": "chat",
         "description": "Dashboard chat: WebSocket streaming, threads, conversation history, trajectory ledger, and text-push toasts.",
+    },
+    {
+        "name": "notifications",
+        "description": "Per-user durable notification inbox for the dashboard notification center.",
     },
     {
         "name": "slash",
@@ -83,7 +99,7 @@ OPENAPI_TAGS: list[dict[str, str]] = [
     },
     {
         "name": "bridge",
-        "description": "Link this Octop to remote Octop instances (HTTP tunnel + remote chat).",
+        "description": "Link this OctopOS to remote OctopOS instances (HTTP tunnel + remote chat).",
     },
     {
         "name": "knowledge",
@@ -95,7 +111,7 @@ OPENAPI_TAGS: list[dict[str, str]] = [
     },
     {
         "name": "agent-mcp",
-        "description": "Authenticated MCP gateway for external agents to call Octop experts.",
+        "description": "Authenticated MCP gateway for external agents to call OctopOS experts.",
     },
     {
         "name": "channels",
@@ -142,6 +158,24 @@ OPENAPI_TAGS: list[dict[str, str]] = [
     {
         "name": "teams",
         "description": "Expert teams: roster, create/edit, and member dispatch.",
+    },
+    {
+        "name": "tasks",
+        "description": (
+            "Board tasks for an expert or team: create, list, and CAS status "
+            "updates validated by the shared state machine."
+        ),
+    },
+    {
+        "name": "goals",
+        "description": "Goals and expected deliverables for experts and teams, with file/link/text artifacts.",
+    },
+    {
+        "name": "external-events",
+        "description": (
+            "External event plane: HMAC webhook ingress, sources/subscriptions, "
+            "and delivery status for team and MiniApp targets."
+        ),
     },
     {
         "name": "text-assist",

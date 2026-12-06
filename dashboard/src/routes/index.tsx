@@ -4,11 +4,18 @@ import { Navigate, useLocation } from "react-router-dom";
 
 // Lazy-loaded pages — Common
 const ExpertsPage = lazy(() => import("../pages/Experts"));
+const TeamBoardPage = lazy(() => import("../pages/Teams/TeamBoardPage"));
+const AppsPage = lazy(() => import("../pages/Apps"));
+const AppDetailPage = lazy(() => import("../pages/Apps/Detail"));
+const BoardViewPage = lazy(() => import("../pages/Apps/BoardView"));
 const CronJobsPage = lazy(() => import("../pages/Control/CronJobs"));
 const ConnectorsPage = lazy(() => import("../pages/Agent/Connectors"));
 const SkillPackagesPage = lazy(() => import("../pages/SkillPackages"));
 const KnowledgeBasesPage = lazy(() => import("../pages/KnowledgeBases"));
 const BridgePage = lazy(() => import("../pages/Settings/Bridge"));
+const ExternalEventsPage = lazy(
+  () => import("../pages/Settings/ExternalEvents"),
+);
 const PersonalizationPage = lazy(
   () => import("../pages/Agent/Personalization"),
 );
@@ -29,6 +36,7 @@ const AdvancedSettingsPage = lazy(
 );
 const AdminStoragePage = lazy(() => import("../pages/Admin/Storage"));
 const AdminPluginsPage = lazy(() => import("../pages/Admin/Plugins"));
+const AdminSetupPlansPage = lazy(() => import("../pages/Admin/SetupPlans"));
 const AgentConfigPage = lazy(() => import("../pages/Agent/Config"));
 
 // Misc
@@ -58,6 +66,7 @@ export interface RouteConfig {
 
 export const pathToKey: Record<string, string> = {
   "/chat": "chat",
+  "/apps": "apps",
   // Common
   "/experts": "experts",
   "/tasks": "tasks",
@@ -65,6 +74,7 @@ export const pathToKey: Record<string, string> = {
   "/skill-packages": "skill-packages",
   "/knowledge-bases": "knowledge-bases",
   "/bridge": "bridge",
+  "/external-events": "external-events",
   "/personalization": "personalization",
   "/personalization/skills": "personalization",
   "/personalization/tools": "personalization",
@@ -105,6 +115,7 @@ export const pathToKey: Record<string, string> = {
   "/admin/plugins": "admin-plugins",
   "/admin/advanced": "admin-advanced",
   "/admin/security": "admin-security",
+  "/admin/setup-plans": "admin",
 };
 
 /**
@@ -132,6 +143,11 @@ export const SELF_HEADER_PATHS = new Set<string>([]);
 /** Mobile-only fullscreen pages (custom header + no content padding). */
 export const MOBILE_FULLSCREEN_PATHS = new Set<string>([]);
 
+/** Standalone board presentation: hide the dashboard shell in this tab. */
+export function isBoardPresentPath(pathname: string): boolean {
+  return /^\/apps\/boards\/[^/]+\/view\/?$/.test(pathname);
+}
+
 export function isWorkbenchPath(pathname: string): boolean {
   return pathname === "/workbench" || pathname.startsWith("/workbench/");
 }
@@ -151,6 +167,10 @@ export function isPersonalizationPath(pathname: string): boolean {
 export function resolveSelectedKey(pathname: string): string {
   if (pathToKey[pathname]) return pathToKey[pathname];
   if (pathname.startsWith("/chat/")) return "chat";
+  if (pathname.startsWith("/apps/")) return "apps";
+  if (pathname.startsWith("/teams/")) return "experts";
+  if (pathname.endsWith("/board") && pathname.startsWith("/agents/"))
+    return "experts";
   if (pathname.startsWith("/workbench/")) return "workbench";
   if (pathname.startsWith("/remote-desktop/")) return "remote-desktop";
   if (pathname.startsWith("/personalization/")) return "personalization";
@@ -164,12 +184,22 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/chat/:agentId/:threadId", element: null, useWrapper: true },
 
   // Common
+  { path: "/apps", element: <AppsPage /> },
+  { path: "/apps/all", element: <AppsPage /> },
+  { path: "/apps/desktop", element: <AppsPage /> },
+  { path: "/apps/boards/:boardId", element: <AppsPage /> },
+  { path: "/apps/boards/:boardId/view", element: <BoardViewPage /> },
+  { path: "/apps/:appId", element: <AppDetailPage /> },
   { path: "/experts", element: <ExpertsPage /> },
+  { path: "/teams/:teamId/board", element: <TeamBoardPage /> },
+  // A digital employee's board is the same page; the host is just an agent.
+  { path: "/agents/:agentId/board", element: <TeamBoardPage /> },
   { path: "/tasks", element: <CronJobsPage /> },
   { path: "/connectors", element: <ConnectorsPage /> },
   { path: "/skill-packages", element: <SkillPackagesPage /> },
   { path: "/knowledge-bases", element: <KnowledgeBasesPage /> },
   { path: "/bridge", element: <BridgePage /> },
+  { path: "/external-events", element: <ExternalEventsPage /> },
   {
     path: "/personalization/acp",
     element: <RedirectPreserveSearch to="/acp" />,
@@ -244,6 +274,7 @@ export const routeConfigs: RouteConfig[] = [
 
   // Admin (RequirePermission wrapper applied in MainLayout)
   { path: "/admin/users", element: <OctopAdminUsersPage /> },
+  { path: "/admin/setup-plans", element: <AdminSetupPlansPage /> },
   {
     path: "/admin/sso",
     element: <Navigate to="/admin/users?tab=oidc" replace />,
