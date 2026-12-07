@@ -540,7 +540,7 @@
       <h1>Workspace<br>架构与功能</h1>
       <p class="lead">从个人空间到团队协作：空间、角色、文件、会话、记忆、实体与用量归因。</p>
       <div class="cover-meta">
-        <span>schema v58</span>
+        <span>schema v59</span>
         <span>2026.12</span>
         <span>内部技术分享</span>
       </div>
@@ -633,7 +633,7 @@
           <div class="arch-arrow">→</div>
           <div class="arch-col">
             <div class="arch-label">Storage</div>
-            <div class="arch-box"><b>SQLite / PostgreSQL</b><span>schema v58，迁移成对</span></div>
+            <div class="arch-box"><b>SQLite / PostgreSQL</b><span>schema v59，迁移成对</span></div>
             <div class="arch-box"><b>workspace_files</b><span>路径 / sha256 / version</span></div>
             <div class="arch-box"><b>shared_workspaces/</b><span>共享文件字节</span></div>
             <div class="arch-box"><b>workspace_memory_entries</b><span>主表 + FTS</span></div>
@@ -699,7 +699,7 @@
           </div>
           <div class="card" style="height:100%; background:#f7fbfa">
             <div class="eyebrow">Migrations</div>
-            <h3 style="margin-top:10px">053 → 058</h3>
+            <h3 style="margin-top:10px">053 → 059</h3>
             <div class="stack" style="margin-top:12px; gap:8px">
               <div><span class="pill">053</span> <span class="small">workspaces + 资源 workspace_id 列</span></div>
               <div><span class="pill">054</span> <span class="small">workspace_files / invites</span></div>
@@ -707,6 +707,7 @@
               <div><span class="pill">056</span> <span class="small">ontology / entities / bindings</span></div>
               <div><span class="pill">057</span> <span class="small">miniapp_boards 共享字段</span></div>
               <div><span class="pill">058</span> <span class="small">thread_members + read marker</span></div>
+              <div><span class="pill">059</span> <span class="small">file versions + path ACL</span></div>
             </div>
             <div class="rule"></div>
             <div class="small">
@@ -715,7 +716,7 @@
               <span class="mono">thread_id</span>。子表 FK 指向字符串 id。
             </div>
             <div class="note" style="margin-top:14px">
-              schema v58；SQLite 与 PostgreSQL 共用同一套表结构，迁移必须成对出现。
+              schema v59；SQLite 与 PostgreSQL 共用同一套表结构，迁移必须成对出现。
             </div>
           </div>
         </div>
@@ -856,6 +857,8 @@
                 <div><span class="pill gold">缺失</span> <span class="small">428 precondition required</span></div>
                 <div><span class="pill red">过期</span> <span class="small">409 conflict</span></div>
                 <div><span class="pill blue">版本</span> <span class="small">ETag 与 workspace_files.version 一致</span></div>
+                <div><span class="pill">历史</span> <span class="small">旧版本归档，owner/admin 可恢复</span></div>
+                <div><span class="pill gold">ACL</span> <span class="small">路径前缀最小角色，最具体优先</span></div>
               </div>
             </div>
             <div class="card">
@@ -1102,7 +1105,7 @@
           <div class="step done"><div class="dot">✓</div><b>P4–P5</b><span>实体 / 看板 / Pack</span></div>
         </div>
         <div class="metric-grid" style="margin-top:24px">
-          <div class="metric"><div class="num">v58</div><div class="label">schema / SQLite + PG</div></div>
+          <div class="metric"><div class="num">v59</div><div class="label">schema / SQLite + PG</div></div>
           <div class="metric"><div class="num">202</div><div class="label">Agent 路由能力登记</div></div>
           <div class="metric"><div class="num">10 + 10</div><div class="label">workspace/ontology 单测 + 集成测试文件</div></div>
           <div class="metric"><div class="num">✓</div><div class="label">真实浏览器工作区切换冒烟</div></div>
@@ -1110,11 +1113,11 @@
         <div class="grid-2" style="margin-top:16px">
           <div class="card">
             <span class="pill">已上线</span>
-            <p style="margin-top:8px">共享空间、共享文件、共享会话、Entity Center、共享看板已线上运行；团队空间创建专家与 Token 归因已提交，待部署验证。</p>
+            <p style="margin-top:8px">共享空间、文件、会话、Entity Center、共享看板已线上运行；文件历史/目录 ACL、连接器归属、跨空间迁移/永久删除、Workspace CLI 已实现待部署。</p>
           </div>
           <div class="card" style="background:#fffaf0;border-color:#f2dfb8">
             <span class="pill gold">下一步</span>
-            <p style="margin-top:8px">PR-00 / 00.5 上游合并、迁移编号收敛、全量 CI；Workspace CLI 与 P5 其余治理项后置。</p>
+            <p style="margin-top:8px">PR-00 / 00.5 上游合并、迁移编号收敛、全量 CI；预算/限流与实时协作后置。</p>
           </div>
         </div>
       </div>
@@ -1157,9 +1160,9 @@
             <div class="next-list" style="margin-top:12px">
               <div class="next-item"><div class="n">1</div><div><b>部署最新提交并验证</b><span>团队空间创建专家 + Token 归因。</span></div></div>
               <div class="next-item"><div class="n">2</div><div><b>全量 gate</b><span>make all + Linux/Windows CI + dashboard job。</span></div></div>
-              <div class="next-item"><div class="n">3</div><div><b>同步 upstream/develop</b><span>单独同步分支，解决冲突，用线上库副本验证 v58 迁移。</span></div></div>
+              <div class="next-item"><div class="n">3</div><div><b>同步 upstream/develop</b><span>单独同步分支，解决冲突，用线上库副本验证 v59 迁移。</span></div></div>
               <div class="next-item"><div class="n">4</div><div><b>处理 025 迁移编号</b><span>再评估 1.0.3 稳定版合并。</span></div></div>
-              <div class="next-item"><div class="n">5</div><div><b>后置增强</b><span>Workspace CLI、文件历史/目录 ACL、预算治理、实时协作。</span></div></div>
+              <div class="next-item"><div class="n">5</div><div><b>后置增强</b><span>预算/限流、实时协作、Office/微信小程序发布。</span></div></div>
             </div>
           </div>
         </div>

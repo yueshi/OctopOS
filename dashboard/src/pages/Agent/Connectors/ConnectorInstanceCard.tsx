@@ -92,6 +92,11 @@ export function ConnectorInstanceCard({
             >
               {instance.display_name}
             </Typography.Text>
+            {instance.workspace_id ? (
+              <Tag color="gold" className={styles.instanceCardTag}>
+                {t("connectors.workspaceBadge", "工作区")}
+              </Tag>
+            ) : null}
             {instance.shared ? (
               <Tag color="blue" className={styles.instanceCardTag}>
                 {isOwner || !ownerLabel
@@ -132,6 +137,11 @@ export function ConnectorInstanceCard({
             ? t("connectors.noCredentials", "缺少凭证")
             : editable
             ? t("connectors.clickToManage", "点击管理连接")
+            : instance.workspace_id
+            ? t(
+                "connectors.workspaceReadonly",
+                "工作区连接器，仅 owner/admin 可管理",
+              )
             : t("connectors.sharedReadonly", "共享连接器，仅所有者可管理")}
         </div>
         {instance.can_manage ? (

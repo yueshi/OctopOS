@@ -8,6 +8,7 @@ reads and writes rows.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -253,8 +254,12 @@ class WorkspaceRepo:
         return self.get(workspace_id)
 
     def delete(self, workspace_id: str) -> bool:
-        """Delete a workspace row (members cascade). Team deletion is P5; this
-        exists for rollback of a partially created workspace."""
+        """Delete a workspace row and cascade its collaboration tables.
+
+        Team deletion is gated by ``WorkspaceService.purge_archived`` (archived
+        and empty); this also remains the rollback path for a partially created
+        workspace.
+        """
         with self._db.transaction() as conn:
             cursor = conn.execute("DELETE FROM workspaces WHERE workspace_id = ?", (workspace_id,))
         return int(cursor.rowcount or 0) > 0
@@ -494,6 +499,29 @@ class WorkspaceRepo:
                 "WHERE user_id = ? AND workspace_id = ?",
                 (to_user_id, ts, from_user_id, workspace_id),
             )
+
+    def transfer_agents(
+        self,
+        source_workspace_id: str,
+        target_workspace_id: str,
+        agent_ids: Sequence[str],
+    ) -> int:
+        """Move the given agents between workspaces; returns the rows updated."""
+        if not agent_ids:
+            return 0
+        placeholders = ", ".join("?" * len(agent_ids))
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                f"UPDATE agents SET workspace_id = ?, updated_at = ? "
+                f"WHERE workspace_id = ? AND agent_id IN ({placeholders})",
+                (
+                    target_workspace_id,
+                    now_ts(),
+                    source_workspace_id,
+                    *agent_ids,
+                ),
+            )
+            return int(cursor.rowcount or 0)
 
     # ----- personal workspace lifecycle ----------------------------------
 

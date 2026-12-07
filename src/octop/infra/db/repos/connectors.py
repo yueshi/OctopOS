@@ -18,6 +18,7 @@ class ConnectorRow:
     display_name: str
     status: str
     shared: bool
+    workspace_id: str | None
     mcp_server_name: str
     credential_blob: bytes | None
     credential_expires_at: int | None
@@ -37,6 +38,7 @@ class ConnectorRow:
             display_name=r["display_name"],
             status=r["status"],
             shared=bool(r["shared"]),
+            workspace_id=(str(r["workspace_id"]) if r["workspace_id"] is not None else None),
             mcp_server_name=r["mcp_server_name"],
             credential_blob=bytes(blob) if blob is not None else None,
             credential_expires_at=r["credential_expires_at"],
@@ -90,20 +92,22 @@ class ConnectorRepo:
         mcp_server_name: str,
         config_json: str | None = None,
         shared: bool = False,
+        workspace_id: str | None = None,
     ) -> str:
         ts = now_ts()
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO connectors("
-                "instance_id, user_id, kind, display_name, status, shared, mcp_server_name, "
-                "config_json, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)",
+                "instance_id, user_id, kind, display_name, status, shared, workspace_id, "
+                "mcp_server_name, config_json, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)",
                 (
                     instance_id,
                     user_id,
                     kind,
                     display_name,
                     bool_int(shared),
+                    workspace_id,
                     mcp_server_name,
                     config_json,
                     ts,
@@ -136,12 +140,30 @@ class ConnectorRepo:
         return map_rows(rows, ConnectorRow)
 
     def list_visible(self, user_id: int) -> list[ConnectorRow]:
+        """Own instances, globally shared ones, and team-workspace instances.
+
+        Workspace instances are visible to active members of that workspace;
+        personal connectors keep the legacy ``shared`` behavior.
+        """
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM connectors "
-                "WHERE user_id = ? OR shared = 1 "
+                "SELECT c.* FROM connectors c "
+                "LEFT JOIN workspace_members m ON m.workspace_id = c.workspace_id "
+                "AND m.user_id = ? AND m.status = 'active' "
+                "WHERE c.user_id = ? "
+                "OR (c.workspace_id IS NULL AND c.shared = 1) "
+                "OR m.user_id IS NOT NULL "
+                "ORDER BY c.display_name, c.instance_id",
+                (user_id, user_id),
+            ).fetchall()
+        return map_rows(rows, ConnectorRow)
+
+    def list_by_workspace(self, workspace_id: str) -> list[ConnectorRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM connectors WHERE workspace_id = ? "
                 "ORDER BY display_name, instance_id",
-                (user_id,),
+                (workspace_id,),
             ).fetchall()
         return map_rows(rows, ConnectorRow)
 
@@ -210,6 +232,39 @@ class ConnectorRepo:
                 tuple(params),
             )
 
+    def set_workspace(
+        self,
+        instance_id: str,
+        workspace_id: str | None,
+        *,
+        shared: bool = False,
+    ) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE connectors SET workspace_id = ?, shared = ?, updated_at = ? "
+                "WHERE instance_id = ?",
+                (workspace_id, bool_int(shared), now_ts(), instance_id),
+            )
+
+    def name_exists_for_workspace(
+        self,
+        workspace_id: str,
+        display_name: str,
+        *,
+        exclude_instance_id: str | None = None,
+    ) -> bool:
+        sql = (
+            "SELECT 1 FROM connectors "
+            "WHERE workspace_id = ? AND display_name = ? AND kind <> 'custom-mcp'"
+        )
+        params: list[object] = [workspace_id, display_name]
+        if exclude_instance_id is not None:
+            sql += " AND instance_id <> ?"
+            params.append(exclude_instance_id)
+        with self._db.connect() as conn:
+            row = conn.execute(sql, tuple(params)).fetchone()
+        return row is not None
+
     def upsert_credentials(
         self,
         *,
@@ -232,10 +287,15 @@ class ConnectorRepo:
     def list_active_mcp_server_names_for_user(self, user_id: int) -> list[str]:
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT mcp_server_name FROM connectors "
-                "WHERE user_id = ? AND status = 'active' AND credential_blob IS NOT NULL "
-                "ORDER BY display_name",
-                (user_id,),
+                "SELECT c.mcp_server_name FROM connectors c "
+                "LEFT JOIN workspace_members m ON m.workspace_id = c.workspace_id "
+                "AND m.user_id = ? AND m.status = 'active' "
+                "WHERE (c.user_id = ? "
+                "OR (c.workspace_id IS NULL AND c.shared = 1) "
+                "OR m.user_id IS NOT NULL) "
+                "AND c.status = 'active' AND c.credential_blob IS NOT NULL "
+                "ORDER BY c.display_name",
+                (user_id, user_id),
             ).fetchall()
         return [str(r["mcp_server_name"]) for r in rows]
 

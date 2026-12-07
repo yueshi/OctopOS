@@ -68,9 +68,11 @@ from octop.infra.connectors.probe import (
 )
 from octop.infra.connectors.service import ConnectorNameTakenError, ConnectorService
 from octop.infra.db.repos.connectors import ConnectorRepo
+from octop.infra.db.repos.workspaces import WORKSPACE_ROLE_ADMIN, WORKSPACE_ROLE_RANK
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.utils.locale import resolve_request_locale
 from octop.infra.utils.ulid import new_ulid
+from octop.infra.workspaces.service import WorkspaceService
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +85,10 @@ class CreateInstanceBody(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     credentials: dict[str, Any] = Field(default_factory=dict)
     shared: bool = False
+    workspace_id: str | None = Field(
+        default=None,
+        description="Bind the instance to a team workspace; null keeps it personal.",
+    )
     default_open: bool = Field(
         default=False,
         description=(
@@ -99,6 +105,13 @@ class PatchInstanceBody(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     credentials: dict[str, Any] | None = None
     shared: bool | None = None
+    workspace_id: str | None = Field(
+        default=None,
+        description=(
+            "Bind/unbind a team workspace. Omit to leave unchanged; null clears "
+            "the workspace binding."
+        ),
+    )
     default_open: bool | None = Field(
         default=None,
         description=(
@@ -296,6 +309,7 @@ def _instance_to_dict(inst: Any) -> dict[str, Any]:
         "has_credentials": inst.has_credentials,
         "default_open": read_default_open(config),
         "shared": bool(inst.shared),
+        "workspace_id": inst.workspace_id,
         "owner_user_id": inst.user_id,
         "created_at": inst.created_at,
         "updated_at": inst.updated_at,
@@ -475,13 +489,34 @@ def _schedule_connector_reload(
     asyncio.create_task(_run())
 
 
-def _can_manage_connector(inst: Any, user: Any) -> bool:
-    return bool(inst.user_id == user.id or user.role == "admin")
+def _can_manage_connector(inst: Any, user: Any, server: Any) -> bool:
+    if user.role == "admin":
+        return True
+    workspace_id = getattr(inst, "workspace_id", None)
+    if not workspace_id:
+        return bool(inst.user_id == user.id)
+    member = WorkspaceService(server.services).membership(workspace_id, user.id)
+    return member is not None and (
+        WORKSPACE_ROLE_RANK[member.role] >= WORKSPACE_ROLE_RANK[WORKSPACE_ROLE_ADMIN]
+    )
 
 
-def _assert_can_manage_connector(inst: Any, user: Any) -> None:
-    if not _can_manage_connector(inst, user):
+def _assert_can_manage_connector(inst: Any, user: Any, server: Any) -> None:
+    if not _can_manage_connector(inst, user, server):
         raise OctopError(ErrorCode.FORBIDDEN, "not your connector instance")
+
+
+def _require_workspace_connector_admin(server: Any, user: Any, workspace_id: str) -> None:
+    service = WorkspaceService(server.services)
+    workspace = service.get(workspace_id)
+    service.assert_team(workspace)
+    service.assert_writable(workspace)
+    service.require_role(
+        workspace_id,
+        user.id,
+        WORKSPACE_ROLE_ADMIN,
+        platform_admin=user.is_admin,
+    )
 
 
 def _raise_name_taken(name: str) -> None:
@@ -512,7 +547,7 @@ def _resolve_custom_target(
     if separator:
         parent = server.services.repos.connector_repo.get(parent_id)
         if parent is not None and is_custom_mcp_kind(parent.kind):
-            _assert_can_manage_connector(parent, user)
+            _assert_can_manage_connector(parent, user, server)
             return parent.user_id, server_name
     return user.id, raw
 
@@ -558,6 +593,7 @@ async def list_instances(
 ) -> list[dict[str, Any]]:
     """List the current user's connected accounts (custom MCP expanded per server)."""
     rows = _connector_service(server).list_instances_for_api(user.id)
+    workspace_access: dict[str, bool] = {}
     for item in rows:
         owner_id = int(item.get("owner_user_id") or user.id)
         owner = server.services.user_repo.get(owner_id)
@@ -565,7 +601,17 @@ async def list_instances(
         item["owner_display_name"] = (
             owner.display_name or owner.username if owner is not None else None
         )
-        item["can_manage"] = owner_id == user.id or user.role == "admin"
+        workspace_id = item.get("workspace_id")
+        if workspace_id:
+            key = str(workspace_id)
+            if key not in workspace_access:
+                member = WorkspaceService(server.services).membership(key, user.id)
+                workspace_access[key] = member is not None and (
+                    WORKSPACE_ROLE_RANK[member.role] >= WORKSPACE_ROLE_RANK[WORKSPACE_ROLE_ADMIN]
+                )
+            item["can_manage"] = user.role == "admin" or workspace_access[key]
+        else:
+            item["can_manage"] = owner_id == user.id or user.role == "admin"
     return rows
 
 
@@ -686,7 +732,7 @@ async def get_instance(
     inst = repo.get(instance_id)
     if inst is None:
         raise OctopError(ErrorCode.CONNECTOR_NOT_FOUND, f"instance {instance_id!r} not found")
-    _assert_can_manage_connector(inst, user)
+    _assert_can_manage_connector(inst, user, server)
 
     data = _instance_to_dict(inst)
     config: dict[str, Any] = {}
@@ -741,7 +787,21 @@ async def create_instance(
     )
     if not description:
         raise OctopError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, "description is required")
-    if repo.name_exists(user.id, display_name) or _custom_name_exists(svc, user.id, display_name):
+    if body.workspace_id is not None:
+        _require_workspace_connector_admin(server, user, body.workspace_id)
+        if body.shared:
+            raise OctopError(
+                ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
+                "workspace connectors cannot be globally shared",
+            )
+    if (
+        repo.name_exists(user.id, display_name)
+        or (
+            body.workspace_id is not None
+            and repo.name_exists_for_workspace(body.workspace_id, display_name)
+        )
+        or _custom_name_exists(svc, user.id, display_name)
+    ):
         _raise_name_taken(display_name)
     cred_input = dict(body.credentials)
 
@@ -764,6 +824,7 @@ async def create_instance(
         display_name=display_name,
         mcp_server_name=mcp_server_name(body.kind, instance_id),
         shared=body.shared,
+        workspace_id=body.workspace_id,
         config_json=build_instance_config_json(
             kind=body.kind,
             default_open=bool(body.default_open),
@@ -783,7 +844,7 @@ async def create_instance(
     _schedule_connector_reload(
         server,
         user.id,
-        all_users=body.shared,
+        all_users=body.shared or body.workspace_id is not None,
         mail_instance_id=instance_id if body.kind == "agently-cli" else None,
     )
     return _instance_to_dict(inst)
@@ -839,12 +900,13 @@ async def patch_instance(
     inst = repo.get(instance_id)
     if inst is None:
         raise OctopError(ErrorCode.CONNECTOR_NOT_FOUND, f"instance {instance_id!r} not found")
-    _assert_can_manage_connector(inst, user)
+    _assert_can_manage_connector(inst, user, server)
     if is_custom_mcp_kind(inst.kind):
         raise OctopError(
             ErrorCode.CONNECTOR_KIND_UNSUPPORTED,
             "use PATCH /connectors/custom-mcp/servers/{name} for custom MCP servers",
         )
+    workspace_change = "workspace_id" in body.model_fields_set
     if (
         body.status is None
         and body.default_open is None
@@ -852,22 +914,53 @@ async def patch_instance(
         and body.description is None
         and body.credentials is None
         and body.shared is None
+        and not workspace_change
     ):
         raise OctopError(
             ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
             "status or default_open is required",
         )
+    if workspace_change:
+        target_workspace = body.workspace_id
+        if target_workspace is not None:
+            _require_workspace_connector_admin(server, user, target_workspace)
+            if body.shared:
+                raise OctopError(
+                    ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
+                    "workspace connectors cannot be globally shared",
+                )
+        repo.set_workspace(
+            instance_id,
+            target_workspace,
+            shared=bool(body.shared) if target_workspace is None else False,
+        )
+        inst = repo.get(instance_id)
+        assert inst is not None
     if body.display_name is not None:
         display_name = body.display_name.strip()
         if not display_name:
             raise OctopError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, "display_name is required")
         svc = _connector_service(server)
-        if repo.name_exists(
-            inst.user_id, display_name, exclude_instance_id=instance_id
-        ) or _custom_name_exists(svc, inst.user_id, display_name):
+        if (
+            repo.name_exists(inst.user_id, display_name, exclude_instance_id=instance_id)
+            or (
+                inst.workspace_id is not None
+                and repo.name_exists_for_workspace(
+                    inst.workspace_id,
+                    display_name,
+                    exclude_instance_id=instance_id,
+                )
+            )
+            or _custom_name_exists(svc, inst.user_id, display_name)
+        ):
             _raise_name_taken(display_name)
         repo.update_metadata(instance_id, display_name=display_name)
-    if body.shared is not None:
+    if body.shared is not None and not workspace_change:
+        if inst.workspace_id is not None and body.shared:
+            raise OctopError(
+                ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
+                "workspace connectors cannot be globally shared",
+            )
         repo.update_metadata(instance_id, shared=body.shared)
     if body.credentials is not None:
         svc = _connector_service(server)
@@ -911,7 +1004,13 @@ async def patch_instance(
     _schedule_connector_reload(
         server,
         inst.user_id,
-        all_users=inst.shared or body.shared is True or body.shared is False,
+        all_users=(
+            workspace_change
+            or inst.workspace_id is not None
+            or inst.shared
+            or body.shared is True
+            or body.shared is False
+        ),
         mail_instance_id=instance_id if inst.kind == "agently-cli" else None,
     )
     return _instance_to_dict(inst)
@@ -950,7 +1049,7 @@ async def delete_instance(
     inst = repo.get(instance_id)
     if inst is None:
         raise OctopError(ErrorCode.CONNECTOR_NOT_FOUND, f"instance {instance_id!r} not found")
-    _assert_can_manage_connector(inst, user)
+    _assert_can_manage_connector(inst, user, server)
     user_id = inst.user_id
     cli_creds: dict[str, Any] | None = None
     if (
@@ -986,7 +1085,7 @@ async def delete_instance(
     _schedule_connector_reload(
         server,
         user_id,
-        all_users=inst.shared,
+        all_users=inst.shared or inst.workspace_id is not None,
         mail_instance_id=instance_id if inst.kind == "agently-cli" else None,
     )
     server.services.audit_repo.write(
@@ -1018,7 +1117,7 @@ async def test_instance(
     inst = repo.get(instance_id)
     if inst is None:
         raise OctopError(ErrorCode.CONNECTOR_NOT_FOUND, f"instance {instance_id!r} not found")
-    _assert_can_manage_connector(inst, user)
+    _assert_can_manage_connector(inst, user, server)
 
     entry = get_catalog_entry(inst.kind)
     if entry is None:
@@ -1333,8 +1432,7 @@ async def refresh_instance(
     inst = repo.get(instance_id)
     if inst is None:
         raise OctopError(ErrorCode.CONNECTOR_NOT_FOUND, f"instance {instance_id!r} not found")
-    if inst.user_id != user.id:
-        raise OctopError(ErrorCode.FORBIDDEN, "not your connector instance")
+    _assert_can_manage_connector(inst, user, server)
     svc = _connector_service(server)
     creds = await svc.ensure_fresh_credentials(instance_id, inst.kind)
     return {"ok": True, "expires_at": creds.get("expires_at")}

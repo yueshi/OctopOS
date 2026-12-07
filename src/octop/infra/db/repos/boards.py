@@ -118,6 +118,24 @@ class LightAppBoardRepo:
             ).fetchall()
         return map_rows(rows, LightAppBoardRow)
 
+    def count_by_workspace(self, workspace_id: str) -> int:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM miniapp_boards WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+        return int(row["n"] or 0)
+
+    def detach_workspace(self, workspace_id: str) -> int:
+        """Return workspace boards to private personal boards before a purge."""
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE miniapp_boards SET workspace_id = NULL, visibility = 'private', "
+                "shared_by = NULL, shared_at = NULL, updated_at = ? WHERE workspace_id = ?",
+                (now_ts(), workspace_id),
+            )
+            return int(cursor.rowcount or 0)
+
     def share(
         self,
         board_id: str,

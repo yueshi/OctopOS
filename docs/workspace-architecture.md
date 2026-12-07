@@ -1,6 +1,6 @@
 # Workspace 架构与功能
 
-> 状态：与当前实现同步（schema v58）。演示版：[workspace-architecture-deck.html](./workspace-architecture-deck.html)。
+> 状态：与当前实现同步（schema v59）。演示版：[workspace-architecture-deck.html](./workspace-architecture-deck.html)。
 >
 > 本文是架构与功能地图；设计取舍见
 > [shared-workspace-data-foundation-design.md](./shared-workspace-data-foundation-design.md)，
@@ -71,7 +71,7 @@ API 层
         │
         ▼
 存储
-  SQLite 或 PostgreSQL，schema v58
+  SQLite 或 PostgreSQL，schema v59
   workspaces / workspace_members / workspace_files / workspace_invites
   workspace_memory_entries (+FTS) / ontologies / entities / entity_links
   thread_members / miniapp_boards / agents.workspace_id ...
@@ -81,10 +81,11 @@ API 层
 
 | 模块 | 职责 | 主要调用方 |
 |---|---|---|
-| `infra/workspaces/service.py` | 个人空间、团队空间、归档/恢复、可见空间、Agent 创建目标空间校验 | `server.py`、API、CLI |
+| `infra/workspaces/service.py` | 个人空间、团队空间、归档/恢复、跨空间 Agent 迁移、归档空间永久删除、可见空间、Agent 创建目标空间校验 | `server.py`、API、CLI |
 | `infra/workspaces/members.py` | 加人、改角色、移除预览、资源转移、最后 owner guard | API |
 | `infra/workspaces/access.py` | `AgentAccess`、`AgentCapability`、私有路径分类 | 路由、Agent 管理、文件工具 |
-| `infra/workspaces/files.py` | 共享文件索引、版本、`If-Match`、路径策略、重建索引 | 文件 API、Agent 工具、MiniApp |
+| `infra/workspaces/files.py` | 共享文件索引、版本历史/恢复、目录 ACL、`If-Match`、路径策略、重建索引 | 文件 API、Agent 工具、MiniApp |
+| `infra/workspaces/acl.py` | 路径前缀规则解析、最具体匹配、角色校验 | `files.py` |
 | `infra/workspaces/invites.py` | 邀请创建/撤销/兑换，token 只存 hash | 邀请 API |
 | `infra/workspaces/memory.py` | 空间记忆主表、FTS、PII、导出/清理 | 记忆 API、Agent 工具 |
 | `infra/ontology/` | 本体版本、实体/别名/关系/合并、行绑定、质量检查 | Data Center、MiniApp、Agent 工具 |
@@ -93,7 +94,7 @@ API 层
 
 ## 3. 数据模型
 
-迁移对：`053_workspaces`、`054_workspace_files_invites`、`055_workspace_memory`、`056_entity_center`、`057_miniapp_board_share`、`058_thread_members`，SQLite 与 PostgreSQL 各一份。
+迁移对：`053_workspaces`、`054_workspace_files_invites`、`055_workspace_memory`、`056_entity_center`、`057_miniapp_board_share`、`058_thread_members`、`059_workspace_file_versions`，SQLite 与 PostgreSQL 各一份。
 
 | 表/字段 | 作用 |
 |---|---|
@@ -106,12 +107,15 @@ API 层
 | `light_apps.workspace_id` / `workspace_default_role` | MiniApp 归属与成员默认权限 |
 | `miniapp_boards.workspace_id` / `visibility` / `shared_by` / `shared_at` | 共享看板 |
 | `workspace_files` | 共享文件索引：路径、大小、sha256、version |
+| `workspace_file_versions` | 历史版本元数据；字节按 sha256 存于 `versions/` |
+| `workspace_path_acl` | 目录/路径前缀的最小 read/write 角色 |
 | `workspace_invites` | 邀请元数据与 token hash |
 | `workspace_memory_entries` | 记忆控制面主表；FTS 为查询索引 |
 | `ontologies` / `entity_type_sources` | 本体版本与类型 source |
 | `entities` / `entity_aliases` / `entity_links` / `entity_bindings` | 实体身份、别名、关系、应用行绑定 |
 | `light_app_tables.entity_*` | 表级实体模式、key 列、列映射 |
 | `usage_log.workspace_id` / `billing_subject` | Token 用量归因 |
+| `connectors.workspace_id` | 连接器归属：空=个人/全局共享，团队空间=成员可用 |
 | `audit_log.workspace_id` | 空间审计 |
 
 约定：
@@ -198,8 +202,10 @@ MiniApp 成员权限 = **工作区角色天花板 ∩**（显式协作者权限�
 - 写/删/移动由 member+ 执行；删除目录按子树重写索引。
 - `workspace_files` 是索引；`POST .../files/rebuild-index` 由 owner/admin 重建。
 - 单文件上限 50 MB；总字节 2 GiB、文件数 20,000（配额返回 `WORKSPACE_QUOTA_EXCEEDED`）。
+- 每次覆盖/删除/移动会把旧内容归档为 `workspace_file_versions`（按 sha256 内容寻址，单文件保留最近 50 版，整个空间历史字节上限 2 GiB）；owner/admin 可查看历史、读取旧版本并恢复为新版本。
+- 目录 ACL 用 `workspace_path_acl` 按路径前缀设置最小 read/write 角色；最具体的规则优先，owner/admin 始终绕过。前缀匹配大小写不敏感，避免 Windows/macOS 大小写变体绕过。受限路径不会出现在低角色成员的列表中，读写/删除/移动同样拒绝。共享路径本身也按不区分大小写处理：大小写变体解析到已存拼写并拒绝创建第二条 active 索引。
 - `.octop`、sessions、`memory.sqlite`、host 绝对路径等运行时文件不会通过共享文件 API 暴露。
-- Agent 工具：`workspace_files_list/read/write/delete`，只在团队空间 Agent 上挂载，并按每轮人类调用者解析权限。
+- Agent 工具：`workspace_files_list/read/write/delete`，只在团队空间 Agent 上挂载，并按每轮人类调用者解析权限（同样受目录 ACL 约束）。
 
 ### 5.4 邀请
 
@@ -234,8 +240,9 @@ MiniApp 成员权限 = **工作区角色天花板 ∩**（显式协作者权限�
 - 应用行是自身字段的权威，实体拥有身份与共享属性。
 - MiniApp `entity_mode=source` 的行写入与实体/binding 在同一个 DB 事务；`projection` 映射列只读；`entity_ref` 校验同空间/类型/active。
 - 支持别名、关系、邻接查询（深度 1–3）、合并/软删除、数据质量检查、PII 呈现。
+- PII 按角色严格处理：owner/admin 明文；member 可见 `shared_pii`，其余 PII 脱敏；viewer 不返回非共享 PII 属性。key/display 属性本身为 PII 时同步掩码 `entity_key`/`canonical_name`；member 别名脱敏、viewer 不返回别名；低角色搜索只匹配非 PII 的 key/display 列，且响应带 `pii_masked`。
 - Agent 工具：`entity_search/get/links/create/update/link/unlink/merge/delete`、`ontology_get/propose`。
-- Pack 导出/导入本体、实体、别名、关系、记忆和文件清单；**不包含文件字节**。
+- Pack 导出/导入本体、实体、别名、关系、记忆和文件清单；**不包含文件字节**。实体导出带 `entity_id`，导入按依赖顺序重映射 `entity_ref` 到目标 workspace 的实体。
 
 ### 5.8 共享看板
 
@@ -291,7 +298,7 @@ MiniApp 成员权限 = **工作区角色天花板 ∩**（显式协作者权限�
 ## 7. 备份、迁移与运维
 
 - 共享文件字节目录纳入 system archive，归档前缀映射为 `shared-workspaces/<workspace_id>`。
-- 数据库迁移必须成对新增 `.sql` 与 `.pg.sql`；当前版本断言 v58。
+- 数据库迁移必须成对新增 `.sql` 与 `.pg.sql`；当前版本断言 v59。
 - 共享文件索引可以从 backend 重建；不要把它当文件内容真相。
 - 空间不是租户；部署方不能用 workspace 做硬隔离/多租户承诺。
 - 变更工作区结构时要同时检查：角色矩阵、Agent 能力注册表、共享文件路径策略、共享 thread 读写 helper、MiniApp capability、配额。
@@ -306,15 +313,18 @@ MiniApp 成员权限 = **工作区角色天花板 ∩**（显式协作者权限�
 - P3b 多用户同帖协作、作者、参与者/未读、HITL override、限流。
 - P4 Entity Center、行写入绑定、Data Center。
 - P5 选定范围：数据质量看板、memory 导出/清理、配额、Pack、共享看板。
+- P5-A：共享文件版本历史（列表/读取/恢复）与目录 ACL。
+- P1-9：`octop workspace` CLI（list/show/create/members）。
 - 团队空间创建专家：workspace_id 透传与 owner/admin/member/viewer 权限。
 - 用量归因：`workspace_id` / `billing_subject` 写入 + 管理员按工作区汇总。
+- 连接器归属：`connectors.workspace_id`；团队空间成员可选用，owner/admin 可管理，个人/全局共享语义保持不变（自定义 MCP 仍按用户/全局共享）。
+- 跨空间迁移与物理删除：owner/admin 双端授权迁移 Agent；归档且无 Agent/MiniApp 的空间可由 owner 永久删除，线程/共享看板退回私有，文件/记忆/实体/邀请/连接器级联清理。
 
 尚未完成/未启用：
 
 - PR-00 / PR-00.5：upstream `develop` 合并、用户组 `GroupAccess` 运行时对齐、迁移编号收敛、CI dashboard job。
-- P1-9：`octop workspace` CLI。
-- P5 其余候选：文件版本历史/目录 ACL、预算/限流、跨空间迁移、物理删除、连接器归属转移。
-- 共享文件历史、文档实时协作/评论/输入状态、Office 集成、微信小程序发布等对标能力。
+- P5 其余候选：预算/限流。
+- 文档实时协作/评论/输入状态、Office 集成、微信小程序发布等对标能力。
 - 历史 `usage_log.workspace_id` 尚未回填，管理员按工作区汇总会显示“未归属”。
 
 ## 9. 相关文档

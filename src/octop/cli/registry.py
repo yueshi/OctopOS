@@ -14,6 +14,11 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     ),
     "config": (".commands.config", "config_group", "CLI defaults (pinned user/agent)."),
     "user": (".commands.user", "user", "User management commands (admin only)."),
+    "workspace": (
+        ".commands.workspace",
+        "workspace",
+        "Collaboration workspace commands (local DB).",
+    ),
     "agent": (".commands.agent", "agent", "Agent lifecycle commands."),
     "chats": (".commands.chats", "chats", "Chat REPL and session management."),
     "channel": (".commands.channel", "channel", "Channel management commands."),

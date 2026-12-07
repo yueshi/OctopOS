@@ -611,6 +611,7 @@
     "WORKSPACE_PERSONAL_IMMUTABLE": "Personal workspaces cannot be shared, transferred, archived or deleted.",
     "WORKSPACE_MEMBER_HAS_RESOURCES": "This member still owns agents or apps. Transfer them to another member first.",
     "WORKSPACE_AGENT_RUNNING": "This member has running agents. Stop them before removing the member.",
+    "WORKSPACE_NOT_EMPTY": "The workspace still owns agents or MiniApps. Transfer or delete them first.",
     "WORKSPACE_RESOURCE_CONFLICT": "A conflicting resource already exists for the target member.",
     "WORKSPACE_FILE_NOT_FOUND": "Shared file not found.",
     "WORKSPACE_FILE_FORBIDDEN": "You do not have permission to access this shared file.",

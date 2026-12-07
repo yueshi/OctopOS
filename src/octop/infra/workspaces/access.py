@@ -23,6 +23,7 @@ from octop.infra.db.repos.workspaces import (
     WORKSPACE_ROLE_OWNER,
     WORKSPACE_ROLE_VIEWER,
 )
+from octop.infra.errors import ErrorCode, OctopError
 
 
 class AgentCapability(StrEnum):
@@ -169,12 +170,21 @@ def classify_workspace_path(path: str | None) -> WorkspacePathKind:
     Does not resolve host-absolute paths; callers pass the workspace-relative
     figure they are about to read/write. Anything unrecognized is ordinary
     content and still requires agent access.
+
+    Dot segments are rejected: the harness backend resolves ``x/../MEMORY.md``
+    to ``MEMORY.md``, so classifying the raw string would let protected files
+    look like ordinary content.
     """
     raw = (path or "").replace("\\", "/").strip()
     while raw.startswith("./"):
         raw = raw[2:]
     rel = raw.lstrip("/")
     parts = [part for part in rel.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "workspace path must not contain '..'",
+        )
     if not parts:
         return WorkspacePathKind.CONTENT
     if len(parts) == 1 and parts[0] in _USER_MEMORY_FILES:

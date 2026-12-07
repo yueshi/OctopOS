@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import posixpath
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -23,7 +24,15 @@ from octop.infra.db.repos.workspace_files import (
     FILE_KIND_FILE,
     WorkspaceFileRow,
 )
+from octop.infra.db.repos.workspaces import WORKSPACE_ROLE_ADMIN, WORKSPACE_ROLE_RANK
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.workspaces.acl import (
+    assert_path_allowed,
+    required_role,
+    role_allows,
+    rule_is_within,
+    validate_acl_roles,
+)
 from octop.infra.workspaces.quotas import (
     MAX_SHARED_WORKSPACE_BYTES,
     MAX_SHARED_WORKSPACE_FILES,
@@ -36,6 +45,10 @@ if TYPE_CHECKING:
 
 MAX_SHARED_FILE_BYTES = 50 * 1024 * 1024
 MAX_SHARED_PATH_CHARS = 1024
+MAX_FILE_VERSIONS = 50
+MAX_VERSION_BYTES = 2 * 1024 * 1024 * 1024
+
+logger = logging.getLogger(__name__)
 
 _DENIED_ANY_COMPONENT = frozenset(
     {
@@ -129,7 +142,14 @@ def _entry_modified(entry: Any) -> str | None:
 
 
 class WorkspaceFileService:
-    def __init__(self, services: SharedServices, workspace: WorkspaceRow) -> None:
+    def __init__(
+        self,
+        services: SharedServices,
+        workspace: WorkspaceRow,
+        *,
+        actor_role: str | None = None,
+        platform_admin: bool = False,
+    ) -> None:
         if workspace.kind != "team":
             raise OctopError(
                 ErrorCode.WORKSPACE_PERSONAL_IMMUTABLE,
@@ -140,6 +160,11 @@ class WorkspaceFileService:
         self._repo = services.workspace_file_repo
         self._root = services.paths.shared_workspaces_dir / workspace.workspace_id / "shared"
         self._backend_instance: BackendProtocol | None = None
+        # ``actor_role=None`` means a trusted internal caller that has already
+        # resolved membership; public transports pass the member role so path
+        # ACLs are enforced.
+        self._actor_role = actor_role
+        self._platform_admin = platform_admin
 
     @property
     def workspace(self) -> WorkspaceRow:
@@ -198,14 +223,273 @@ class WorkspaceFileService:
     def _index_row(self, rel: str) -> WorkspaceFileRow | None:
         return self._repo.get(self._workspace.workspace_id, rel)
 
+    def _case_variant_conflict_conn(self, conn: Any, workspace_id: str, rel: str) -> str | None:
+        """Return an existing spelling that differs only by case, if any."""
+        for candidate in [*self._parent_paths(rel), rel]:
+            row = self._repo.find_active_casefold_conn(conn, workspace_id, candidate)
+            if row is not None and row.path != candidate:
+                return row.path
+        return None
+
     def index_row(self, path: str) -> WorkspaceFileRow | None:
         """Return the active index row for *path* (``None`` when unindexed)."""
         return self._index_row(normalize_shared_path(path))
+
+    # ----- path ACL -------------------------------------------------------
+
+    def _acl_bypassed(self) -> bool:
+        if self._actor_role is None or self._platform_admin:
+            return True
+        rank = WORKSPACE_ROLE_RANK.get(self._actor_role, -1)
+        return rank >= WORKSPACE_ROLE_RANK[WORKSPACE_ROLE_ADMIN]
+
+    def _acl_rules(self) -> list[Any]:
+        return self._services.workspace_path_acl_repo.list_for_workspace(
+            self._workspace.workspace_id
+        )
+
+    def _check_access(self, rel: str, *, write: bool) -> None:
+        if self._acl_bypassed():
+            return
+        assert_path_allowed(
+            self._acl_rules(),
+            rel,
+            actor_role=self._actor_role,
+            write=write,
+        )
+
+    def _check_subtree_access(self, rel: str) -> None:
+        """Deny delete/move when a descendant requires a higher role."""
+        if self._acl_bypassed():
+            return
+        for rule in self._acl_rules():
+            if not rule_is_within(rule.path, rel):
+                continue
+            if not role_allows(self._actor_role, rule.read_role) or not role_allows(
+                self._actor_role, rule.write_role
+            ):
+                raise OctopError(
+                    ErrorCode.WORKSPACE_FILE_FORBIDDEN,
+                    "shared path contains a restricted descendant",
+                )
+
+    def _require_admin(self, message: str) -> None:
+        if not self._acl_bypassed():
+            raise OctopError(ErrorCode.WORKSPACE_FILE_FORBIDDEN, message)
+
+    def _canonical_acl_path(self, rel: str) -> str:
+        """Reuse an existing rule's spelling instead of creating a case duplicate."""
+        folded = rel.casefold()
+        for rule in self._acl_rules():
+            if str(rule.path).casefold() == folded:
+                return str(rule.path)
+        return rel
+
+    def list_acl(self) -> list[Any]:
+        self._require_admin("managing shared path ACLs requires the admin role")
+        return self._acl_rules()
+
+    def set_acl(
+        self,
+        path: str,
+        *,
+        read_role: str,
+        write_role: str,
+        actor_user_id: int,
+    ) -> Any:
+        self._require_admin("managing shared path ACLs requires the admin role")
+        rel = self._canonical_acl_path(normalize_shared_path(path, allow_root=True))
+        read_role, write_role = validate_acl_roles(read_role, write_role)
+        row = self._services.workspace_path_acl_repo.upsert(
+            workspace_id=self._workspace.workspace_id,
+            path=rel,
+            read_role=read_role,
+            write_role=write_role,
+            actor_user_id=actor_user_id,
+        )
+        self._audit(
+            actor_user_id,
+            "workspace.file.acl_set",
+            rel,
+            {"read_role": read_role, "write_role": write_role},
+        )
+        return row
+
+    def delete_acl(self, path: str, *, actor_user_id: int) -> bool:
+        self._require_admin("managing shared path ACLs requires the admin role")
+        rel = self._canonical_acl_path(normalize_shared_path(path, allow_root=True))
+        deleted = self._services.workspace_path_acl_repo.delete(
+            self._workspace.workspace_id,
+            rel,
+        )
+        if deleted:
+            self._audit(actor_user_id, "workspace.file.acl_delete", rel, {})
+        return deleted
+
+    # ----- version history ------------------------------------------------
+
+    @property
+    def versions_root(self) -> Path:
+        return self._root.parent / "versions"
+
+    def _version_blob_path(self, storage_key: str) -> Path:
+        root = self.versions_root.resolve()
+        candidate = (root / storage_key).resolve()
+        if candidate != root and root not in candidate.parents:
+            raise OctopError(
+                ErrorCode.WORKSPACE_FILE_FORBIDDEN,
+                "version storage key escapes the workspace root",
+            )
+        return candidate
+
+    async def _read_backend_bytes(self, rel: str) -> bytes | None:
+        try:
+            response = (await self._get_backend().adownload_files([_backend_path(rel)]))[0]
+            if response.error is None and response.content is not None:
+                return bytes(response.content)
+        except Exception:
+            logger.warning("failed to read old shared file version: %s", rel, exc_info=True)
+        return None
+
+    def _archive_version_conn(
+        self,
+        conn: Any,
+        rel: str,
+        row: WorkspaceFileRow,
+        data: bytes,
+        actor_user_id: int | None,
+    ) -> None:
+        """Write old bytes to content-addressed storage and record metadata."""
+        sha = sha256_bytes(data)
+        storage_key = sha
+        root = self.versions_root
+        root.mkdir(parents=True, exist_ok=True)
+        blob = self._version_blob_path(storage_key)
+        if not blob.exists():
+            blob.write_bytes(data)
+        self._services.workspace_file_version_repo.insert_conn(
+            conn,
+            workspace_id=self._workspace.workspace_id,
+            path=rel,
+            version=row.version,
+            sha256=sha,
+            size=len(data),
+            actor_user_id=actor_user_id,
+            storage_key=storage_key,
+        )
+
+    def _prune_versions(self, *paths: str) -> None:
+        repo = self._services.workspace_file_version_repo
+        stale: set[str] = set()
+        for rel in paths:
+            stale.update(repo.prune(self._workspace.workspace_id, rel, keep=MAX_FILE_VERSIONS))
+        stale.update(
+            repo.prune_workspace_bytes(
+                self._workspace.workspace_id,
+                max_bytes=MAX_VERSION_BYTES,
+            )
+        )
+        for storage_key in stale:
+            if repo.storage_key_referenced(storage_key):
+                continue
+            try:
+                self._version_blob_path(storage_key).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("failed to prune file version blob %s", storage_key)
+
+    async def _collect_subtree_versions(
+        self, rel: str
+    ) -> list[tuple[str, WorkspaceFileRow, bytes]]:
+        with self._services.db.connect() as conn:
+            rows = self._repo.list_subtree_conn(
+                conn,
+                self._workspace.workspace_id,
+                rel,
+                include_deleted=False,
+            )
+        out: list[tuple[str, WorkspaceFileRow, bytes]] = []
+        for row in rows:
+            if row.kind != FILE_KIND_FILE:
+                continue
+            data = await self._read_backend_bytes(row.path)
+            if data is not None:
+                out.append((row.path, row, data))
+        return out
+
+    def history(
+        self,
+        path: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[Any]:
+        rel = normalize_shared_path(path)
+        self._require_admin("shared file history requires the admin role")
+        return self._services.workspace_file_version_repo.list_for_path(
+            self._workspace.workspace_id,
+            rel,
+            limit=limit,
+            offset=offset,
+        )
+
+    def read_version(self, path: str, version: int) -> tuple[bytes, Any]:
+        rel = normalize_shared_path(path)
+        self._require_admin("shared file history requires the admin role")
+        row = self._services.workspace_file_version_repo.get(
+            self._workspace.workspace_id,
+            rel,
+            version,
+        )
+        if row is None:
+            raise OctopError(
+                ErrorCode.WORKSPACE_FILE_NOT_FOUND,
+                f"shared file version not found: {rel!r} v{version}",
+            )
+        blob = self._version_blob_path(row.storage_key)
+        try:
+            data = blob.read_bytes()
+        except OSError as exc:
+            raise OctopError(
+                ErrorCode.WORKSPACE_FILE_NOT_FOUND,
+                f"shared file version blob missing: {rel!r} v{version}",
+            ) from exc
+        if sha256_bytes(data) != row.sha256:
+            raise OctopError(
+                ErrorCode.WORKSPACE_FILE_INDEX_STALE,
+                f"shared file version checksum mismatch: {rel!r} v{version}",
+            )
+        return data, row
+
+    async def restore(
+        self,
+        path: str,
+        version: int,
+        *,
+        expected_version: int | None,
+        actor_user_id: int,
+    ) -> WorkspaceFileRow:
+        rel = normalize_shared_path(path)
+        self._require_admin("restoring a shared file requires the admin role")
+        data, _old = self.read_version(rel, version)
+        row = await self.write(
+            rel,
+            data,
+            expected_version=expected_version,
+            actor_user_id=actor_user_id,
+        )
+        self._audit(
+            actor_user_id,
+            "workspace.file.restore",
+            rel,
+            {"from_version": version, "version": row.version},
+        )
+        return row
 
     # ----- list / read ----------------------------------------------------
 
     async def list(self, path: str | None = ".") -> list[dict[str, object]]:
         rel = normalize_shared_path(path, allow_root=True)
+        self._check_access(rel, write=False)
         self._ensure_root()
         if rel != ".":
             host = self._host_path(rel)
@@ -219,6 +503,7 @@ class WorkspaceFileService:
             )
         entries = getattr(result, "entries", None) or []
         out: list[dict[str, object]] = []
+        acl_rules = [] if self._acl_bypassed() else self._acl_rules()
         with self._services.db.transaction() as conn:
             for entry in entries:
                 child = _entry_path(entry)
@@ -230,9 +515,28 @@ class WorkspaceFileService:
                     continue
                 if rel != "." and not child_rel.startswith(f"{rel}/"):
                     child_rel = f"{rel}/{posixpath.basename(child_rel)}"
+                if not self._acl_bypassed() and not role_allows(
+                    self._actor_role,
+                    required_role(acl_rules, child_rel, write=False),
+                ):
+                    continue
                 kind = FILE_KIND_DIR if _entry_is_dir(entry) else FILE_KIND_FILE
                 size = 0 if kind == FILE_KIND_DIR else _entry_size(entry)
                 index_row = self._repo.get_conn(conn, self._workspace.workspace_id, child_rel)
+                if index_row is None:
+                    index_row = self._repo.find_active_casefold_conn(
+                        conn, self._workspace.workspace_id, child_rel
+                    )
+                    if index_row is not None:
+                        index_row = self._repo.upsert_index_conn(
+                            conn,
+                            workspace_id=self._workspace.workspace_id,
+                            path=index_row.path,
+                            kind=kind,
+                            size=size,
+                            sha256=index_row.sha256,
+                            actor_user_id=None,
+                        )
                 if index_row is None or index_row.kind != kind:
                     index_row = self._repo.upsert_index_conn(
                         conn,
@@ -268,7 +572,18 @@ class WorkspaceFileService:
 
     async def read_bytes(self, path: str) -> tuple[bytes, WorkspaceFileRow]:
         rel = normalize_shared_path(path)
+        self._check_access(rel, write=False)
         row = self._index_row(rel)
+        if row is None:
+            # Treat case-only variants as the same object and read the stored
+            # spelling, so a read cannot create a second active index row.
+            with self._services.db.connect() as conn:
+                case_row = self._repo.find_active_casefold_conn(
+                    conn, self._workspace.workspace_id, rel
+                )
+            if case_row is not None and case_row.path != rel:
+                rel = case_row.path
+                row = case_row
         if row is not None and row.kind == FILE_KIND_DIR:
             raise OctopError(ErrorCode.WORKSPACE_FILE_INVALID, "path is a directory")
         self._host_path(rel)
@@ -322,6 +637,7 @@ class WorkspaceFileService:
         actor_user_id: int,
     ) -> WorkspaceFileRow:
         rel = normalize_shared_path(path)
+        self._check_access(rel, write=True)
         if len(data) > MAX_SHARED_FILE_BYTES:
             raise OctopError(
                 ErrorCode.WORKSPACE_FILE_TOO_LARGE,
@@ -339,8 +655,22 @@ class WorkspaceFileService:
             ) from exc
         sha = sha256_bytes(data)
         workspace_id = self._workspace.workspace_id
+        existing_for_history = self._index_row(rel)
+        old_data = (
+            await self._read_backend_bytes(rel)
+            if existing_for_history is not None
+            and existing_for_history.kind == FILE_KIND_FILE
+            and expected_version == existing_for_history.version
+            else None
+        )
         with self._services.db.transaction() as conn:
             existing = self._repo.get_conn(conn, workspace_id, rel)
+            conflict = self._case_variant_conflict_conn(conn, workspace_id, rel)
+            if conflict is not None:
+                raise OctopError(
+                    ErrorCode.WORKSPACE_FILE_CONFLICT,
+                    f"shared path conflicts by case with {conflict!r}",
+                )
             used_bytes = self._repo.total_bytes_conn(conn, workspace_id)
             replace_bytes = existing.size if existing is not None else 0
             if used_bytes - replace_bytes + len(data) > MAX_SHARED_WORKSPACE_BYTES:
@@ -399,7 +729,16 @@ class WorkspaceFileService:
                     sha256=sha,
                     created_by=actor_user_id,
                 )
-            for parent in self._parent_paths(rel):
+            if existing is not None and old_data is not None:
+                self._archive_version_conn(
+                    conn,
+                    rel,
+                    existing,
+                    old_data,
+                    actor_user_id,
+                )
+            parent_paths = self._parent_paths(rel)
+            for parent in parent_paths:
                 self._repo.upsert_index_conn(
                     conn,
                     workspace_id=workspace_id,
@@ -409,6 +748,12 @@ class WorkspaceFileService:
                     sha256="",
                     actor_user_id=actor_user_id,
                 )
+            self._repo.bump_dirs_conn(
+                conn,
+                workspace_id,
+                parent_paths,
+                updated_by=actor_user_id,
+            )
             response = (await self._get_backend().aupload_files([(_backend_path(rel), data)]))[0]
             if response.error is not None:
                 raise OctopError(
@@ -424,10 +769,13 @@ class WorkspaceFileService:
             rel,
             {"version": row.version, "sha256": row.sha256, "size": row.size},
         )
+        self._prune_versions(rel)
         return row
 
     async def delete(self, path: str, *, expected_version: int | None, actor_user_id: int) -> None:
         rel = normalize_shared_path(path)
+        self._check_access(rel, write=True)
+        self._check_subtree_access(rel)
         workspace_id = self._workspace.workspace_id
         row = self._index_row(rel)
         if row is None:
@@ -443,6 +791,7 @@ class WorkspaceFileService:
                 "shared file version does not match If-Match",
             )
         self._host_path(rel)
+        archive_items = await self._collect_subtree_versions(rel)
         with self._services.db.transaction() as conn:
             if not self._repo.mark_deleted_conn(
                 conn,
@@ -456,6 +805,20 @@ class WorkspaceFileService:
                     ErrorCode.WORKSPACE_FILE_CONFLICT,
                     "shared file version does not match If-Match",
                 )
+            for child_rel, child_row, data in archive_items:
+                self._archive_version_conn(
+                    conn,
+                    child_rel,
+                    child_row,
+                    data,
+                    actor_user_id,
+                )
+            self._repo.bump_dirs_conn(
+                conn,
+                workspace_id,
+                self._parent_paths(rel),
+                updated_by=actor_user_id,
+            )
             response = await self._get_backend().adelete(_backend_path(rel))
             if response.error is not None and "not found" not in response.error.lower():
                 raise OctopError(
@@ -468,6 +831,7 @@ class WorkspaceFileService:
             rel,
             {"version": expected_version, "kind": row.kind},
         )
+        self._prune_versions(*(child_rel for child_rel, _row, _data in archive_items))
 
     async def move(
         self,
@@ -479,6 +843,9 @@ class WorkspaceFileService:
     ) -> WorkspaceFileRow:
         src = normalize_shared_path(source)
         dest = normalize_shared_path(destination)
+        self._check_access(src, write=True)
+        self._check_access(dest, write=True)
+        self._check_subtree_access(src)
         if dest == src or dest.startswith(f"{src}/"):
             raise OctopError(
                 ErrorCode.WORKSPACE_FILE_INVALID,
@@ -512,6 +879,13 @@ class WorkspaceFileService:
             )
         dest_host.parent.mkdir(parents=True, exist_ok=True)
         with self._services.db.transaction() as conn:
+            for candidate in (src, dest):
+                conflict = self._case_variant_conflict_conn(conn, workspace_id, candidate)
+                if conflict is not None:
+                    raise OctopError(
+                        ErrorCode.WORKSPACE_FILE_CONFLICT,
+                        f"shared path conflicts by case with {conflict!r}",
+                    )
             moved = self._repo.move_subtree_conn(
                 conn,
                 workspace_id,
@@ -525,6 +899,30 @@ class WorkspaceFileService:
                     ErrorCode.WORKSPACE_FILE_CONFLICT,
                     "shared file version does not match If-Match",
                 )
+            self._services.workspace_file_version_repo.move_paths_conn(
+                conn,
+                workspace_id,
+                src,
+                dest,
+            )
+            dest_parents = self._parent_paths(dest)
+            for parent in dest_parents:
+                self._repo.upsert_index_conn(
+                    conn,
+                    workspace_id=workspace_id,
+                    path=parent,
+                    kind=FILE_KIND_DIR,
+                    size=0,
+                    sha256="",
+                    actor_user_id=actor_user_id,
+                )
+            touched_parents = list(dict.fromkeys([*self._parent_paths(src), *dest_parents]))
+            self._repo.bump_dirs_conn(
+                conn,
+                workspace_id,
+                touched_parents,
+                updated_by=actor_user_id,
+            )
             src_host.rename(dest_host)
         self._audit(
             actor_user_id,

@@ -63,11 +63,18 @@ def build_workspace_file_tools(
         workspace = team_workspace(services, workspace_id)
         service = WorkspaceService(services)
         if write:
-            service.require_role(workspace.workspace_id, actor, "member")
+            member = service.require_role(workspace.workspace_id, actor, "member")
             service.assert_writable(workspace)
         else:
-            service.require_member(workspace.workspace_id, actor)
-        return WorkspaceFileService(services, workspace), actor
+            member = service.require_member(workspace.workspace_id, actor)
+        return (
+            WorkspaceFileService(
+                services,
+                workspace,
+                actor_role=member.role if member is not None else None,
+            ),
+            actor,
+        )
 
     async def workspace_files_list(
         path: Annotated[

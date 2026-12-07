@@ -8,6 +8,7 @@ is a separate collaboration boundary; it never widens a group-restricted expert.
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Sequence
 
 from octop.infra.db.repos.workspaces import (
@@ -264,6 +265,170 @@ class WorkspaceService:
         assert updated is not None
         self._audit(actor_user_id, "workspace.restore", workspace_id, None, workspace_id)
         return updated
+
+    def transfer_agents(
+        self,
+        workspace_id: str,
+        target_workspace_id: str,
+        agent_ids: Sequence[str],
+        *,
+        actor_user_id: int,
+        platform_admin: bool = False,
+    ) -> dict[str, object]:
+        """Move agents to another team workspace the actor manages.
+
+        The source may be archived (drain before purge); the target must be
+        active. Every moved agent's owner must be an active target member, and
+        shared threads or MiniApps that reference a moving agent block the
+        transfer so they are not silently broken.
+        """
+        source = self.get(workspace_id)
+        target = self.get(target_workspace_id)
+        self.assert_team(source)
+        self.assert_team(target)
+        if source.workspace_id == target.workspace_id:
+            raise OctopError(
+                ErrorCode.WORKSPACE_OP_UNSUPPORTED,
+                "source and target workspaces are the same",
+            )
+        self.assert_writable(target)
+        self.require_role(
+            workspace_id,
+            actor_user_id,
+            WORKSPACE_ROLE_ADMIN,
+            platform_admin=platform_admin,
+        )
+        self.require_role(
+            target_workspace_id,
+            actor_user_id,
+            WORKSPACE_ROLE_ADMIN,
+            platform_admin=platform_admin,
+        )
+        wanted = list(dict.fromkeys(agent_ids))
+        if not wanted:
+            raise OctopError(ErrorCode.WORKSPACE_OP_UNSUPPORTED, "agent_ids is required")
+        by_id = {
+            row.agent_id: row for row in self._services.agent_repo.list_by_workspace(workspace_id)
+        }
+        missing = sorted(set(wanted) - set(by_id))
+        if missing:
+            raise OctopError(
+                ErrorCode.NOT_FOUND,
+                "agent not found in the source workspace",
+                details={"agent_ids": missing},
+            )
+        from octop.infra.agents.teams.service import is_team_agent
+
+        for agent_id in wanted:
+            agent = by_id[agent_id]
+            if agent.user_id is None or is_team_agent(agent):
+                raise OctopError(
+                    ErrorCode.WORKSPACE_FORBIDDEN,
+                    "team/shared agents cannot be transferred between workspaces",
+                    details={"agent_id": agent_id},
+                )
+            if str(agent.last_state or "").strip().lower() == "running":
+                raise OctopError(
+                    ErrorCode.WORKSPACE_AGENT_RUNNING,
+                    "stop the agent before transferring it",
+                    details={"agent_id": agent_id},
+                )
+            if self.membership(target_workspace_id, agent.user_id) is None:
+                raise OctopError(
+                    ErrorCode.WORKSPACE_FORBIDDEN,
+                    "the agent owner must be a member of the target workspace",
+                    details={"agent_id": agent_id, "user_id": agent.user_id},
+                )
+        blocking_apps = sorted(
+            app.app_id
+            for app in self._services.light_app_repo.list_by_workspace(workspace_id)
+            if app.agent_id in set(wanted)
+        )
+        if blocking_apps:
+            raise OctopError(
+                ErrorCode.WORKSPACE_RESOURCE_CONFLICT,
+                "MiniApps reference these agents; delete or move them first",
+                details={"app_ids": blocking_apps},
+            )
+        blocking_threads = sorted(
+            thread.thread_id
+            for thread in self._services.thread_repo.list_by_workspace(workspace_id)
+            if thread.visibility != "private" and thread.agent_id in set(wanted)
+        )
+        if blocking_threads:
+            raise OctopError(
+                ErrorCode.WORKSPACE_RESOURCE_CONFLICT,
+                "shared threads reference these agents; unshare them first",
+                details={"thread_ids": blocking_threads},
+            )
+        moved = self._repo.transfer_agents(
+            workspace_id,
+            target_workspace_id,
+            wanted,
+        )
+        if moved != len(wanted):
+            raise OctopError(
+                ErrorCode.WORKSPACE_RESOURCE_CONFLICT,
+                "some agents changed workspace during the transfer",
+            )
+        self._audit(
+            actor_user_id,
+            "workspace.agent.transfer",
+            workspace_id,
+            {"target_workspace_id": target_workspace_id, "agent_ids": wanted},
+            workspace_id,
+        )
+        return {"moved": moved, "agent_ids": wanted}
+
+    def purge_archived(
+        self,
+        workspace_id: str,
+        *,
+        actor_user_id: int,
+        platform_admin: bool = False,
+    ) -> dict[str, object]:
+        """Physically delete an archived, empty team workspace.
+
+        Agents and MiniApps must be migrated/deleted first. Threads and shared
+        boards are returned to their owners as private rows; files, memory,
+        ontology/entities, invites, members and workspace connectors cascade.
+        """
+        workspace = self.get(workspace_id)
+        self.assert_team(workspace)
+        if workspace.status != WORKSPACE_STATUS_ARCHIVED:
+            raise OctopError(
+                ErrorCode.WORKSPACE_ARCHIVED,
+                "archive the workspace before deleting it",
+            )
+        self.require_role(
+            workspace_id,
+            actor_user_id,
+            WORKSPACE_ROLE_OWNER,
+            platform_admin=platform_admin,
+        )
+        agents = self._services.agent_repo.list_by_workspace(workspace_id)
+        apps = self._services.light_app_repo.list_by_workspace(workspace_id)
+        if agents or apps:
+            raise OctopError(
+                ErrorCode.WORKSPACE_NOT_EMPTY,
+                "workspace still owns agents or MiniApps",
+                details={"agents": len(agents), "apps": len(apps)},
+            )
+        threads = self._services.thread_repo.detach_workspace(workspace_id)
+        boards = self._services.light_app_board_repo.detach_workspace(workspace_id)
+        self._repo.delete(workspace_id)
+        shutil.rmtree(
+            self._services.paths.shared_workspaces_dir / workspace_id,
+            ignore_errors=True,
+        )
+        self._audit(
+            actor_user_id,
+            "workspace.purge",
+            workspace_id,
+            {"threads_detached": threads, "boards_detached": boards},
+            None,
+        )
+        return {"threads_detached": threads, "boards_detached": boards}
 
     def assert_team(self, workspace: WorkspaceRow) -> None:
         if workspace.kind != WORKSPACE_KIND_TEAM:

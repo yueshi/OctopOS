@@ -1,4 +1,4 @@
-"""Shared workspace files: list, read, write, delete, move, rebuild index.
+"""Shared workspace files: list, read, write, delete, move, rebuild index, history.
 
 Paths are normalized POSIX paths relative to ``shared/``. Overwrite, delete and
 move require ``If-Match: "<workspace_files.version>"``; missing prerequisites
@@ -49,6 +49,39 @@ class RebuildIndexOut(BaseModel):
     removed: int = Field(description="Index rows marked deleted because the backend lost them.")
 
 
+class WorkspaceFileVersionOut(BaseModel):
+    path: str
+    version: int
+    size: int
+    sha256: str
+    actor_user_id: int | None = None
+    created_at: int
+
+
+class RestoreWorkspaceFileBody(BaseModel):
+    path: str = Field(description="Path relative to the shared root.")
+    version: int = Field(ge=1, description="Historical version to restore as a new version.")
+
+
+class WorkspacePathAclOut(BaseModel):
+    path: str = Field(description="Shared-root prefix the rule applies to; '.' is the root.")
+    read_role: Literal["viewer", "member", "admin"]
+    write_role: Literal["viewer", "member", "admin"]
+    updated_at: int
+
+
+class SetWorkspacePathAclBody(BaseModel):
+    path: str = Field(description="Directory or file prefix relative to shared/; '.' for all.")
+    read_role: Literal["viewer", "member", "admin"] = Field(
+        default="viewer",
+        description="Minimum workspace role allowed to list/read this subtree.",
+    )
+    write_role: Literal["viewer", "member", "admin"] = Field(
+        default="member",
+        description="Minimum workspace role allowed to write/delete/move this subtree.",
+    )
+
+
 def _if_match_version(if_match: str | None) -> int | None:
     if if_match is None or not if_match.strip():
         return None
@@ -83,7 +116,38 @@ def _file_service(
                 ErrorCode.WORKSPACE_FILE_FORBIDDEN,
                 "viewers have read-only access to shared files",
             )
-    return WorkspaceFileService(server.services, workspace)
+    return WorkspaceFileService(
+        server.services,
+        workspace,
+        actor_role=member.role if member is not None else None,
+        platform_admin=user.is_admin,
+    )
+
+
+def _admin_file_service(
+    server: Any,
+    workspace_id: str,
+    user: Any,
+    *,
+    write: bool = False,
+) -> WorkspaceFileService:
+    service = WorkspaceService(server.services)
+    member = service.require_role(
+        workspace_id,
+        user.id,
+        WORKSPACE_ROLE_ADMIN,
+        platform_admin=user.is_admin,
+    )
+    workspace = service.get(workspace_id)
+    service.assert_team(workspace)
+    if write:
+        service.assert_writable(workspace)
+    return WorkspaceFileService(
+        server.services,
+        workspace,
+        actor_role=member.role if member is not None else None,
+        platform_admin=user.is_admin,
+    )
 
 
 def _file_out(item: dict[str, object]) -> WorkspaceFileOut:
@@ -155,6 +219,157 @@ async def move_workspace_file(
     row = await service.move(
         body.source,
         body.destination,
+        expected_version=_if_match_version(if_match),
+        actor_user_id=user.id,
+    )
+    return WorkspaceFileWriteOut(
+        path=row.path, version=row.version, size=row.size, sha256=row.sha256
+    )
+
+
+def _acl_out(row: Any) -> WorkspacePathAclOut:
+    return WorkspacePathAclOut(
+        path=row.path,
+        read_role=row.read_role,
+        write_role=row.write_role,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get(
+    "/{workspace_id}/file-acl",
+    response_model=list[WorkspacePathAclOut],
+    summary="List shared path ACL rules",
+    description=(
+        "Owner/admin only. Rules use the most specific matching path prefix; "
+        "the defaults are read=viewer and write=member."
+    ),
+)
+async def list_workspace_path_acl(
+    workspace_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> list[WorkspacePathAclOut]:
+    service = _admin_file_service(server, workspace_id, user)
+    return [_acl_out(row) for row in service.list_acl()]
+
+
+@router.put(
+    "/{workspace_id}/file-acl",
+    response_model=WorkspacePathAclOut,
+    summary="Set a shared path ACL rule",
+    description=(
+        "Owner/admin only. The rule applies to the path and everything under it; "
+        "a deeper rule overrides the requirement for its own subtree."
+    ),
+)
+async def set_workspace_path_acl(
+    workspace_id: str,
+    body: SetWorkspacePathAclBody,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> WorkspacePathAclOut:
+    service = _admin_file_service(server, workspace_id, user, write=True)
+    row = service.set_acl(
+        body.path,
+        read_role=body.read_role,
+        write_role=body.write_role,
+        actor_user_id=user.id,
+    )
+    return _acl_out(row)
+
+
+@router.delete(
+    "/{workspace_id}/file-acl",
+    status_code=204,
+    summary="Delete a shared path ACL rule",
+    description="Owner/admin only. Removing a rule restores the workspace defaults.",
+)
+async def delete_workspace_path_acl(
+    workspace_id: str,
+    path: str = Query(description="Shared-root prefix whose rule should be removed."),
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> Response:
+    service = _admin_file_service(server, workspace_id, user, write=True)
+    service.delete_acl(path, actor_user_id=user.id)
+    return Response(status_code=204)
+
+
+@router.get(
+    "/{workspace_id}/file-history",
+    response_model=list[WorkspaceFileVersionOut],
+    summary="List a shared file's version history",
+    description="Owner/admin only. Returns archived versions newest first.",
+)
+async def workspace_file_history(
+    workspace_id: str,
+    path: str = Query(description="Path relative to the shared root."),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> list[WorkspaceFileVersionOut]:
+    service = _admin_file_service(server, workspace_id, user)
+    rows = service.history(path, limit=limit, offset=offset)
+    return [
+        WorkspaceFileVersionOut(
+            path=row.path,
+            version=row.version,
+            size=row.size,
+            sha256=row.sha256,
+            actor_user_id=row.actor_user_id,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+
+
+@router.get(
+    "/{workspace_id}/file-version",
+    response_class=Response,
+    summary="Read one historical version of a shared file",
+    description="Owner/admin only. Returns the archived raw bytes.",
+)
+async def read_workspace_file_version(
+    workspace_id: str,
+    path: str = Query(description="Path relative to the shared root."),
+    version: int = Query(ge=1, description="Historical version to read."),
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> Response:
+    service = _admin_file_service(server, workspace_id, user)
+    data, row = service.read_version(path, version)
+    media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    if media_type.startswith("text/") or media_type in {"application/json", "application/xml"}:
+        media_type = f"{media_type}; charset=utf-8"
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"ETag": f'"{row.version}"', "X-Octop-Sha256": row.sha256},
+    )
+
+
+@router.post(
+    "/{workspace_id}/file-restore",
+    response_model=WorkspaceFileWriteOut,
+    summary="Restore a historical shared file version",
+    description=(
+        "Owner/admin only. Archives the current file (when present) and writes "
+        "the selected version as a new current version."
+    ),
+)
+async def restore_workspace_file_version(
+    workspace_id: str,
+    body: RestoreWorkspaceFileBody,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> WorkspaceFileWriteOut:
+    service = _admin_file_service(server, workspace_id, user, write=True)
+    row = await service.restore(
+        body.path,
+        body.version,
         expected_version=_if_match_version(if_match),
         actor_user_id=user.id,
     )

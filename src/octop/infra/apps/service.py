@@ -2667,17 +2667,20 @@ class AppService:
                     ErrorCode.WORKSPACE_ARCHIVED,
                     "workspace is archived and read-only",
                 )
-            member = self._workspace_repo.get_member(agent_workspace_id, owner_user_id)
-            if member is None or member.status != MEMBER_STATUS_ACTIVE:
-                raise OctopError(
-                    ErrorCode.WORKSPACE_RESOURCE_CONFLICT,
-                    "the hosting agent belongs to another workspace",
-                )
-            if member.role == WORKSPACE_ROLE_VIEWER:
-                raise OctopError(
-                    ErrorCode.WORKSPACE_FORBIDDEN,
-                    "viewers cannot create apps",
-                )
+            # Personal workspaces cannot have members; hosting an app on
+            # another user's personal agent is the existing app-ACL flow.
+            if workspace_row is not None and not workspace_row.is_personal:
+                member = self._workspace_repo.get_member(agent_workspace_id, owner_user_id)
+                if member is None or member.status != MEMBER_STATUS_ACTIVE:
+                    raise OctopError(
+                        ErrorCode.WORKSPACE_RESOURCE_CONFLICT,
+                        "the hosting agent belongs to another workspace",
+                    )
+                if member.role == WORKSPACE_ROLE_VIEWER:
+                    raise OctopError(
+                        ErrorCode.WORKSPACE_FORBIDDEN,
+                        "viewers cannot create apps",
+                    )
         workspace_id = agent_workspace_id
         app_id = self._app_repo.allocate_id()
         row = self._app_repo.create(

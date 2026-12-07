@@ -67,6 +67,56 @@ class PreparedDashboardTurn:
     inbound_attachments: list[dict[str, str]]
 
 
+def _client_session_key(
+    *,
+    agent_id: str,
+    user_id: int,
+    thread_registry: Any,
+    session_key: str | None,
+) -> str:
+    """Resolve a dashboard session key, rejecting keys that belong to someone else.
+
+    The dashboard may reuse one of the caller's existing channel sessions (for
+    example an IM session it owns) by sending its key, but a client-supplied
+    key must never bind another user's session or thread.
+    """
+    canonical = ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=user_id)
+    if not session_key or session_key == canonical:
+        return canonical
+    session = thread_registry.get_session(session_key)
+    if (
+        session is None
+        or str(getattr(session, "agent_id", "")) != agent_id
+        or int(getattr(session, "user_id", -1)) != user_id
+    ):
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "session_key does not belong to the current user",
+        )
+    return session_key
+
+
+def _require_bound_thread_access(
+    *,
+    thread_registry: Any,
+    thread_id: str,
+    user_id: int,
+    server: Any | None,
+    user: Any | None,
+) -> None:
+    row = thread_registry.get_thread(thread_id)
+    if row is None or row.user_id == user_id:
+        return
+    if server is None or user is None:
+        raise OctopError(ErrorCode.FORBIDDEN, "thread not owned by user")
+    require_thread_post(
+        server,
+        row,
+        user_id,
+        platform_admin=bool(getattr(user, "is_admin", False)),
+    )
+
+
 async def resolve_thread_id(
     *,
     agent_id: str,
@@ -77,7 +127,12 @@ async def resolve_thread_id(
     server: Any | None = None,
     user: Any | None = None,
 ) -> tuple[str, str]:
-    sk = session_key or ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=user_id)
+    sk = _client_session_key(
+        agent_id=agent_id,
+        user_id=user_id,
+        thread_registry=thread_registry,
+        session_key=session_key,
+    )
     if thread_id:
         row = thread_registry.get_thread(thread_id)
         if row is None or row.agent_id != agent_id:
@@ -95,6 +150,13 @@ async def resolve_thread_id(
         return thread_id, sk
     bound = thread_registry.get_bound_thread_id(sk)
     if bound:
+        _require_bound_thread_access(
+            thread_registry=thread_registry,
+            thread_id=bound,
+            user_id=user_id,
+            server=server,
+            user=user,
+        )
         return bound, sk
     tid = await thread_registry.get_or_create_by_key(
         session_key=sk,

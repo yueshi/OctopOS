@@ -176,6 +176,8 @@ center.
 | `PATCH`  | `/workspaces/{id}` | owner/admin | body `{name}`. Personal spaces are immutable. |
 | `POST`   | `/workspaces/{id}/archive` | owner/admin | Archived spaces are read-only; membership changes stay allowed. |
 | `POST`   | `/workspaces/{id}/restore` | owner/admin | Back to active. |
+| `POST`   | `/workspaces/{id}/agents/transfer` | owner/admin of both | body `{target_workspace_id, agent_ids}`. Moves agents between team spaces; owners must already be target members; referenced MiniApps/shared threads block it. |
+| `DELETE` | `/workspaces/{id}` | owner | Permanently delete an **archived** space with no agents/MiniApps. Threads and shared boards return to private; files, memory, entities, invites, members and workspace connectors are deleted. |
 | `GET`    | `/workspaces/{id}/members` | member | Active members with roles. |
 | `POST`   | `/workspaces/{id}/members` | owner/admin | body `{username, role}` where role is `admin/member/viewer`. Admins may not add admins; owners may. |
 | `PATCH`  | `/workspaces/{id}/members/{user_id}` | owner/admin | body `{role}`. Only owners may grant/revoke owner/admin; the last owner cannot be demoted. |
@@ -187,8 +189,13 @@ center.
 Paths are normalized POSIX paths relative to the workspace's `shared/` root.
 `version` is the optimistic-concurrency token: overwrite, delete and move
 require `If-Match: "<version>"` — a missing precondition is `428` and a stale
-version is `409`. `MAX_SHARED_FILE_BYTES` caps a single write. Archived
-workspaces are read-only; viewers may list and read only.
+version is `409`. Versions are monotonic per path: deleting and recreating a
+file or directory never resets the token to `1`, so an old `If-Match` cannot
+silently match the new object. Directory versions track the whole subtree: any
+child create/overwrite/delete/move bumps every ancestor directory version, so a
+stale directory token cannot delete or move newly added children.
+`MAX_SHARED_FILE_BYTES` caps a single write. Archived workspaces are read-only;
+viewers may list and read only.
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
@@ -198,11 +205,28 @@ workspaces are read-only; viewers may list and read only.
 | `DELETE` | `/workspaces/{id}/files/{path}` | member+ | File or directory subtree; `If-Match` on the target's version. |
 | `POST`   | `/workspaces/{id}/files/move` | member+ | body `{source, destination}`; `If-Match` applies to `source`. Directory subtrees are rewritten. |
 | `POST`   | `/workspaces/{id}/files/rebuild-index` | owner/admin | Walk the backend and repair the `workspace_files` index. |
+| `GET`    | `/workspaces/{id}/file-history?path=` | owner/admin | Archived versions, newest first (`limit`, `offset`). |
+| `GET`    | `/workspaces/{id}/file-version?path=&version=` | owner/admin | Archived raw bytes for one version. |
+| `POST`   | `/workspaces/{id}/file-restore` | owner/admin | body `{path, version}`; `If-Match` on the current version. Archives the current bytes and writes the chosen version as a new version. |
+| `GET`    | `/workspaces/{id}/file-acl` | owner/admin | List path-prefix rules (`read_role` / `write_role`). |
+| `PUT`    | `/workspaces/{id}/file-acl` | owner/admin | body `{path, read_role, write_role}`; upserts one prefix rule. |
+| `DELETE` | `/workspaces/{id}/file-acl?path=` | owner/admin | Remove one prefix rule. |
+
+`workspace_path_acl` rules apply to a path and its subtree; the deepest
+matching prefix wins, and the defaults are read=`viewer`, write=`member`.
+Prefix matching is case-insensitive so a case-only variant cannot bypass a
+rule on Windows/macOS case-insensitive volumes. Owners and admins bypass the
+rules. Restricted paths are omitted from member and viewer listings and return
+`403 WORKSPACE_FILE_FORBIDDEN` on direct read/write/delete/move. Version bytes are content-addressed under
+`shared_workspaces/<id>/versions/`; a file keeps its newest 50 versions and a
+workspace keeps at most 2 GiB of history.
 
 Shared-file writes enforce workspace quotas for total bytes and file count;
 memory creation enforces the entry quota and entity creation the active-entity
 quota. All return `409 WORKSPACE_QUOTA_EXCEEDED` with `{resource, limit, used}`.
 
+Shared paths are treated as case-insensitive for identity: a case-only variant
+resolves to the stored spelling and cannot create a second active index row.
 Runtime files (`.octop`, sessions, `memory.sqlite`, host-absolute paths) are
 never exposed through these routes. Bytes live under
 `~/.octop/shared_workspaces/<id>/shared/`; the database only stores metadata.
@@ -284,15 +308,23 @@ authoritative for their own fields; entities own identity and shared
 properties. `entity_key` is normalized and unique only for active entities;
 merged ids resolve to the winner on read while writes return `ENTITY_MERGED`.
 
+PII presentation is role-scoped. Owner/admin see raw values. Members see
+`shared_pii` properties as-is but get non-shared PII masked; viewers never
+receive non-shared PII properties. When a type's key or display property is
+PII, `entity_key` and `canonical_name` are masked for members/viewers too,
+member aliases are redacted, viewer aliases are omitted, and the response sets
+`pii_masked=true`. Low-role search only matches non-PII key/display columns and
+never property JSON, so a PII value cannot be discovered through search.
+
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
 | `GET`    | `/workspaces/{id}/ontology` | member | Active ontology (`definition`). |
 | `GET`    | `/workspaces/{id}/ontology/versions` | member | Version history. |
 | `POST`   | `/workspaces/{id}/ontology` | member+ | body `{definition, activate?, allow_breaking?}`. Members create drafts; publishing needs owner/admin. Breaking changes require `allow_breaking`. |
 | `POST`   | `/workspaces/{id}/ontology/{version}/activate` | owner/admin | Publish a draft. |
-| `GET`    | `/workspaces/{id}/entities?type_key=&q=` | member | Search entities. PII properties are masked for members and hidden from viewers. |
+| `GET`    | `/workspaces/{id}/entities?type_key=&q=` | member | Search entities. `q` only matches non-PII key/display columns for members/viewers; results carry role-scoped PII masking (`pii_masked`). |
 | `POST`   | `/workspaces/{id}/entities` | member+ | body `{type_key, properties, aliases?}`. Duplicate active key → `409`. |
-| `GET`    | `/workspaces/{id}/entities/{entity_id}` | member | Entity + aliases + binding summary. |
+| `GET`    | `/workspaces/{id}/entities/{entity_id}` | member | Entity + aliases + binding summary. Viewer aliases are omitted; member aliases are PII-redacted. |
 | `PATCH`  | `/workspaces/{id}/entities/{entity_id}` | member+ | body `{properties, expected_version}`; key changes → `ENTITY_KEY_IMMUTABLE`; stale version → `409`. |
 | `DELETE` | `/workspaces/{id}/entities/{entity_id}` | owner/admin | Blocked while bindings/links exist unless `force=true`. |
 | `POST`   | `/workspaces/{id}/entities/{entity_id}/aliases` | member+ | body `{alias}`. |
@@ -302,9 +334,9 @@ merged ids resolve to the winner on read while writes return `ENTITY_MERGED`.
 | `DELETE` | `/workspaces/{id}/links/{link_id}` | member+ | Soft-delete the edge. |
 | `POST`   | `/workspaces/{id}/entities/merge` | owner/admin | body `{winner_entity_id, loser_entity_ids}`; aliases/links/bindings move to the winner. |
 | `POST`   | `/workspaces/{id}/entities/{entity_id}/bindings` | member+ | Bind an app row/column to the entity (record/reference). |
-| `GET`    | `/workspaces/{id}/data-quality` | member | Duplicate candidates, orphan entities, types without a source, shared PII, dangling bindings. |
+| `GET`    | `/workspaces/{id}/data-quality` | member | Duplicate candidates (labels masked by role), orphan entities, types without a source, shared PII, dangling bindings. |
 | `GET`    | `/workspaces/{id}/pack` | owner/admin | Portable pack: ontology, entities, aliases, links, memory and file manifest (no file bytes). |
-| `POST`   | `/workspaces/{id}/pack/import` | owner/admin | body `{pack, dry_run}`. Imports a new ontology version, skips existing entity keys; `dry_run` default true. |
+| `POST`   | `/workspaces/{id}/pack/import` | owner/admin | body `{pack, dry_run}`. Imports a new ontology version, skips existing entity keys; `dry_run` default true. Exported entities carry `entity_id`; entity_ref properties are remapped to the target workspace and imported in dependency order. |
 | `PUT`    | `/apps/{app_id}/tables/{table_key}/entity-binding` | edit_structure + workspace owner/admin | body `{entity_type, entity_mode, key_columns, column_map}`. `source` claims the type; only one source per type. |
 | `POST`   | `/apps/{app_id}/entity-labels` | `entity.read` capability + workspace member | body `{entity_ids}` → opaque id/type/label. Non-members and external collaborators are rejected. |
 | `POST`   | `/apps/{app_id}/entities` | `entity.write` capability + workspace member | Create an entity from the page bridge. |
@@ -892,6 +924,12 @@ for non-`/` paths.
 | `POST`   | `/connectors/custom-mcp/test` | user | probe a custom MCP server (inline spec or saved name) |
 | `GET`    | `/connectors/oauth/callback` | public | OAuth redirect target |
 | `GET`    | `/connectors/oauth/pending/{state_id}` | user | poll the OAuth result |
+
+`POST`/`PATCH /connector-instances` accept `workspace_id` to bind an instance
+to a team workspace. Workspace instances are visible to active members and can
+only be managed by workspace owners/admins (or platform admins); `shared`
+global sharing cannot be combined with a workspace binding. Custom MCP servers
+remain user-scoped.
 
 Custom MCP OAuth (streamable HTTP, public HTTPS URL only): OctopOS discovers the authorization
 server from the MCP URL (401 / RFC 9728 protected-resource metadata), requires dynamic client

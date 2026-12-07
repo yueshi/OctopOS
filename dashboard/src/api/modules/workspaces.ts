@@ -51,6 +51,19 @@ export interface RemovalPreview {
   requires_transfer: boolean;
 }
 
+export interface WorkspaceAgentSummary {
+  agent_id: string;
+  name: string;
+  state: string;
+  user_id: number | null;
+  workspace_shared: boolean;
+}
+
+export interface WorkspacePurgeResult {
+  threads_detached: number;
+  boards_detached: number;
+}
+
 export const workspacesApi = {
   list: () => request<Workspace[]>("/workspaces"),
 
@@ -79,6 +92,33 @@ export const workspacesApi = {
     request<Workspace>(
       `/workspaces/${encodeURIComponent(workspaceId)}/restore`,
       { method: "POST" },
+    ),
+
+  purge: (workspaceId: string) =>
+    request<WorkspacePurgeResult>(
+      `/workspaces/${encodeURIComponent(workspaceId)}`,
+      { method: "DELETE" },
+    ),
+
+  listAgents: (workspaceId: string) =>
+    request<WorkspaceAgentSummary[]>(
+      `/agents?workspace_id=${encodeURIComponent(workspaceId)}`,
+    ),
+
+  transferAgents: (
+    workspaceId: string,
+    targetWorkspaceId: string,
+    agentIds: string[],
+  ) =>
+    request<{ moved: number; agent_ids: string[] }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/agents/transfer`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          target_workspace_id: targetWorkspaceId,
+          agent_ids: agentIds,
+        }),
+      },
     ),
 
   sharedThreads: (workspaceId: string, limit = 100) =>

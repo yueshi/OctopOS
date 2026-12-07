@@ -154,11 +154,27 @@ async def require_agent_workspace(
 
 
 def workspace_api_path(raw: str) -> str:
-    """Map dashboard ``/`` / ``/foo`` paths to workspace-relative fragments for I/O."""
+    """Map dashboard ``/`` / ``/foo`` paths to workspace-relative fragments for I/O.
+
+    Dot segments are resolved here rather than left to the backend: capability
+    classification runs on the returned fragment, so ``docs/../.octop`` must
+    not be able to look like ordinary content. A path that escapes the
+    workspace root is rejected outright.
+    """
     text = raw.strip().replace("\\", "/")
     if not text or text == "/":
         return "."
-    return text.lstrip("/")
+    parts: list[str] = []
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "workspace path must not contain '..'",
+            )
+        parts.append(part)
+    return "/".join(parts) or "."
 
 
 def reanchor_entry_path(entry_path: str, *, parent: str) -> str:

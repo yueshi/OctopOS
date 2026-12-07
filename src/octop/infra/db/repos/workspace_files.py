@@ -7,6 +7,7 @@ never store file contents here.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -86,6 +87,36 @@ class WorkspaceFileRepo:
         row = conn.execute(sql, (workspace_id, path)).fetchone()
         return WorkspaceFileRow.from_row(row) if row else None
 
+    def find_active_casefold_conn(
+        self,
+        conn: Any,
+        workspace_id: str,
+        path: str,
+    ) -> WorkspaceFileRow | None:
+        """Find an active row whose path differs only by case.
+
+        Shared workspace paths are treated as case-insensitive for identity
+        (matching ACL matching): case-only variants must not create a second
+        active index row on Windows/macOS case-insensitive volumes.
+        """
+        if path.isascii():
+            row = conn.execute(
+                "SELECT * FROM workspace_files WHERE workspace_id = ? "
+                "AND deleted_at IS NULL AND LOWER(path) = LOWER(?) "
+                "ORDER BY id DESC LIMIT 1",
+                (workspace_id, path),
+            ).fetchone()
+            return WorkspaceFileRow.from_row(row) if row else None
+        rows = conn.execute(
+            "SELECT * FROM workspace_files WHERE workspace_id = ? AND deleted_at IS NULL",
+            (workspace_id,),
+        ).fetchall()
+        folded = path.casefold()
+        for candidate in rows:
+            if str(candidate["path"]).casefold() == folded:
+                return WorkspaceFileRow.from_row(candidate)
+        return None
+
     def list_all(
         self, workspace_id: str, *, include_deleted: bool = False
     ) -> list[WorkspaceFileRow]:
@@ -131,6 +162,19 @@ class WorkspaceFileRepo:
 
     # ----- writes (callers own the transaction) ---------------------------
 
+    def next_version_conn(self, conn: Any, workspace_id: str, path: str) -> int:
+        """Return the next If-Match version for *path*, including deleted rows.
+
+        A delete/recreate cycle must not reset the token to 1: a client holding
+        the old version could otherwise silently overwrite the new file (ABA).
+        """
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) FROM workspace_files "
+            "WHERE workspace_id = ? AND path = ?",
+            (workspace_id, path),
+        ).fetchone()
+        return int(row[0] or 0) + 1
+
     def insert_conn(
         self,
         conn: Any,
@@ -145,11 +189,12 @@ class WorkspaceFileRepo:
     ) -> WorkspaceFileRow:
         stamp = now_ts() if ts is None else ts
         file_id = new_file_id()
+        version = self.next_version_conn(conn, workspace_id, path)
         conn.execute(
             "INSERT INTO workspace_files("
             "file_id, workspace_id, path, kind, size, sha256, version, "
             "meta_json, created_by, updated_by, created_at, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, 1, '{}', ?, ?, ?, ?)",
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?)",
             (
                 file_id,
                 workspace_id,
@@ -157,6 +202,7 @@ class WorkspaceFileRepo:
                 kind,
                 size,
                 sha256,
+                version,
                 created_by,
                 created_by,
                 stamp,
@@ -304,6 +350,39 @@ class WorkspaceFileRepo:
         if refreshed is None:
             raise RuntimeError(f"workspace file refresh failed: {workspace_id}/{path}")
         return refreshed
+
+    def bump_dirs_conn(
+        self,
+        conn: Any,
+        workspace_id: str,
+        paths: Sequence[str],
+        *,
+        updated_by: int | None,
+        ts: int | None = None,
+    ) -> int:
+        """Bump directory versions for every ancestor touched by a child change.
+
+        A directory's version is its ``If-Match`` token, so it must change when
+        anything below it changes; otherwise a stale tree delete/move could
+        silently remove a child created after the token was read.
+        """
+        unique = tuple(dict.fromkeys(path for path in paths if path))
+        if not unique:
+            return 0
+        placeholders = ", ".join("?" * len(unique))
+        cursor = conn.execute(
+            "UPDATE workspace_files SET version = version + 1, updated_by = ?, "
+            "updated_at = ? WHERE workspace_id = ? AND deleted_at IS NULL "
+            f"AND kind = ? AND path IN ({placeholders})",
+            (
+                updated_by,
+                now_ts() if ts is None else int(ts),
+                workspace_id,
+                FILE_KIND_DIR,
+                *unique,
+            ),
+        )
+        return int(cursor.rowcount or 0)
 
     def mark_missing_deleted_conn(
         self,

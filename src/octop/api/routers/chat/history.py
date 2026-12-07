@@ -260,6 +260,7 @@ async def list_threads(
                 owner_names[owner_id] = owner.username
     rows_out: list[dict[str, Any]] = []
     for r in rows:
+        is_shared_row = r.user_id != effective_uid
         members = thread_registry.members_for_thread(r.thread_id)
         if members:
             participant_count = len(members)
@@ -280,7 +281,10 @@ async def list_threads(
                 "title": r.title,
                 "channel_type": r.channel_type,
                 "channel_chat_type": _thread_channel_chat_type(r.session_key),
-                "session_key": r.session_key,
+                # The list is visible to every workspace member; keep the
+                # creator's private session key/artifacts out of it. The
+                # single-thread history endpoint does the same for shared rows.
+                "session_key": None if is_shared_row else r.session_key,
                 "last_active": r.last_active,
                 "created_at": r.created_at,
                 "is_active": r.thread_id == bound,
@@ -289,9 +293,13 @@ async def list_threads(
                 "model_ref": r.model_ref,
                 "reasoning_mode": r.reasoning_mode,
                 "reasoning_effort": r.reasoning_effort,
-                "conversation_mode": r.conversation_mode or "craft",
-                "pending_plan_path": r.pending_plan_path,
-                "hitl_policy": _hitl_policy_payload(r),
+                "conversation_mode": "craft" if is_shared_row else (r.conversation_mode or "craft"),
+                "pending_plan_path": None if is_shared_row else r.pending_plan_path,
+                "hitl_policy": (
+                    parse_hitl_session_policy(None).to_dict()
+                    if is_shared_row
+                    else _hitl_policy_payload(r)
+                ),
                 "shared": r.visibility == "workspace",
                 "workspace_id": r.workspace_id,
                 "owner_user_id": r.user_id,
@@ -307,7 +315,7 @@ async def list_threads(
                 "turn_active": hub.is_turn_active(r.thread_id),
                 "awaiting_user": r.thread_id in awaiting_ids,
                 **thread_artifacts_payload(
-                    r.artifacts,
+                    () if is_shared_row else r.artifacts,
                     workspace_dir,
                     default_agent_id=agent_id,
                 ),

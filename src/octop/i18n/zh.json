@@ -611,6 +611,7 @@
     "WORKSPACE_PERSONAL_IMMUTABLE": "个人空间不能邀请、转让、归档或删除。",
     "WORKSPACE_MEMBER_HAS_RESOURCES": "该成员名下仍有 Agent 或应用，请先转移给其他成员。",
     "WORKSPACE_AGENT_RUNNING": "该成员有正在运行的 Agent，请先停止后再移除。",
+    "WORKSPACE_NOT_EMPTY": "工作区仍有 Agent 或 MiniApp，请先迁移或删除。",
     "WORKSPACE_RESOURCE_CONFLICT": "目标成员名下存在同名资源，无法完成转移。",
     "WORKSPACE_FILE_NOT_FOUND": "共享文件不存在。",
     "WORKSPACE_FILE_FORBIDDEN": "你没有访问该共享文件的权限。",

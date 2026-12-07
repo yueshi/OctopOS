@@ -71,6 +71,8 @@ from octop.infra.db.repos.usage import UsageRepo
 from octop.infra.db.repos.user_policies import UserPolicyRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.repos.voice_providers import VoiceProviderRepo
+from octop.infra.db.repos.workspace_acl import WorkspacePathAclRepo
+from octop.infra.db.repos.workspace_file_versions import WorkspaceFileVersionRepo
 from octop.infra.db.repos.workspace_files import WorkspaceFileRepo
 from octop.infra.db.repos.workspace_invites import WorkspaceInviteRepo
 from octop.infra.db.repos.workspace_memory import WorkspaceMemoryRepo
@@ -145,6 +147,8 @@ class RepoBundle:
     external_delivery_repo: ExternalDeliveryRepo
     workspace_repo: WorkspaceRepo
     workspace_file_repo: WorkspaceFileRepo
+    workspace_file_version_repo: WorkspaceFileVersionRepo
+    workspace_path_acl_repo: WorkspacePathAclRepo
     workspace_invite_repo: WorkspaceInviteRepo
     workspace_memory_repo: WorkspaceMemoryRepo
     ontology_repo: OntologyRepo
@@ -217,6 +221,8 @@ class RepoBundle:
             external_delivery_repo=ExternalDeliveryRepo(db),
             workspace_repo=WorkspaceRepo(db),
             workspace_file_repo=WorkspaceFileRepo(db),
+            workspace_file_version_repo=WorkspaceFileVersionRepo(db),
+            workspace_path_acl_repo=WorkspacePathAclRepo(db),
             workspace_invite_repo=WorkspaceInviteRepo(db),
             workspace_memory_repo=WorkspaceMemoryRepo(db),
             ontology_repo=OntologyRepo(db),
@@ -477,6 +483,14 @@ class SharedServices:
     @property
     def workspace_file_repo(self) -> WorkspaceFileRepo:
         return self.repos.workspace_file_repo
+
+    @property
+    def workspace_file_version_repo(self) -> WorkspaceFileVersionRepo:
+        return self.repos.workspace_file_version_repo
+
+    @property
+    def workspace_path_acl_repo(self) -> WorkspacePathAclRepo:
+        return self.repos.workspace_path_acl_repo
 
     @property
     def workspace_invite_repo(self) -> WorkspaceInviteRepo:

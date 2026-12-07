@@ -300,6 +300,32 @@ class ThreadRepo:
             )
             return int(cursor.rowcount or 0) > 0
 
+    def count_by_workspace(self, workspace_id: str) -> int:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM threads WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+        return int(row["n"] or 0)
+
+    def list_by_workspace(self, workspace_id: str) -> list[ThreadRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM threads WHERE workspace_id = ? ORDER BY thread_id",
+                (workspace_id,),
+            ).fetchall()
+        return map_rows(rows, ThreadRow)
+
+    def detach_workspace(self, workspace_id: str) -> int:
+        """Return workspace threads to private personal threads before a purge."""
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE threads SET workspace_id = NULL, visibility = 'private', "
+                "shared_by = NULL, shared_at = NULL WHERE workspace_id = ?",
+                (workspace_id,),
+            )
+            return int(cursor.rowcount or 0)
+
     def unshare_workspace(self, thread_id: str) -> bool:
         """Return a thread to private, keeping workspace_id/shared_* for audit."""
         with self._db.transaction() as conn:

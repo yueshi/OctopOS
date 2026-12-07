@@ -154,3 +154,203 @@ async def test_shared_file_delete_rebuild_and_archive(env) -> None:
     personal = await client.get(f"/api/workspaces/{personal_id}/files", headers=owner)
     assert personal.status_code == 409
     assert personal.json()["error"]["code"] == "WORKSPACE_PERSONAL_IMMUTABLE"
+
+
+async def test_archived_workspace_rejects_history_and_acl_writes(env) -> None:
+    client, srv, admin_auth = env
+    owner = await create_user(client, admin_auth, username="arch_file_owner")
+    ws_id = await _team_with_roles(client, owner, srv, {})
+    path = f"/api/workspaces/{ws_id}/files/snap.txt"
+    acl_url = f"/api/workspaces/{ws_id}/file-acl"
+    history_url = f"/api/workspaces/{ws_id}/file-history"
+
+    first = await client.put(path, headers=owner, content=b"one")
+    assert first.status_code == 200, first.text
+    second = await client.put(path, headers={**owner, "If-Match": '"1"'}, content=b"two")
+    assert second.status_code == 200, second.text
+    current_version = second.json()["version"]
+
+    archived = await client.post(f"/api/workspaces/{ws_id}/archive", headers=owner)
+    assert archived.status_code == 200, archived.text
+
+    restore = await client.post(
+        f"/api/workspaces/{ws_id}/file-restore",
+        headers={**owner, "If-Match": f'"{current_version}"'},
+        json={"path": "snap.txt", "version": 1},
+    )
+    assert restore.status_code == 409, restore.text
+    assert restore.json()["error"]["code"] == "WORKSPACE_ARCHIVED"
+
+    set_acl = await client.put(
+        acl_url,
+        headers=owner,
+        json={"path": "snap.txt", "read_role": "admin", "write_role": "admin"},
+    )
+    assert set_acl.status_code == 409, set_acl.text
+    assert set_acl.json()["error"]["code"] == "WORKSPACE_ARCHIVED"
+
+    delete_acl = await client.delete(
+        acl_url,
+        headers=owner,
+        params={"path": "snap.txt"},
+    )
+    assert delete_acl.status_code == 409, delete_acl.text
+
+    # Reads remain available in archived workspaces.
+    history = await client.get(history_url, headers=owner, params={"path": "snap.txt"})
+    assert history.status_code == 200, history.text
+
+
+async def test_file_history_owner_only_and_restore(env) -> None:
+    client, srv, admin_auth = env
+    owner = await create_user(client, admin_auth, username="history_owner")
+    member = await create_user(client, admin_auth, username="history_member")
+    ws_id = await _team_with_roles(client, owner, srv, {"history_member": "member"})
+    rel = "history.txt"
+    path = f"/api/workspaces/{ws_id}/files/{rel}"
+    history_url = f"/api/workspaces/{ws_id}/file-history"
+    version_url = f"/api/workspaces/{ws_id}/file-version"
+    restore_url = f"/api/workspaces/{ws_id}/file-restore"
+
+    first = await client.put(path, headers={**owner, "If-Match": ""}, content=b"one")
+    assert first.status_code == 200, first.text
+    second = await client.put(path, headers={**owner, "If-Match": '"1"'}, content=b"two")
+    assert second.status_code == 200, second.text
+    assert second.json()["version"] == 2
+
+    denied = await client.get(history_url, headers=member, params={"path": rel})
+    assert denied.status_code == 403, denied.text
+
+    history = await client.get(history_url, headers=owner, params={"path": rel})
+    assert history.status_code == 200, history.text
+    assert [row["version"] for row in history.json()] == [1]
+    old = await client.get(version_url, headers=owner, params={"path": rel, "version": 1})
+    assert old.status_code == 200, old.text
+    assert old.content == b"one"
+
+    restored = await client.post(
+        restore_url,
+        headers={**owner, "If-Match": '"2"'},
+        json={"path": rel, "version": 1},
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["version"] == 3
+    current = await client.get(path, headers=owner)
+    assert current.content == b"one"
+
+    deleted = await client.delete(path, headers={**owner, "If-Match": '"3"'})
+    assert deleted.status_code == 204, deleted.text
+    versions = await client.get(history_url, headers=owner, params={"path": rel})
+    assert versions.status_code == 200, versions.text
+    assert {row["version"] for row in versions.json()} == {1, 2, 3}
+
+
+async def test_path_acl_http_enforcement(env) -> None:
+    client, srv, admin_auth = env
+    owner = await create_user(client, admin_auth, username="acl_owner")
+    member = await create_user(client, admin_auth, username="acl_member")
+    viewer = await create_user(client, admin_auth, username="acl_viewer")
+    ws_id = await _team_with_roles(
+        client,
+        owner,
+        srv,
+        {"acl_member": "member", "acl_viewer": "viewer"},
+    )
+    base = f"/api/workspaces/{ws_id}/files"
+    acl_url = f"/api/workspaces/{ws_id}/file-acl"
+    await client.put(f"{base}/open.txt", headers=owner, content=b"open")
+    await client.put(f"{base}/secret/key.txt", headers=owner, content=b"secret")
+    await client.put(f"{base}/docs/readme.txt", headers=owner, content=b"docs")
+
+    before = await client.get(base, headers=member)
+    assert before.status_code == 200, before.text
+    assert {"open.txt", "secret", "docs"} <= {row["path"] for row in before.json()}
+
+    denied = await client.put(
+        acl_url,
+        headers=member,
+        json={"path": "secret", "read_role": "admin", "write_role": "admin"},
+    )
+    assert denied.status_code == 403, denied.text
+
+    set_secret = await client.put(
+        acl_url,
+        headers=owner,
+        json={"path": "secret", "read_role": "admin", "write_role": "admin"},
+    )
+    assert set_secret.status_code == 200, set_secret.text
+    acl_body = set_secret.json()
+    assert (acl_body["path"], acl_body["read_role"], acl_body["write_role"]) == (
+        "secret",
+        "admin",
+        "admin",
+    )
+
+    after = await client.get(base, headers=member)
+    assert after.status_code == 200, after.text
+    assert {row["path"] for row in after.json()} == {"open.txt", "docs"}
+    hidden_read = await client.get(f"{base}/secret/key.txt", headers=member)
+    assert hidden_read.status_code == 403
+    hidden_list = await client.get(f"{base}", headers=member, params={"path": "secret"})
+    assert hidden_list.status_code == 403
+    # Same rule must match a case-only variant on case-insensitive volumes.
+    hidden_case = await client.get(f"{base}/Secret/key.txt", headers=member)
+    assert hidden_case.status_code == 403
+
+    set_docs = await client.put(
+        acl_url,
+        headers=owner,
+        json={"path": "docs", "read_role": "member", "write_role": "admin"},
+    )
+    assert set_docs.status_code == 200, set_docs.text
+    viewer_root = await client.get(base, headers=viewer)
+    assert viewer_root.status_code == 200, viewer_root.text
+    assert "docs" not in {row["path"] for row in viewer_root.json()}
+    member_write = await client.put(f"{base}/docs/new.txt", headers=member, content=b"x")
+    assert member_write.status_code == 403
+    member_read = await client.get(f"{base}/docs/readme.txt", headers=member)
+    assert member_read.status_code == 200
+
+    acl_list = await client.get(acl_url, headers=owner)
+    assert acl_list.status_code == 200, acl_list.text
+    assert {row["path"] for row in acl_list.json()} == {"secret", "docs"}
+    member_list_acl = await client.get(acl_url, headers=member)
+    assert member_list_acl.status_code == 403
+
+    bad_roles = await client.put(
+        acl_url,
+        headers=owner,
+        json={"path": "docs", "read_role": "admin", "write_role": "viewer"},
+    )
+    assert bad_roles.status_code == 400
+    assert bad_roles.json()["error"]["code"] == "WORKSPACE_ROLE_INVALID"
+
+    member_delete_acl = await client.delete(acl_url, headers=member, params={"path": "secret"})
+    assert member_delete_acl.status_code == 403
+    deleted = await client.delete(acl_url, headers=owner, params={"path": "secret"})
+    assert deleted.status_code == 204, deleted.text
+    visible = await client.get(f"{base}/secret/key.txt", headers=member)
+    assert visible.status_code == 200
+
+
+async def test_reserved_looking_file_names_remain_addressable(env) -> None:
+    client, srv, admin_auth = env
+    owner = await create_user(client, admin_auth, username="reserved_file_owner")
+    ws_id = await _team_with_roles(client, owner, srv, {})
+    base = f"/api/workspaces/{ws_id}/files"
+
+    for rel in ("acl", "docs/history", "x/restore", "x/versions/1"):
+        written = await client.put(f"{base}/{rel}", headers=owner, content=rel.encode())
+        assert written.status_code == 200, (rel, written.text)
+        read = await client.get(f"{base}/{rel}", headers=owner)
+        assert read.status_code == 200, (rel, read.text)
+        assert read.content == rel.encode()
+
+    # The version/ACL endpoints live outside the arbitrary-path namespace.
+    acl = await client.get(f"/api/workspaces/{ws_id}/file-acl", headers=owner)
+    assert acl.status_code == 200, acl.text
+    for rel in ("acl", "docs/history"):
+        history = await client.get(
+            f"/api/workspaces/{ws_id}/file-history", headers=owner, params={"path": rel}
+        )
+        assert history.status_code == 200, (rel, history.text)

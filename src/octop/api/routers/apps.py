@@ -3821,7 +3821,12 @@ async def list_app_workspace_files(
     service.require_capability(row, app_capabilities.CAP_WORKSPACE_READ)
     workspace = _app_shared_workspace(server, row, user)
     assert server.services is not None
-    files = WorkspaceFileService(server.services, workspace)
+    member = WorkspaceService(server.services).require_member(workspace.workspace_id, user.id)
+    files = WorkspaceFileService(
+        server.services,
+        workspace,
+        actor_role=member.role if member is not None else None,
+    )
     entries = await files.list(path)
     return AppWorkspaceFilesResponse(
         files=[
@@ -3858,7 +3863,12 @@ async def read_app_workspace_file(
     service.require_capability(row, app_capabilities.CAP_WORKSPACE_READ)
     workspace = _app_shared_workspace(server, row, user)
     assert server.services is not None
-    files = WorkspaceFileService(server.services, workspace)
+    member = WorkspaceService(server.services).require_member(workspace.workspace_id, user.id)
+    files = WorkspaceFileService(
+        server.services,
+        workspace,
+        actor_role=member.role if member is not None else None,
+    )
     content = await files.read_text(path, max_bytes=MAX_PAGE_WORKSPACE_READ_BYTES)
     indexed = files.index_row(path)
     return AppWorkspaceReadOut(

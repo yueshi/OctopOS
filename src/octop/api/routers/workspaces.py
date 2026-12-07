@@ -8,6 +8,7 @@ later phases.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -20,6 +21,7 @@ from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.workspaces.members import WorkspaceMemberService
 from octop.infra.workspaces.service import WorkspaceService
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 WorkspaceRole = Literal["owner", "admin", "member", "viewer"]
@@ -57,6 +59,24 @@ class WorkspaceMemberOut(BaseModel):
 
 class CreateWorkspaceBody(BaseModel):
     name: str = Field(min_length=1, max_length=80, description="Team workspace name.")
+
+
+class TransferAgentsBody(BaseModel):
+    target_workspace_id: str = Field(description="Team workspace that receives the agents.")
+    agent_ids: list[str] = Field(
+        min_length=1,
+        description="Agents currently assigned to the source workspace.",
+    )
+
+
+class WorkspaceTransferOut(BaseModel):
+    moved: int = Field(description="Agents moved.")
+    agent_ids: list[str] = Field(description="Moved agent ids.")
+
+
+class WorkspacePurgeOut(BaseModel):
+    threads_detached: int = Field(description="Threads returned to their owners as private.")
+    boards_detached: int = Field(description="Shared boards returned to private.")
 
 
 class UpdateWorkspaceBody(BaseModel):
@@ -260,6 +280,64 @@ async def restore_workspace(
     )
     member = _service(server).membership(workspace_id, user.id)
     return _workspace_out(workspace, member.role if member is not None else None)
+
+
+@router.post(
+    "/{workspace_id}/agents/transfer",
+    response_model=WorkspaceTransferOut,
+    summary="Move agents to another workspace",
+    description=(
+        "Owner/admin of both workspaces. Agents must not be referenced by MiniApps "
+        "or shared threads; each agent owner must already be a member of the target."
+    ),
+)
+async def transfer_workspace_agents(
+    workspace_id: str,
+    body: TransferAgentsBody,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> WorkspaceTransferOut:
+    result = _service(server).transfer_agents(
+        workspace_id,
+        body.target_workspace_id,
+        body.agent_ids,
+        actor_user_id=user.id,
+        platform_admin=user.is_admin,
+    )
+    agent_ids = cast("list[str]", result["agent_ids"])
+    if server.app_runtime is not None:
+        for agent_id in agent_ids:
+            try:
+                await server.app_runtime.agent_registry.reload(agent_id)
+            except Exception:
+                logger.exception("failed to reload transferred agent %s", agent_id)
+    return WorkspaceTransferOut(moved=int(cast("int", result["moved"])), agent_ids=agent_ids)
+
+
+@router.delete(
+    "/{workspace_id}",
+    response_model=WorkspacePurgeOut,
+    summary="Permanently delete an archived workspace",
+    description=(
+        "Owner only. The workspace must be archived and must no longer own agents or "
+        "MiniApps. Threads/boards return to private; files, memory, entities, invites, "
+        "members and workspace connectors are deleted."
+    ),
+)
+async def purge_workspace(
+    workspace_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> WorkspacePurgeOut:
+    result = _service(server).purge_archived(
+        workspace_id,
+        actor_user_id=user.id,
+        platform_admin=user.is_admin,
+    )
+    return WorkspacePurgeOut(
+        threads_detached=int(cast("int", result["threads_detached"])),
+        boards_detached=int(cast("int", result["boards_detached"])),
+    )
 
 
 @router.get(

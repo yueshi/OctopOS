@@ -34,7 +34,7 @@ def _version(db: SqlitePool) -> int:
 
 
 def test_workspace_tables_and_columns_exist(db: SqlitePool) -> None:
-    assert _version(db) == 58
+    assert _version(db) == 59
     with db.connect() as conn:
         tables = {
             r["name"]
@@ -44,9 +44,14 @@ def test_workspace_tables_and_columns_exist(db: SqlitePool) -> None:
         "workspaces",
         "workspace_members",
         "workspace_files",
+        "workspace_file_versions",
+        "workspace_path_acl",
         "workspace_invites",
     }.issubset(tables)
     assert {"version", "sha256", "deleted_at"}.issubset(_columns(db, "workspace_files"))
+    assert {"version", "sha256", "storage_key"}.issubset(_columns(db, "workspace_file_versions"))
+    assert {"path", "read_role", "write_role"}.issubset(_columns(db, "workspace_path_acl"))
+    assert "workspace_id" in _columns(db, "connectors")
     assert {"token_hash", "max_uses", "used_count"}.issubset(_columns(db, "workspace_invites"))
     assert {"workspace_id", "workspace_shared"}.issubset(_columns(db, "agents"))
     assert {"workspace_id", "visibility", "shared_by", "shared_at"}.issubset(
@@ -147,7 +152,7 @@ def test_v52_watermark_recreates_workspace_schema(tmp_path: Path) -> None:
 
     run_migrations(pool)
 
-    assert _version(pool) == 58
+    assert _version(pool) == 59
     repo = WorkspaceRepo(pool)
     assert repo.get(f"ws_u{uid}") is not None
     assert repo.get_member(f"ws_u{uid}", uid) is not None
@@ -157,6 +162,22 @@ def test_v52_watermark_recreates_workspace_schema(tmp_path: Path) -> None:
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
     assert {"workspace_files", "workspace_invites"}.issubset(tables)
+
+
+def test_v59_watermark_recreates_file_version_and_acl_schema(tmp_path: Path) -> None:
+    """A DB at v59 that lost the new tables must repair them on the next boot."""
+    pool = SqlitePool(tmp_path / "octop.db")
+    run_migrations(pool)
+    with pool.connect() as conn:
+        conn.execute("DROP TABLE workspace_file_versions")
+        conn.execute("DROP TABLE workspace_path_acl")
+    run_migrations(pool)
+    with pool.connect() as conn:
+        tables = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+    assert {"workspace_file_versions", "workspace_path_acl"}.issubset(tables)
 
 
 def test_workspace_file_active_path_is_unique_and_reusable(db: SqlitePool) -> None:

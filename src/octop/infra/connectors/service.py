@@ -482,6 +482,7 @@ class ConnectorService:
                     "has_credentials": inst.has_credentials,
                     "default_open": read_default_open(config),
                     "shared": inst.shared,
+                    "workspace_id": inst.workspace_id,
                     "owner_user_id": inst.user_id,
                     "created_at": inst.created_at,
                     "updated_at": inst.updated_at,

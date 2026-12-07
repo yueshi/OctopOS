@@ -81,6 +81,15 @@ WORKSPACE_ROUTE_ACTIONS: dict[str, WorkspaceRouteAction | None] = {
     "delete_workspace_file": WorkspaceRouteAction.WRITE,
     "move_workspace_file": WorkspaceRouteAction.WRITE,
     "rebuild_workspace_file_index": WorkspaceRouteAction.MANAGE,
+    "workspace_file_history": WorkspaceRouteAction.MANAGE,
+    "read_workspace_file_version": WorkspaceRouteAction.MANAGE,
+    "restore_workspace_file_version": WorkspaceRouteAction.MANAGE,
+    "list_workspace_path_acl": WorkspaceRouteAction.MANAGE,
+    "set_workspace_path_acl": WorkspaceRouteAction.MANAGE,
+    "delete_workspace_path_acl": WorkspaceRouteAction.MANAGE,
+    # Workspace lifecycle / agent transfer.
+    "transfer_workspace_agents": WorkspaceRouteAction.MANAGE,
+    "purge_workspace": WorkspaceRouteAction.MANAGE,
     # Invite links (P2).
     "create_workspace_invite": WorkspaceRouteAction.MEMBERS,
     "list_workspace_invites": WorkspaceRouteAction.MEMBERS,

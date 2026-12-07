@@ -41,6 +41,7 @@ Commands:
   update     Check for and install a newer OctopOS release.
   user       User management commands.
   version    Show the installed octop version.
+  workspace  Collaboration workspace commands (local DB).
 ```
 
 > **Tip.** Regenerate the per-subcommand listings below with
@@ -61,7 +62,7 @@ OctopOS commands pick one of these transports:
 
 | Layer | When | Login? | Examples |
 |-------|------|--------|----------|
-| **Offline** (local DB only) | Need to read/write `~/.octop` without a running server | No | `init`, `backup`, `plugin`, `agent list`, `chats list/get/create/update/delete`, `cron list`, `user *`, `admin overview/audit`, `models presets/list/active`, `bridge list/get` |
+| **Offline** (local DB only) | Need to read/write `~/.octop` without a running server | No | `init`, `backup`, `plugin`, `agent list`, `chats list/get/create/update/delete`, `cron list`, `user *`, `workspace *`, `admin overview/audit`, `models presets/list/active`, `bridge list/get` |
 | **Attach** (HTTP / WS) | Need a live `octop run` process (IM, streams, model pulls) | Yes (`octop user login`) | `chats send/repl`, `channel test/probe`, `models ollama-*`, `skills enable/disable`, `provider test` |
 | **Embedded** (in-process) | CLI boots `OctopServer` for a single command | No | `octop acp`, `octop chats repl`, `octop chats send` (defaults to embedded), `octop agent create/from-expert/start/stop/reload` |
 | **Embedded (bridge)** | In-process `BridgeManager` (no full server); CLI cannot keep the WS after exit | No | `bridge probe/create/patch/delete/connect/disconnect/agents` |
@@ -158,6 +159,33 @@ Commands:
   disable   Disable a user.
   delete    Delete a user.
   login     Login against a running server; stores JWT for optional remote HTTP attach.
+```
+
+## `octop workspace`
+
+Local-DB collaboration workspace inspection and creation. The acting user
+comes from `--user`, the root `--user`, or the pinned CLI `default_user`.
+
+```
+Usage: octop workspace [OPTIONS] COMMAND [ARGS]...
+
+  Collaboration workspace commands (local DB).
+
+Commands:
+  list      List personal and team workspaces visible to the user.
+  show      Show one workspace with members and resource counts.
+  create    Create a team workspace owned by the acting user.
+  members   List active members of a workspace.
+```
+
+Examples:
+
+```bash
+octop workspace list --user alice
+octop --json workspace list --user alice
+octop workspace create "Sales Team" --user alice
+octop workspace show ws_01ABC --user alice
+octop workspace members ws_01ABC --user alice
 ```
 
 ## `octop agent`

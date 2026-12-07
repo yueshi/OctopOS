@@ -1499,6 +1499,23 @@ def _ensure_connectors_v13_schema(db: DatabasePool) -> None:
             conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _ensure_connectors_workspace_schema(db: DatabasePool) -> None:
+    """Add the v59 workspace ownership column to connector instances."""
+    if not _table_exists(db, "connectors"):
+        return
+    if "workspace_id" not in _table_columns(db, "connectors"):
+        with db.connect() as conn:
+            conn.execute(
+                "ALTER TABLE connectors ADD COLUMN workspace_id TEXT "
+                "REFERENCES workspaces(workspace_id) ON DELETE CASCADE"
+            )
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_connectors_workspace "
+            "ON connectors(workspace_id, status)"
+        )
+
+
 _USER_POLICY_IDENTITY_COLUMNS = {
     "id",
     "policy_id",
@@ -2226,6 +2243,54 @@ def _ensure_workspace_files_invites_schema(db: DatabasePool) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_workspace_invites_ws "
             "ON workspace_invites(workspace_id, status)"
+        )
+
+
+def _ensure_workspace_file_versions_schema(db: DatabasePool) -> None:
+    """Create the v59 file-version and path-ACL tables (additive)."""
+    pk = _integer_pk_sql(db)
+    with db.connect() as conn:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS workspace_file_versions (
+              id {pk},
+              workspace_id TEXT NOT NULL
+                REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+              path TEXT NOT NULL,
+              version INTEGER NOT NULL,
+              sha256 TEXT NOT NULL,
+              size INTEGER NOT NULL,
+              actor_user_id INTEGER,
+              storage_key TEXT NOT NULL,
+              created_at INTEGER NOT NULL,
+              UNIQUE(workspace_id, path, version, sha256)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_workspace_file_versions_path "
+            "ON workspace_file_versions(workspace_id, path, created_at DESC, id DESC)"
+        )
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS workspace_path_acl (
+              id {pk},
+              workspace_id TEXT NOT NULL
+                REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+              path TEXT NOT NULL,
+              read_role TEXT NOT NULL DEFAULT 'viewer',
+              write_role TEXT NOT NULL DEFAULT 'member',
+              created_by INTEGER,
+              updated_by INTEGER,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL,
+              UNIQUE(workspace_id, path)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_workspace_path_acl_ws "
+            "ON workspace_path_acl(workspace_id, path)"
         )
 
 
@@ -4620,6 +4685,17 @@ def run_migrations(db: DatabasePool) -> None:
                 else:
                     conn.execute("UPDATE _schema_version SET version = ?", (version,))
             continue
+        if version == 59:
+            # ALTER TABLE is not replay-safe on SQLite; the helpers are also
+            # the repair path for databases whose recorded version skipped v59.
+            _ensure_workspace_file_versions_schema(db)
+            _ensure_connectors_workspace_schema(db)
+            with db.connect() as conn:
+                if db.dialect == "postgresql":
+                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
+                else:
+                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
+            continue
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
             with db.connect() as conn, conn.transaction():
@@ -4652,6 +4728,7 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_cron_jobs_schema(db)
     _ensure_trajectory_events_schema(db)
     _ensure_connectors_v13_schema(db)
+    _ensure_connectors_workspace_schema(db)
     _ensure_user_policy_schema(db)
     _ensure_agent_teams_schema(db)
     _ensure_thread_conversation_mode_schema(db)
@@ -4665,6 +4742,7 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_light_app_rows_schema(db)
     _ensure_workspace_schema(db)
     _ensure_workspace_files_invites_schema(db)
+    _ensure_workspace_file_versions_schema(db)
     _ensure_workspace_memory_schema(db)
     _ensure_entity_center_schema(db)
     _ensure_miniapp_boards_schema(db)

@@ -11,6 +11,7 @@ from octop.infra.ontology import (
     parse_ontology,
     validate_properties,
 )
+from octop.infra.ontology.schema import PropertySpec, TypeSpec
 
 ONTOLOGY = {
     "version": 1,
@@ -56,6 +57,18 @@ def test_parse_and_normalize() -> None:
     )
     assert clean["customer_no"] == "ACME-01"
     assert clean["level"] == "A"
+
+
+def test_decimal_key_normalization_is_canonical() -> None:
+    spec = TypeSpec(
+        key="invoice",
+        key_property="amount",
+        display_property="amount",
+        properties={"amount": PropertySpec(key="amount", type="decimal")},
+    )
+    assert normalize_entity_key(spec, "10.50") == "10.5"
+    assert normalize_entity_key(spec, "1e1") == "10"
+    assert normalize_entity_key(spec, "-0.00") == "0"
 
 
 def test_required_key_and_enum_errors() -> None:

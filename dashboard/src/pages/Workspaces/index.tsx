@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import {
   Archive,
+  ArrowRightLeft,
   Building2,
   Plus,
   RotateCcw,
@@ -14,10 +15,12 @@ import type { ColumnsType } from "antd/es/table";
 import PageShell from "../../layouts/PageShell";
 import { message } from "@/utils/antdMessage";
 import { useWorkspace } from "../../context/WorkspaceContext";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import {
   workspacesApi,
   type InviteRole,
   type RemovalPreview,
+  type WorkspaceAgentSummary,
   type WorkspaceMember,
   type WorkspaceRole,
 } from "../../api/modules/workspaces";
@@ -34,7 +37,9 @@ const INVITE_ROLES: InviteRole[] = ["admin", "member", "viewer"];
 export default function WorkspacesPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { currentWorkspace, refresh, selectWorkspace } = useWorkspace();
+  const { currentWorkspace, workspaces, refresh, selectWorkspace } =
+    useWorkspace();
+  const currentUser = useCurrentUser();
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [invites, setInvites] = useState<WorkspaceInvite[]>([]);
   const [inviteUses, setInviteUses] = useState(1);
@@ -49,10 +54,33 @@ export default function WorkspacesPage() {
     preview: RemovalPreview;
     transferTo: number | null;
   } | null>(null);
+  const [transfer, setTransfer] = useState<{
+    agents: WorkspaceAgentSummary[];
+    targetWorkspaceId: string | null;
+    selected: string[];
+    loading: boolean;
+  } | null>(null);
 
   const workspaceId = currentWorkspace?.workspace_id ?? null;
   const isTeam = currentWorkspace?.kind === "team";
   const isArchived = currentWorkspace?.status === "archived";
+  const isManager =
+    currentWorkspace?.role === "owner" ||
+    currentWorkspace?.role === "admin" ||
+    currentUser?.role === "admin";
+  const canPurge =
+    isTeam &&
+    isArchived &&
+    (currentWorkspace?.role === "owner" || currentUser?.role === "admin");
+  const transferTargets = workspaces.filter(
+    (workspace) =>
+      workspace.kind === "team" &&
+      workspace.status === "active" &&
+      workspace.workspace_id !== workspaceId &&
+      (workspace.role === "owner" ||
+        workspace.role === "admin" ||
+        currentUser?.role === "admin"),
+  );
 
   const loadMembers = useCallback(async () => {
     if (!workspaceId || !isTeam) {
@@ -197,6 +225,75 @@ export default function WorkspacesPage() {
     }
   }, [workspaceId, isArchived, refresh, t]);
 
+  const openTransfer = useCallback(async () => {
+    if (!workspaceId) return;
+    setTransfer({
+      agents: [],
+      targetWorkspaceId: transferTargets[0]?.workspace_id ?? null,
+      selected: [],
+      loading: true,
+    });
+    try {
+      const agents = await workspacesApi.listAgents(workspaceId);
+      setTransfer((current) =>
+        current ? { ...current, agents, loading: false } : current,
+      );
+    } catch (err) {
+      setTransfer(null);
+      message.error(
+        apiErrorMessage(err, t("workspaces.transferLoadFailed"), t),
+      );
+    }
+  }, [transferTargets, workspaceId, t]);
+
+  const submitTransfer = useCallback(async () => {
+    if (
+      !workspaceId ||
+      !transfer?.targetWorkspaceId ||
+      !transfer.selected.length
+    )
+      return;
+    try {
+      const result = await workspacesApi.transferAgents(
+        workspaceId,
+        transfer.targetWorkspaceId,
+        transfer.selected,
+      );
+      setTransfer(null);
+      await refresh();
+      message.success(t("workspaces.transferDone", { count: result.moved }));
+    } catch (err) {
+      message.error(apiErrorMessage(err, t("workspaces.transferFailed"), t));
+    }
+  }, [workspaceId, transfer, refresh, t]);
+
+  const purgeWorkspace = useCallback(async () => {
+    if (!workspaceId) return;
+    const fallback =
+      workspaces.find((workspace) => workspace.kind === "personal")
+        ?.workspace_id ?? null;
+    try {
+      await workspacesApi.purge(workspaceId);
+      await refresh();
+      if (fallback) selectWorkspace(fallback);
+      message.success(t("workspaces.purgeDone"));
+    } catch (err) {
+      message.error(apiErrorMessage(err, t("workspaces.purgeFailed"), t));
+    }
+  }, [workspaceId, workspaces, refresh, selectWorkspace, t]);
+
+  const confirmPurge = useCallback(() => {
+    if (!workspaceId) return;
+    Modal.confirm({
+      title: t("workspaces.purgeTitle"),
+      content: t("workspaces.purgeConfirm"),
+      okText: t("workspaces.purge"),
+      okButtonProps: { danger: true },
+      cancelText: t("common.cancel"),
+      onOk: purgeWorkspace,
+    });
+  }, [workspaceId, purgeWorkspace, t]);
+
   const inviteColumns: ColumnsType<WorkspaceInvite> = useMemo(
     () => [
       {
@@ -330,6 +427,25 @@ export default function WorkspacesPage() {
                 onClick={() => void toggleArchive()}
               >
                 {isArchived ? t("workspaces.restore") : t("workspaces.archive")}
+              </Button>
+            ) : null}
+            {isTeam && isManager ? (
+              <Button
+                size="small"
+                icon={<ArrowRightLeft size={14} />}
+                onClick={() => void openTransfer()}
+              >
+                {t("workspaces.transferAgents")}
+              </Button>
+            ) : null}
+            {canPurge ? (
+              <Button
+                danger
+                size="small"
+                icon={<Trash2 size={14} />}
+                onClick={confirmPurge}
+              >
+                {t("workspaces.purge")}
               </Button>
             ) : null}
             {isTeam ? (
@@ -489,6 +605,62 @@ export default function WorkspacesPage() {
             {t("workspaces.copyToken")}
           </Button>
         </div>
+      </Modal>
+
+      <Modal
+        open={transfer !== null}
+        title={t("workspaces.transferTitle")}
+        width={640}
+        okText={t("workspaces.transfer")}
+        okButtonProps={{
+          disabled: !transfer?.targetWorkspaceId || !transfer?.selected.length,
+        }}
+        onOk={() => void submitTransfer()}
+        onCancel={() => setTransfer(null)}
+      >
+        {transfer ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div>{t("workspaces.transferHint")}</div>
+            <Select
+              value={transfer.targetWorkspaceId ?? undefined}
+              placeholder={t("workspaces.switchWorkspace")}
+              options={transferTargets.map((workspace) => ({
+                value: workspace.workspace_id,
+                label: workspace.name || workspace.workspace_id,
+              }))}
+              onChange={(value) =>
+                setTransfer((current) =>
+                  current ? { ...current, targetWorkspaceId: value } : current,
+                )
+              }
+            />
+            <Table
+              rowKey="agent_id"
+              size="small"
+              loading={transfer.loading}
+              dataSource={transfer.agents}
+              pagination={false}
+              rowSelection={{
+                selectedRowKeys: transfer.selected,
+                onChange: (keys) =>
+                  setTransfer((current) =>
+                    current
+                      ? { ...current, selected: keys.map(String) }
+                      : current,
+                  ),
+              }}
+              columns={[
+                { title: t("workspaces.agent"), dataIndex: "name" },
+                {
+                  title: t("workspaces.agentState"),
+                  dataIndex: "state",
+                  width: 120,
+                },
+              ]}
+            />
+            <div>{t("workspaces.transferStopHint")}</div>
+          </div>
+        ) : null}
       </Modal>
 
       <Modal

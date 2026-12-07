@@ -25,6 +25,13 @@ ONTOLOGY = {
                 "amount": {"type": "decimal", "required": True},
             },
         },
+        "patient": {
+            "key_property": "phone",
+            "display_property": "phone",
+            "properties": {
+                "phone": {"type": "string", "required": True, "pii": "phone"},
+            },
+        },
     },
     "relations": {
         "placed_by": {"from": ["order"], "to": ["customer"], "cardinality": "many_to_one"}
@@ -77,6 +84,60 @@ async def _entity(client, headers, ws_id: str, type_key: str, properties: dict) 
         json={"type_key": type_key, "properties": properties},
     )
     return response
+
+
+async def test_entity_pii_masking_by_role(env) -> None:
+    client, _srv, admin_auth = env
+    ctx = await _setup(client, admin_auth)
+    ws_id = str(ctx["ws"])
+    created = await client.post(
+        f"/api/workspaces/{ws_id}/entities",
+        headers=ctx["owner"],
+        json={
+            "type_key": "patient",
+            "properties": {"phone": "13800138000"},
+            "aliases": ["13800138000"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    entity_id = created.json()["entity_id"]
+
+    async def read(headers) -> dict:
+        response = await client.get(
+            f"/api/workspaces/{ws_id}/entities/{entity_id}", headers=headers
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    owner_view = await read(ctx["owner"])
+    assert owner_view["entity_key"] == "13800138000"
+    assert owner_view["pii_masked"] is False
+
+    member_view = await read(ctx["member"])
+    assert "13800138000" not in member_view["entity_key"]
+    assert member_view["pii_masked"] is True
+    assert all("13800138000" not in alias for alias in member_view["aliases"])
+
+    viewer_view = await read(ctx["viewer"])
+    assert viewer_view["entity_key"] == "•••"
+    assert viewer_view["canonical_name"] == "•••"
+    assert viewer_view["aliases"] == []
+    assert viewer_view["pii_masked"] is True
+
+    for headers in (ctx["member"], ctx["viewer"]):
+        searched = await client.get(
+            f"/api/workspaces/{ws_id}/entities",
+            headers=headers,
+            params={"q": "13800138000"},
+        )
+        assert searched.status_code == 200, searched.text
+        assert searched.json()["entities"] == []
+    owner_search = await client.get(
+        f"/api/workspaces/{ws_id}/entities",
+        headers=ctx["owner"],
+        params={"q": "13800138000"},
+    )
+    assert [item["entity_id"] for item in owner_search.json()["entities"]] == [entity_id]
 
 
 async def test_entity_vertical_slice(env) -> None:

@@ -54,7 +54,10 @@ def normalize_property_value(spec: PropertySpec, value: Any) -> Any:
             raise _property_error(spec.key, "expected a decimal") from exc
         if not number.is_finite():
             raise _property_error(spec.key, "expected a finite decimal")
-        return str(number)
+        number = number.normalize()
+        if number == 0:
+            return "0"
+        return format(number, "f")
     if ptype == "boolean":
         if not isinstance(value, bool):
             raise _property_error(spec.key, "expected a boolean")

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
+from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.workspaces.access import (
     AgentCapability,
     WorkspacePathKind,
@@ -81,6 +84,18 @@ def test_classify_workspace_paths() -> None:
     assert classify_workspace_path("outbound/report.md") is WorkspacePathKind.CONTENT
     assert classify_workspace_path("/logo.png") is WorkspacePathKind.CONTENT
     assert classify_workspace_path(".") is WorkspacePathKind.CONTENT
+
+
+def test_classify_workspace_paths_rejects_dot_segments() -> None:
+    for path in (
+        "x/../MEMORY.md",
+        "docs/../../SOUL.md",
+        "../.octop/auth/token.json",
+        "skills/../MEMORY.md",
+    ):
+        with pytest.raises(OctopError) as exc_info:
+            classify_workspace_path(path)
+        assert exc_info.value.code is ErrorCode.FORBIDDEN
 
 
 def test_path_capability_mapping() -> None:

@@ -347,6 +347,27 @@ async def test_shared_agent_file_path_policy(env) -> None:
     assert (await read(member, "MEMORY.md")).status_code == 403
     assert (await put(owner, "SOUL.md", "updated persona")).status_code == 200
 
+    # Dot segments must not let protected paths look like ordinary content:
+    # the harness backend resolves them to the real file before I/O.
+    for path in ("notes/../MEMORY.md", "notes/../.octop/auth/token"):
+        assert (await read(viewer, path)).status_code == 403, path
+        assert (await read(member, path)).status_code == 403, path
+        assert (await put(member, path, "hijack")).status_code == 403, path
+    assert (await put(member, "notes/../SOUL.md", "hijack")).status_code == 403
+
+    for endpoint in ("tree", "glob", "grep"):
+        params = {"path": "notes/../.octop"}
+        if endpoint == "glob":
+            params["pattern"] = "**/*"
+        elif endpoint == "grep":
+            params["pattern"] = "token"
+        response = await client.get(
+            f"/api/agents/{agent_id}/workspace/{endpoint}",
+            headers=member,
+            params=params,
+        )
+        assert response.status_code == 403, (endpoint, response.text)
+
     host_tree = await client.get(
         f"/api/agents/{agent_id}/workspace/tree",
         headers=member,
@@ -394,6 +415,14 @@ async def test_workspace_roles_gate_agent_management_routes(env) -> None:
     assert (
         await client.patch(f"/api/agents/{agent_id}", headers=viewer, json={"name": "viewer"})
     ).status_code == 403
+
+    # Platform-level sharing is forbidden inside team workspaces: a workspace
+    # admin must not widen an expert's audience beyond the workspace.
+    platform_share = await client.patch(
+        f"/api/agents/{agent_id}", headers=manager, json={"is_shared": True}
+    )
+    assert platform_share.status_code == 400, platform_share.text
+    assert platform_share.json()["error"]["code"] == "TEAM_NOT_SHAREABLE"
 
     # Read-only management surfaces are visible to managers, not viewers.
     for path in ("goals", "autonomy-policy", "proactive-care"):
@@ -447,3 +476,80 @@ async def test_admin_workspace_list_hides_other_personal_spaces(env) -> None:
     alice_ids = {row["workspace_id"] for row in alice_list.json()}
     assert f"ws_u{alice_id}" in alice_ids
     assert f"ws_u{bob_id}" not in alice_ids
+
+
+async def test_cross_space_agent_transfer_and_archived_purge(env) -> None:
+    client, srv, admin_auth = env
+    owner = await create_user(client, admin_auth, username="mig_owner")
+    member = await create_user(client, admin_auth, username="mig_member")
+
+    source = await _create_workspace(client, owner, "Source")
+    target = await _create_workspace(client, owner, "Target")
+    source_id = source["workspace_id"]
+    target_id = target["workspace_id"]
+    for workspace_id in (source_id, target_id):
+        added = await client.post(
+            f"/api/workspaces/{workspace_id}/members",
+            headers=owner,
+            json={"username": "mig_member", "role": "member"},
+        )
+        assert added.status_code == 201, added.text
+
+    created = await client.post(
+        "/api/agents",
+        headers=member,
+        json={"name": "mig-bot", "workspace_id": source_id},
+    )
+    assert created.status_code == 201, created.text
+    agent_id = created.json()["agent_id"]
+
+    running_block = await client.post(
+        f"/api/workspaces/{source_id}/agents/transfer",
+        headers=owner,
+        json={"target_workspace_id": target_id, "agent_ids": [agent_id]},
+    )
+    assert running_block.status_code == 409
+    assert running_block.json()["error"]["code"] == "WORKSPACE_AGENT_RUNNING"
+
+    stopped = await client.post(f"/api/agents/{agent_id}/stop", headers=owner)
+    assert stopped.status_code == 204, stopped.text
+
+    denied = await client.post(
+        f"/api/workspaces/{source_id}/agents/transfer",
+        headers=member,
+        json={"target_workspace_id": target_id, "agent_ids": [agent_id]},
+    )
+    assert denied.status_code == 403, denied.text
+
+    moved = await client.post(
+        f"/api/workspaces/{source_id}/agents/transfer",
+        headers=owner,
+        json={"target_workspace_id": target_id, "agent_ids": [agent_id]},
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json() == {"moved": 1, "agent_ids": [agent_id]}
+    assert srv.services.agent_repo.get(agent_id).workspace_id == target_id
+
+    file_write = await client.put(
+        f"/api/workspaces/{source_id}/files/note.txt", headers=owner, content=b"note"
+    )
+    assert file_write.status_code == 200, file_write.text
+
+    active_purge = await client.delete(f"/api/workspaces/{source_id}", headers=owner)
+    assert active_purge.status_code == 409
+    assert active_purge.json()["error"]["code"] == "WORKSPACE_ARCHIVED"
+
+    archived = await client.post(f"/api/workspaces/{source_id}/archive", headers=owner)
+    assert archived.status_code == 200, archived.text
+    purged = await client.delete(f"/api/workspaces/{source_id}", headers=owner)
+    assert purged.status_code == 200, purged.text
+    assert purged.json() == {"threads_detached": 0, "boards_detached": 0}
+    assert srv.services.workspace_repo.get(source_id) is None
+    assert not (srv.services.paths.shared_workspaces_dir / source_id).exists()
+
+    archived_target = await client.post(f"/api/workspaces/{target_id}/archive", headers=owner)
+    assert archived_target.status_code == 200, archived_target.text
+    not_empty = await client.delete(f"/api/workspaces/{target_id}", headers=owner)
+    assert not_empty.status_code == 409
+    assert not_empty.json()["error"]["code"] == "WORKSPACE_NOT_EMPTY"
+    assert not_empty.json()["error"]["details"] == {"agents": 1, "apps": 0}

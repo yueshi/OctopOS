@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from octop.infra.apps.models import Column
@@ -25,13 +26,45 @@ from octop.infra.db.repos.entities import (
 )
 from octop.infra.db.repos.ontology import OntologyRepo
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.ontology.schema import parse_ontology
+from octop.infra.ontology.refs import validate_entity_refs
+from octop.infra.ontology.schema import PropertySpec, parse_ontology
 from octop.infra.ontology.validator import (
     canonical_name,
     normalize_entity_key,
+    normalize_property_value,
     validate_properties,
 )
 from octop.infra.workspaces.quotas import MAX_WORKSPACE_ENTITIES, quota_error
+
+_TRUE_TEXT = frozenset({"true", "1", "yes", "y", "on"})
+_FALSE_TEXT = frozenset({"false", "0", "no", "n", "off"})
+
+
+def _coerce_app_property(spec: PropertySpec, value: Any) -> Any:
+    """Adapt a MiniApp row value (usually text) to the ontology type."""
+    if spec.type == "boolean" and isinstance(value, str):
+        text = value.strip().lower()
+        if text in _TRUE_TEXT:
+            return True
+        if text in _FALSE_TEXT:
+            return False
+    return value
+
+
+def _app_property_matches(spec: PropertySpec, incoming: Any, current: Any) -> bool:
+    """Compare a MiniApp row value with the stored ontology property."""
+    coerced = _coerce_app_property(spec, str(incoming).strip())
+    if spec.type == "decimal":
+        try:
+            return Decimal(str(coerced)) == Decimal(str(current))
+        except (InvalidOperation, ValueError):
+            return False
+    if spec.type == "boolean":
+        return isinstance(coerced, bool) and coerced == bool(current)
+    try:
+        return bool(normalize_property_value(spec, coerced) == current)
+    except OctopError:
+        return False
 
 
 def _table_columns(schema_json: str) -> list[Column]:
@@ -241,7 +274,10 @@ class EntityRowWriter:
                         "the entity key column cannot be changed",
                     )
             properties = {
-                prop_key: values.get(app_column) or ""
+                prop_key: _coerce_app_property(
+                    spec.properties[prop_key],
+                    values.get(app_column) or "",
+                )
                 for app_column, prop_key in mapping.items()
                 if str(values.get(app_column) or "").strip()
             }
@@ -258,8 +294,12 @@ class EntityRowWriter:
                     incoming = str(values.get(app_column) or "").strip()
                     if not incoming:
                         continue
-                    current = str(existing.properties.get(prop_key) or "").strip()
-                    if incoming != current:
+                    prop_spec = spec.properties[prop_key]
+                    if not _app_property_matches(
+                        prop_spec,
+                        incoming,
+                        existing.properties.get(prop_key),
+                    ):
                         raise OctopError(
                             ErrorCode.ENTITY_READONLY,
                             f"projection property {prop_key!r} is read-only",
@@ -278,6 +318,11 @@ class EntityRowWriter:
                 )
                 return
             clean = validate_properties(ontology, entity_type, properties)
+            validate_entity_refs(
+                spec,
+                clean,
+                lookup=lambda ref: self._entities.get_conn(conn, workspace_id, ref),
+            )
             name = canonical_name(ontology, entity_type, clean)
             if existing is None:
                 if self._entities.count_conn(conn, workspace_id) >= MAX_WORKSPACE_ENTITIES:

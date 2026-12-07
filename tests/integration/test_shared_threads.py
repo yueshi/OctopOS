@@ -110,6 +110,17 @@ async def test_shared_thread_is_read_only_and_unshare_hides_it(
     assert listed.json()[0]["owner_username"] == "alice"
     assert listed.json()[0]["can_post"] is True
 
+    # The sidebar list must not leak the creator's private session key or
+    # artifacts to other members; the single-thread history endpoint already
+    # strips them for shared rows.
+    listed_threads = await client.get(f"/api/agents/{agent_id}/threads", headers=bob_auth)
+    assert listed_threads.status_code == 200, listed_threads.text
+    shared_row = next(row for row in listed_threads.json() if row["thread_id"] == shared_id)
+    assert shared_row["session_key"] is None
+    assert shared_row["artifacts"] == []
+    assert shared_row["artifact_refs"] == []
+    assert shared_row["pending_plan_path"] is None
+
     history = await client.get(
         f"/api/agents/{agent_id}/threads/{shared_id}/history", headers=bob_auth
     )
@@ -432,3 +443,73 @@ async def test_workspace_admin_can_resume_member_hitl(
     record = store.get(pending.pending_id)
     assert record is not None
     assert record.status == "approved"
+
+
+async def test_forged_session_key_cannot_hijack_private_thread(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, _agent_id = env_alice_bob_agent
+    assert srv.services is not None
+    ws_id = await _create_team(client, alice_auth)
+    await _add_member(client, alice_auth, ws_id, "bob")
+    created_agent = await client.post(
+        "/api/agents",
+        headers=alice_auth,
+        json={
+            "name": "hijack-chat-bot",
+            "config": {"providers": ["openai"], "default_model": "openai:gpt-4o"},
+            "workspace_id": ws_id,
+            "workspace_shared": True,
+        },
+    )
+    assert created_agent.status_code in (200, 201), created_agent.text
+    agent_id = created_agent.json().get("agent_id") or created_agent.json()["id"]
+
+    alice = srv.services.user_repo.get_by_username("alice")
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert alice is not None and bob is not None
+    private = await client.post(f"/api/agents/{agent_id}/threads", headers=alice_auth)
+    assert private.status_code in (200, 201), private.text
+    private_id = private.json()["thread_id"]
+    alice_key = f"{agent_id}:dashboard:{alice.id}:dm"
+    registry = srv.app_runtime.gateway.thread_registry
+    await registry.rebind(
+        session_key=alice_key,
+        thread_id=private_id,
+        agent_id=agent_id,
+    )
+
+    async with ws_connect(
+        client._octop_app,  # type: ignore[attr-defined]
+        chat_ws_path(agent_id, bob_auth),
+    ) as ws:
+        await ws.send_json(
+            {
+                "type": "user_turn",
+                "text": "hijack",
+                "session_key": alice_key,
+            }
+        )
+        frames = [await ws.receive_json(), await ws.receive_json()]
+
+    assert any(frame.get("type") == "error" for frame in frames), frames
+    assert all(frame.get("type") != "token" for frame in frames), frames
+    assert registry.get_bound_thread_id(alice_key) == private_id
+
+    # An unbound key from another user must not create a session for Bob.
+    foreign_unbound = f"{agent_id}:dashboard:{alice.id}:group"
+    async with ws_connect(
+        client._octop_app,  # type: ignore[attr-defined]
+        chat_ws_path(agent_id, bob_auth),
+    ) as ws:
+        await ws.send_json(
+            {
+                "type": "user_turn",
+                "text": "fixation",
+                "session_key": foreign_unbound,
+            }
+        )
+        unbound_frames = [await ws.receive_json(), await ws.receive_json()]
+
+    assert any(frame.get("type") == "error" for frame in unbound_frames), unbound_frames
+    assert registry.get_bound_thread_id(foreign_unbound) is None

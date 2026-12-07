@@ -18,9 +18,11 @@ from octop.infra.db.repos.entities import (
 )
 from octop.infra.db.repos.ontology import OntologyRepo, OntologyRow
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.ontology.refs import validate_entity_refs
 from octop.infra.ontology.schema import (
     CARDINALITIES,
     Ontology,
+    PropertySpec,
     TypeSpec,
     parse_ontology,
 )
@@ -40,6 +42,26 @@ MAX_NEIGHBOR_NODES = 200
 
 def _ontology_invalid(version: int) -> OctopError:
     return OctopError(ErrorCode.ONTOLOGY_NOT_FOUND, f"ontology version {version} not found")
+
+
+def _pii_visible(prop: PropertySpec | None, role: str) -> bool:
+    if prop is None or not (prop.pii or prop.shared_pii):
+        return True
+    if role in {"owner", "admin"}:
+        return True
+    return role == "member" and prop.shared_pii
+
+
+def _mask_pii_value(prop: PropertySpec | None, value: Any, role: str) -> tuple[Any, bool]:
+    """Return ``(value, masked)`` for a marked PII value."""
+    if _pii_visible(prop, role):
+        return value, False
+    if role == "viewer":
+        return "•••", True
+    if isinstance(value, str):
+        masked = redact_text(value)
+        return (masked if masked != value else "•••"), True
+    return "•••", True
 
 
 class OntologyService:
@@ -225,22 +247,42 @@ class EntityService:
     def _present(self, row: EntityRow, ontology: Ontology, *, role: str) -> dict[str, Any]:
         spec = ontology.types.get(row.type_key)
         properties = dict(row.properties)
-        if spec is not None:
+        masked = False
+        entity_key: Any = row.entity_key
+        canonical: Any = row.canonical_name
+        if spec is None:
+            # The type was removed by a breaking ontology change. Without
+            # property markers the server cannot tell which values are PII, so
+            # fail closed for roles that may not see raw entity data.
+            if role not in {"owner", "admin"}:
+                entity_key = "•••"
+                canonical = "•••"
+                properties = {}
+                masked = True
+        else:
+            key_prop = spec.properties.get(spec.key_property)
+            entity_key, key_masked = _mask_pii_value(key_prop, row.entity_key, role)
+            masked = masked or key_masked
+            display_prop = spec.properties.get(spec.display_property)
+            canonical, name_masked = _mask_pii_value(display_prop, row.canonical_name, role)
+            masked = masked or name_masked
             for key, prop in spec.properties.items():
                 if key not in properties or not (prop.pii or prop.shared_pii):
                     continue
                 if role == "viewer":
                     properties.pop(key, None)
-                elif role == "member":
-                    value = properties[key]
-                    properties[key] = redact_text(value) if isinstance(value, str) else "•••"
+                    masked = True
+                elif not _pii_visible(prop, role):
+                    properties[key], property_masked = _mask_pii_value(prop, properties[key], role)
+                    masked = masked or property_masked
         return {
             "entity_id": row.entity_id,
             "workspace_id": row.workspace_id,
             "type_key": row.type_key,
-            "entity_key": row.entity_key,
-            "canonical_name": row.canonical_name,
+            "entity_key": entity_key,
+            "canonical_name": canonical,
             "properties": properties,
+            "pii_masked": masked,
             "status": row.status,
             "merged_into": row.merged_into,
             "source_kind": row.source_kind,
@@ -279,6 +321,11 @@ class EntityService:
             )
         name = canonical_name(ontology, type_key, clean)
         with self._services.db.transaction() as conn:
+            validate_entity_refs(
+                spec,
+                clean,
+                lookup=lambda ref: self._repo.get_conn(conn, workspace_id, ref),
+            )
             row = self._repo.insert_conn(
                 conn,
                 workspace_id=workspace_id,
@@ -320,6 +367,11 @@ class EntityService:
         clean = validate_properties(ontology, row.type_key, merged)
         name = canonical_name(ontology, row.type_key, clean)
         with self._services.db.transaction() as conn:
+            validate_entity_refs(
+                spec,
+                clean,
+                lookup=lambda ref: self._repo.get_conn(conn, workspace_id, ref),
+            )
             updated = self._repo.update_properties_conn(
                 conn,
                 workspace_id,
@@ -341,9 +393,15 @@ class EntityService:
         ontology = self._ontology(workspace_id)
         row = self._resolve(workspace_id, entity_id)
         result = self._present(row, ontology, role=role)
-        result["aliases"] = [
-            alias.alias for alias in self._repo.list_aliases(workspace_id, row.entity_id)
-        ]
+        aliases = [alias.alias for alias in self._repo.list_aliases(workspace_id, row.entity_id)]
+        if role == "viewer":
+            aliases = []
+        elif role == "member":
+            masked_aliases = [redact_text(alias) for alias in aliases]
+            if masked_aliases != aliases:
+                result["pii_masked"] = True
+            aliases = masked_aliases
+        result["aliases"] = aliases
         result["bindings"] = [
             {
                 "app_id": binding.app_id,
@@ -355,6 +413,30 @@ class EntityService:
             for binding in self._repo.list_bindings(workspace_id, row.entity_id)
         ]
         return result
+
+    def _search_scope(
+        self,
+        ontology: Ontology,
+        role: str,
+        type_key: str | None,
+        query: str | None,
+    ) -> tuple[bool, bool, bool, list[str] | None]:
+        """Which stored columns and types a role may match while searching."""
+        if role in {"owner", "admin"} or not (query and query.strip()):
+            return True, True, True, None
+        specs = [ontology.type(type_key)] if type_key is not None else list(ontology.types.values())
+        safe_types = [
+            spec.key
+            for spec in specs
+            if _pii_visible(spec.properties.get(spec.key_property), role)
+            and _pii_visible(spec.properties.get(spec.display_property), role)
+        ]
+        if not safe_types:
+            return False, False, False, []
+        # Property JSON cannot be filtered per key in SQL; low roles only
+        # search non-PII key/display fields. Without a type filter, restrict
+        # the candidate types so PII keys are never matched either.
+        return True, True, False, None if type_key is not None else safe_types
 
     def search(
         self,
@@ -368,10 +450,17 @@ class EntityService:
     ) -> dict[str, Any]:
         role = self._role(workspace_id, actor_user_id, write=False)
         ontology = self._ontology(workspace_id)
+        search_key, search_name, search_properties, search_types = self._search_scope(
+            ontology, role, type_key, query
+        )
         rows, has_more = self._repo.list_entities(
             workspace_id,
             type_key=type_key,
+            type_keys=search_types,
             query=query,
+            search_key=search_key,
+            search_name=search_name,
+            search_properties=search_properties,
             limit=min(max(limit, 1), 100),
             offset=max(offset, 0),
         )
@@ -615,6 +704,7 @@ class EntityService:
             losers.append(loser)
         if not losers:
             raise OctopError(ErrorCode.ENTITY_REF_INVALID, "no losing entities provided")
+        ontology = self._ontology(workspace_id)
         with self._services.db.transaction() as conn:
             for loser in losers:
                 for alias in self._repo.list_aliases(workspace_id, loser.entity_id):
@@ -679,6 +769,44 @@ class EntityService:
                     status=ENTITY_STATUS_MERGED,
                     merged_into=winner.entity_id,
                 )
+            # Rewriting loser endpoints can give the winner a second link for a
+            # constrained relation; abort the whole merge instead of leaving an
+            # ontology-invalid graph that later link calls cannot repair.
+            for relation_key, relation in ontology.relations.items():
+                if relation.cardinality in {"one_to_one", "one_to_many"}:
+                    row = conn.execute(
+                        "SELECT COUNT(*) AS n FROM entity_links WHERE workspace_id = ? "
+                        "AND relation_key = ? AND src_entity_id = ? "
+                        "AND status = 'active'",
+                        (workspace_id, relation_key, winner.entity_id),
+                    ).fetchone()
+                    if int(row["n"] or 0) > 1:
+                        raise OctopError(
+                            ErrorCode.ENTITY_RELATION_CARDINALITY,
+                            "merge would give the winner multiple outgoing relations",
+                            details={
+                                "relation_key": relation_key,
+                                "entity_id": winner.entity_id,
+                                "direction": "out",
+                            },
+                        )
+                if relation.cardinality in {"one_to_one", "many_to_one"}:
+                    row = conn.execute(
+                        "SELECT COUNT(*) AS n FROM entity_links WHERE workspace_id = ? "
+                        "AND relation_key = ? AND dst_entity_id = ? "
+                        "AND status = 'active'",
+                        (workspace_id, relation_key, winner.entity_id),
+                    ).fetchone()
+                    if int(row["n"] or 0) > 1:
+                        raise OctopError(
+                            ErrorCode.ENTITY_RELATION_CARDINALITY,
+                            "merge would give the winner multiple incoming relations",
+                            details={
+                                "relation_key": relation_key,
+                                "entity_id": winner.entity_id,
+                                "direction": "in",
+                            },
+                        )
         self._audit(
             actor_user_id,
             "entity.merge",
@@ -745,18 +873,21 @@ class EntityService:
         if table is None:
             raise OctopError(ErrorCode.ENTITY_BINDING_INVALID, "table not found")
         if entity_mode == "none" or not entity_type:
-            self._services.light_app_repo.set_entity_binding(
-                app_id,
-                table_key,
-                entity_type=None,
-                entity_mode="none",
-                entity_key_json="[]",
-                entity_map_json="{}",
-                entity_ontology_version=None,
-            )
-            existing = self._repo.get_type_source_by_app(workspace_id, app_id, table_key)
-            if existing is not None:
-                with self._services.db.transaction() as conn:
+            with self._services.db.transaction() as conn:
+                self._services.light_app_repo.set_entity_binding_conn(
+                    conn,
+                    app_id,
+                    table_key,
+                    entity_type=None,
+                    entity_mode="none",
+                    entity_key_json="[]",
+                    entity_map_json="{}",
+                    entity_ontology_version=None,
+                )
+                existing = self._repo.get_type_source_by_app_conn(
+                    conn, workspace_id, app_id, table_key
+                )
+                if existing is not None:
                     self._repo.delete_type_source_conn(conn, workspace_id, existing.type_key)
             return {"entity_mode": "none"}
         if entity_mode not in {"source", "projection"}:
@@ -784,16 +915,16 @@ class EntityService:
                     "column_map must map the ontology key property",
                 )
             column_map = {**column_map, str(key_columns[0]): spec.key_property}
-        if entity_mode == "source":
-            existing_source = self._repo.get_type_source(workspace_id, entity_type)
-            if existing_source is not None and (
-                existing_source.app_id != app_id or existing_source.table_key != table_key
-            ):
-                raise OctopError(
-                    ErrorCode.ENTITY_SOURCE_CONFLICT,
-                    "another table already owns this entity type",
-                )
-            with self._services.db.transaction() as conn:
+        with self._services.db.transaction() as conn:
+            existing_source = self._repo.get_type_source_conn(conn, workspace_id, entity_type)
+            if entity_mode == "source":
+                if existing_source is not None and (
+                    existing_source.app_id != app_id or existing_source.table_key != table_key
+                ):
+                    raise OctopError(
+                        ErrorCode.ENTITY_SOURCE_CONFLICT,
+                        "another table already owns this entity type",
+                    )
                 self._repo.upsert_type_source_conn(
                     conn,
                     workspace_id=workspace_id,
@@ -801,24 +932,22 @@ class EntityService:
                     app_id=app_id,
                     table_key=table_key,
                 )
-        else:
-            existing_source = self._repo.get_type_source(workspace_id, entity_type)
-            if (
+            elif (
                 existing_source is not None
                 and existing_source.app_id == app_id
                 and existing_source.table_key == table_key
             ):
-                with self._services.db.transaction() as conn:
-                    self._repo.delete_type_source_conn(conn, workspace_id, entity_type)
-        self._services.light_app_repo.set_entity_binding(
-            app_id,
-            table_key,
-            entity_type=entity_type,
-            entity_mode=entity_mode,
-            entity_key_json=json.dumps(key_columns, ensure_ascii=False),
-            entity_map_json=json.dumps(column_map, ensure_ascii=False),
-            entity_ontology_version=ontology.version,
-        )
+                self._repo.delete_type_source_conn(conn, workspace_id, entity_type)
+            self._services.light_app_repo.set_entity_binding_conn(
+                conn,
+                app_id,
+                table_key,
+                entity_type=entity_type,
+                entity_mode=entity_mode,
+                entity_key_json=json.dumps(key_columns, ensure_ascii=False),
+                entity_map_json=json.dumps(column_map, ensure_ascii=False),
+                entity_ontology_version=ontology.version,
+            )
         self._audit(
             actor_user_id,
             "entity.binding.configure",
@@ -898,7 +1027,7 @@ class EntityService:
         return row
 
     def data_quality(self, *, actor_user_id: int, workspace_id: str) -> dict[str, Any]:
-        self._role(workspace_id, actor_user_id, write=False)
+        role = self._role(workspace_id, actor_user_id, write=False)
         ontology = self._ontology(workspace_id)
         duplicates: list[dict[str, Any]] = []
         orphans: list[dict[str, str]] = []
@@ -910,6 +1039,7 @@ class EntityService:
                 if prop.shared_pii:
                     shared_pii.append({"type_key": type_key, "property": property_key})
             rows, _ = self._repo.list_entities(workspace_id, type_key=type_key, limit=10_000)
+            display_prop = spec.properties.get(spec.display_property)
             seen: dict[str, list[str]] = {}
             for row in rows:
                 label = row.canonical_name.strip().casefold()
@@ -917,7 +1047,14 @@ class EntityService:
                     seen.setdefault(label, []).append(row.entity_id)
             for label, ids in seen.items():
                 if len(ids) > 1:
-                    duplicates.append({"type_key": type_key, "label": label, "entity_ids": ids})
+                    exposed, _masked = _mask_pii_value(display_prop, label, role)
+                    duplicates.append(
+                        {
+                            "type_key": type_key,
+                            "label": exposed,
+                            "entity_ids": ids,
+                        }
+                    )
             orphans.extend(
                 {"entity_id": row.entity_id, "type_key": row.type_key}
                 for row in self._repo.list_orphan_entities(workspace_id, type_key, limit=100)

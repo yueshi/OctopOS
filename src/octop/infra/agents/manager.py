@@ -1144,6 +1144,14 @@ class AgentManager:
 
         if shared and is_team_agent(existing):
             raise OctopError(ErrorCode.TEAM_NOT_SHAREABLE, "teams cannot be shared")
+        if shared:
+            workspace_id = getattr(existing, "workspace_id", None)
+            workspace = self._repos.workspace_repo.get(str(workspace_id)) if workspace_id else None
+            if workspace is not None and workspace.kind == "team":
+                raise OctopError(
+                    ErrorCode.TEAM_NOT_SHAREABLE,
+                    "team workspaces do not support platform-level sharing",
+                )
         self._repos.agent_repo.set_shared(agent_id, shared)
         row = self._repos.agent_repo.get(agent_id)
         if row is None:

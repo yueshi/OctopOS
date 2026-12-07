@@ -1566,6 +1566,34 @@ class LightAppRepo:
                 (rules_json, now_ts(), app_id, table_key),
             )
 
+    def set_entity_binding_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        table_key: str,
+        *,
+        entity_type: str | None,
+        entity_mode: str,
+        entity_key_json: str,
+        entity_map_json: str,
+        entity_ontology_version: int | None,
+    ) -> None:
+        conn.execute(
+            "UPDATE light_app_tables SET entity_type = ?, entity_mode = ?, "
+            "entity_key_json = ?, entity_map_json = ?, entity_ontology_version = ?, "
+            "updated_at = ? WHERE app_id = ? AND table_key = ?",
+            (
+                entity_type,
+                entity_mode,
+                entity_key_json,
+                entity_map_json,
+                entity_ontology_version,
+                now_ts(),
+                app_id,
+                table_key,
+            ),
+        )
+
     def set_entity_binding(
         self,
         app_id: str,
@@ -1578,20 +1606,15 @@ class LightAppRepo:
         entity_ontology_version: int | None,
     ) -> None:
         with self._db.transaction() as conn:
-            conn.execute(
-                "UPDATE light_app_tables SET entity_type = ?, entity_mode = ?, "
-                "entity_key_json = ?, entity_map_json = ?, entity_ontology_version = ?, "
-                "updated_at = ? WHERE app_id = ? AND table_key = ?",
-                (
-                    entity_type,
-                    entity_mode,
-                    entity_key_json,
-                    entity_map_json,
-                    entity_ontology_version,
-                    now_ts(),
-                    app_id,
-                    table_key,
-                ),
+            self.set_entity_binding_conn(
+                conn,
+                app_id,
+                table_key,
+                entity_type=entity_type,
+                entity_mode=entity_mode,
+                entity_key_json=entity_key_json,
+                entity_map_json=entity_map_json,
+                entity_ontology_version=entity_ontology_version,
             )
 
     def set_table_row_count(self, app_id: str, table_key: str, row_count: int) -> None:

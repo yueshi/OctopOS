@@ -21,6 +21,10 @@ class EntityOut(BaseModel):
     entity_key: str
     canonical_name: str
     properties: dict[str, Any]
+    pii_masked: bool = Field(
+        default=False,
+        description="True when any PII field or alias was masked for this caller.",
+    )
     status: str
     merged_into: str | None = None
     source_kind: str

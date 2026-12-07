@@ -911,3 +911,140 @@ async def test_oauth_callback_escapes_error_html(env, exchange_error):
     assert response.status_code == 400
     assert payload not in response.text
     assert escape(payload) in response.text
+
+
+async def test_workspace_connector_binding_visibility_and_management(env):
+    c, _, admin_auth, _ = env
+    owner = await create_user(c, admin_auth, username="conn_owner")
+    member = await create_user(c, admin_auth, username="conn_member")
+    outsider = await create_user(c, admin_auth, username="conn_outsider")
+    ws = await c.post("/api/workspaces", headers=owner, json={"name": "Connectors"})
+    assert ws.status_code == 201, ws.text
+    ws_id = ws.json()["workspace_id"]
+    added = await c.post(
+        f"/api/workspaces/{ws_id}/members",
+        headers=owner,
+        json={"username": "conn_member", "role": "member"},
+    )
+    assert added.status_code == 201, added.text
+
+    payload = {
+        "kind": "tencent-docs",
+        "display_name": "Workspace docs",
+        "credentials": {"token": "test-token"},
+        "workspace_id": ws_id,
+    }
+    forbidden = await c.post("/api/connector-instances", headers=member, json=payload)
+    assert forbidden.status_code == 403, forbidden.text
+
+    shared_conflict = await c.post(
+        "/api/connector-instances",
+        headers=owner,
+        json={**payload, "shared": True},
+    )
+    assert shared_conflict.status_code == 400
+
+    created = await c.post("/api/connector-instances", headers=owner, json=payload)
+    assert created.status_code == 201, created.text
+    instance_id = created.json()["instance_id"]
+    assert created.json()["workspace_id"] == ws_id
+
+    member_list = await c.get("/api/connector-instances", headers=member)
+    assert member_list.status_code == 200
+    assert instance_id in {row["instance_id"] for row in member_list.json()}
+    outsider_list = await c.get("/api/connector-instances", headers=outsider)
+    assert instance_id not in {row["instance_id"] for row in outsider_list.json()}
+
+    member_patch = await c.patch(
+        f"/api/connector-instances/{instance_id}",
+        headers=member,
+        json={"display_name": "member rename"},
+    )
+    assert member_patch.status_code == 403
+
+    renamed = await c.patch(
+        f"/api/connector-instances/{instance_id}",
+        headers=owner,
+        json={"display_name": "team docs"},
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["workspace_id"] == ws_id
+
+    personal = await c.post(
+        "/api/connector-instances",
+        headers=owner,
+        json={
+            "kind": "tencent-docs",
+            "display_name": "Personal docs",
+            "credentials": {"token": "personal-token"},
+        },
+    )
+    assert personal.status_code == 201, personal.text
+    personal_id = personal.json()["instance_id"]
+    bind_forbidden = await c.patch(
+        f"/api/connector-instances/{personal_id}",
+        headers=member,
+        json={"workspace_id": ws_id},
+    )
+    assert bind_forbidden.status_code == 403
+
+    bound = await c.patch(
+        f"/api/connector-instances/{personal_id}",
+        headers=owner,
+        json={"workspace_id": ws_id},
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["workspace_id"] == ws_id
+
+    cleared = await c.patch(
+        f"/api/connector-instances/{personal_id}",
+        headers=owner,
+        json={"workspace_id": None},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["workspace_id"] is None
+
+    deleted = await c.delete(f"/api/connector-instances/{instance_id}", headers=owner)
+    assert deleted.status_code == 204, deleted.text
+
+
+async def test_workspace_connector_rejects_archived_workspace(env):
+    c, _, admin_auth, _ = env
+    owner = await create_user(c, admin_auth, username="arch_conn_owner")
+    workspace = await c.post("/api/workspaces", headers=owner, json={"name": "Archived"})
+    assert workspace.status_code == 201, workspace.text
+    ws_id = workspace.json()["workspace_id"]
+    archived = await c.post(f"/api/workspaces/{ws_id}/archive", headers=owner)
+    assert archived.status_code == 200, archived.text
+
+    created = await c.post(
+        "/api/connector-instances",
+        headers=owner,
+        json={
+            "kind": "tencent-docs",
+            "display_name": "Archived docs",
+            "credentials": {"token": "test-token"},
+            "workspace_id": ws_id,
+        },
+    )
+    assert created.status_code == 409, created.text
+    assert created.json()["error"]["code"] == "WORKSPACE_ARCHIVED"
+
+    personal = await c.post(
+        "/api/connector-instances",
+        headers=owner,
+        json={
+            "kind": "tencent-docs",
+            "display_name": "Personal docs",
+            "credentials": {"token": "personal-token"},
+        },
+    )
+    assert personal.status_code == 201, personal.text
+    instance_id = personal.json()["instance_id"]
+    bound = await c.patch(
+        f"/api/connector-instances/{instance_id}",
+        headers=owner,
+        json={"workspace_id": ws_id},
+    )
+    assert bound.status_code == 409, bound.text
+    assert bound.json()["error"]["code"] == "WORKSPACE_ARCHIVED"

@@ -337,7 +337,11 @@ class EntityRepo:
         workspace_id: str,
         *,
         type_key: str | None = None,
+        type_keys: list[str] | None = None,
         query: str | None = None,
+        search_key: bool = True,
+        search_name: bool = True,
+        search_properties: bool = True,
         status: str = ENTITY_STATUS_ACTIVE,
         limit: int = 50,
         offset: int = 0,
@@ -347,10 +351,25 @@ class EntityRepo:
         if type_key:
             sql += " AND type_key = ?"
             params.append(type_key)
+        if type_keys is not None:
+            if not type_keys:
+                return [], False
+            placeholders = ", ".join("?" for _ in type_keys)
+            sql += f" AND type_key IN ({placeholders})"
+            params.extend(type_keys)
         if query and query.strip():
             like = f"%{query.strip()}%"
-            sql += " AND (canonical_name LIKE ? OR entity_key LIKE ? OR properties_json LIKE ?)"
-            params.extend([like, like, like])
+            clauses: list[str] = []
+            if search_name:
+                clauses.append("canonical_name LIKE ?")
+            if search_key:
+                clauses.append("entity_key LIKE ?")
+            if search_properties:
+                clauses.append("properties_json LIKE ?")
+            if not clauses:
+                return [], False
+            sql += f" AND ({' OR '.join(clauses)})"
+            params.extend([like] * len(clauses))
         sql += " ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?"
         params.extend([limit + 1, max(offset, 0)])
         with self._db.connect() as conn:
@@ -731,21 +750,35 @@ class EntityRepo:
 
     def get_type_source(self, workspace_id: str, type_key: str) -> TypeSourceRow | None:
         with self._db.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM entity_type_sources WHERE workspace_id = ? AND type_key = ?",
-                (workspace_id, type_key),
-            ).fetchone()
+            return self.get_type_source_conn(conn, workspace_id, type_key)
+
+    def get_type_source_conn(
+        self, conn: Any, workspace_id: str, type_key: str
+    ) -> TypeSourceRow | None:
+        row = conn.execute(
+            "SELECT * FROM entity_type_sources WHERE workspace_id = ? AND type_key = ?",
+            (workspace_id, type_key),
+        ).fetchone()
         return TypeSourceRow.from_row(row) if row else None
 
     def get_type_source_by_app(
         self, workspace_id: str, app_id: str, table_key: str
     ) -> TypeSourceRow | None:
         with self._db.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM entity_type_sources WHERE workspace_id = ? AND app_id = ? "
-                "AND table_key = ?",
-                (workspace_id, app_id, table_key),
-            ).fetchone()
+            return self.get_type_source_by_app_conn(conn, workspace_id, app_id, table_key)
+
+    def get_type_source_by_app_conn(
+        self,
+        conn: Any,
+        workspace_id: str,
+        app_id: str,
+        table_key: str,
+    ) -> TypeSourceRow | None:
+        row = conn.execute(
+            "SELECT * FROM entity_type_sources WHERE workspace_id = ? AND app_id = ? "
+            "AND table_key = ?",
+            (workspace_id, app_id, table_key),
+        ).fetchone()
         return TypeSourceRow.from_row(row) if row else None
 
     def upsert_type_source_conn(

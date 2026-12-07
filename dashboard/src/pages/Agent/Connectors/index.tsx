@@ -24,6 +24,7 @@ import PageShell from "../../../layouts/PageShell";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import StreamSetupGuide from "../../../components/StreamSetupGuide/StreamSetupGuide";
 import { OctopEmptyMascot } from "../../../components/EmptyState/OctopEmptyMascot";
+import { useWorkspace } from "../../../context/WorkspaceContext";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { userCan } from "../../../utils/permissions";
 import { apiErrorMessage } from "../../../utils/apiError";
@@ -174,6 +175,7 @@ function previewToFormValues(
     default_open:
       detail.default_open === true || detail.config?.default_open === true,
     shared: detail.shared === true,
+    workspace_id: detail.workspace_id ?? undefined,
   };
   if (preview.email) values.email = preview.email;
   if (preview.mail_provider) values.mail_provider = preview.mail_provider;
@@ -364,6 +366,19 @@ export function ConnectorConfigDrawer({
   );
   const mailProvider = Form.useWatch("mail_provider", form) ?? "qq";
   const defaultOpen = Form.useWatch("default_open", form) === true;
+  const workspaceId = Form.useWatch("workspace_id", form) as string | undefined;
+  const { workspaces } = useWorkspace();
+  const assignableWorkspaces = useMemo(
+    () =>
+      workspaces.filter(
+        (workspace) =>
+          workspace.kind === "team" &&
+          (workspace.role === "owner" ||
+            workspace.role === "admin" ||
+            user?.role === "admin"),
+      ),
+    [user?.role, workspaces],
+  );
   const selectedMailProvider = mailProviderById(String(mailProvider));
   const draftScope = entry
     ? instance
@@ -905,6 +920,7 @@ export function ConnectorConfigDrawer({
             credentials,
             default_open: values.default_open === true,
             shared: values.shared === true,
+            workspace_id: (values.workspace_id as string | undefined) ?? null,
           });
         } else {
           await connectorsApi.createInstance({
@@ -914,6 +930,7 @@ export function ConnectorConfigDrawer({
             credentials,
             default_open: values.default_open === true,
             shared: values.shared === true,
+            workspace_id: (values.workspace_id as string | undefined) ?? null,
           });
         }
         clearFormDraft(draftScope);
@@ -1133,6 +1150,7 @@ export function ConnectorConfigDrawer({
           credentials: payload,
           default_open: values.default_open === true,
           shared: values.shared === true,
+          workspace_id: (values.workspace_id as string | undefined) ?? null,
         });
       } else {
         const created = await connectorsApi.createInstance({
@@ -1142,6 +1160,7 @@ export function ConnectorConfigDrawer({
           credentials: payload,
           default_open: values.default_open === true,
           shared: values.shared === true,
+          workspace_id: (values.workspace_id as string | undefined) ?? null,
         });
         if (entry.kind === "agently-cli" || entry.kind === "dingtalk-cli") {
           clearFormDraft(draftScope);
@@ -2165,15 +2184,43 @@ export function ConnectorConfigDrawer({
           )}
 
           <Form.Item
+            name="workspace_id"
+            label={t("connectors.workspace", "所属工作区")}
+            extra={t(
+              "connectors.workspaceHint",
+              "绑定后工作区成员可以选用，owner/admin 可管理；留空为个人连接器。",
+            )}
+          >
+            <Select
+              allowClear
+              options={assignableWorkspaces.map((workspace) => ({
+                value: workspace.workspace_id,
+                label: workspace.name,
+              }))}
+              placeholder={t("connectors.personalConnector", "个人连接器")}
+              onChange={(value: string | undefined) => {
+                if (value) form.setFieldValue("shared", false);
+              }}
+            />
+          </Form.Item>
+
+          <Form.Item
             name="shared"
             label={t("connectors.shared", "是否共享")}
             valuePropName="checked"
-            extra={t(
-              "connectors.sharedHint",
-              "共享后其他用户可以选择使用，但不能查看或修改配置。",
-            )}
+            extra={
+              workspaceId
+                ? t(
+                    "connectors.workspaceSharedHint",
+                    "工作区连接器已对成员可见，无需全局共享。",
+                  )
+                : t(
+                    "connectors.sharedHint",
+                    "共享后其他用户可以选择使用，但不能查看或修改配置。",
+                  )
+            }
           >
-            <Switch />
+            <Switch disabled={Boolean(workspaceId)} />
           </Form.Item>
 
           <Form.Item
