@@ -25,6 +25,7 @@ class Metrics:
     external_delivery_delivered_total: int = 0
     external_delivery_failed_total: int = 0
     external_delivery_turn_deduped_total: int = 0
+    external_delivery_app_serialized_total: int = 0
     light_app_import_stale_total: int = 0
     external_poll_total: int = 0
     external_poll_error_total: int = 0
@@ -77,6 +78,9 @@ class Metrics:
                 "external_delivery_delivered_total": self.external_delivery_delivered_total,
                 "external_delivery_failed_total": self.external_delivery_failed_total,
                 "external_delivery_turn_deduped_total": (self.external_delivery_turn_deduped_total),
+                "external_delivery_app_serialized_total": (
+                    self.external_delivery_app_serialized_total
+                ),
                 "light_app_import_stale_total": self.light_app_import_stale_total,
                 "external_poll_total": self.external_poll_total,
                 "external_poll_error_total": self.external_poll_error_total,

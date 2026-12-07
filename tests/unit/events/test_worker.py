@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -152,6 +153,29 @@ class FakeAppService:
         )
 
 
+class OverlapAppService(FakeAppService):
+    """Records whether app imports for the same app overlap."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.active = 0
+        self.max_active = 0
+        self.order: list[str] = []
+
+    def get(self, app_id: str) -> Any:
+        return SimpleNamespace(app_id=app_id, owner_user_id=1)
+
+    async def import_rows(self, row: Any, records: list[dict[str, str]], **kwargs: Any) -> Any:
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        self.order.append(str(records[0].get("name", "")) if records else "")
+        try:
+            await asyncio.sleep(0.01)
+            return await super().import_rows(row, records, **kwargs)
+        finally:
+            self.active -= 1
+
+
 class FakeCoordinator:
     def __init__(self) -> None:
         self.records: list[dict[str, Any]] = []
@@ -240,9 +264,78 @@ async def test_app_import_delivery(repos: RepoBundle, service: ExternalEventServ
     assert delivery.result["partial"] is False
 
 
+async def test_app_deliveries_are_serialized_per_app(
+    repos: RepoBundle, service: ExternalEventService
+) -> None:
+    source = _source(service)
+    _subscription(
+        repos,
+        source_id=source.source_id,
+        target_type="app",
+        target_id="app-1",
+        mode="app.import",
+        mapping={"table": "main"},
+    )
+    for external_id, name in (("e1", "first"), ("e2", "second")):
+        service.ingest(
+            source=source,
+            event_type="order.created",
+            external_id=external_id,
+            occurred_at=None,
+            payload={"summary": name, "records": [{"name": name}]},
+        )
+    app = OverlapAppService()
+    worker = _worker(repos, app_service=app)
+
+    await worker.tick()
+    await worker.drain()
+
+    assert app.max_active == 1
+    assert app.order == ["first", "second"]
+
+
+async def test_app_deliveries_for_different_apps_run_in_parallel(
+    repos: RepoBundle, service: ExternalEventService
+) -> None:
+    for app_id, external_id, name in (
+        ("app-1", "e1", "first"),
+        ("app-2", "e2", "second"),
+    ):
+        source = _source(service)
+        _subscription(
+            repos,
+            source_id=source.source_id,
+            target_type="app",
+            target_id=app_id,
+            mode="app.import",
+            mapping={"table": "main"},
+        )
+        service.ingest(
+            source=source,
+            event_type="order.created",
+            external_id=external_id,
+            occurred_at=None,
+            payload={"summary": name, "records": [{"name": name}]},
+        )
+    app = OverlapAppService()
+    worker = _worker(repos, app_service=app)
+
+    await worker.tick()
+    await worker.drain()
+
+    assert app.max_active == 2
+    assert sorted(app.order) == ["first", "second"]
+
+
 async def test_app_import_replace_ignores_stale_snapshot(
     repos: RepoBundle, service: ExternalEventService
 ) -> None:
+    repos.light_app_repo.create(
+        agent_id="expert-1",
+        owner_user_id=1,
+        name="Tracker",
+        app_id="app-1",
+    )
     source = _source(service)
     _subscription(
         repos,

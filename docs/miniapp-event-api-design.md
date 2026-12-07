@@ -56,7 +56,7 @@
 | **source 中心，不是 target 中心** | `service.py:117-146` 创建 source；`279-314` 由 owner 配 subscription | 发布方不能寻址 MiniApp；`eventtype@...:miniapp` 没有授权落点 |
 | **app adapter 语义仍有限** | 当前支持 refresh/import/inbox；import 默认 `append` + `client_request_id`，支持 `upsert_key` | 已能幂等追加/更新；`replace` 仍无快照水位，旧事件可能覆盖新数据；PII 列默认置空 |
 | **没有事件契约** | `service.py:79-98` 只做 exact/equals/contains；`MAX_EVENT_TYPE_CHARS=100` | 开放 API 无 schema/版本/目录，集成方无法自描述 |
-| **没有 per-target 顺序** | `worker.py:42` `MAX_CONCURRENT_APP=4`；`tick` 一次 claim 多条 | 同一 app 的事件可并发/乱序，replace 会倒退 |
+| **没有 per-target 顺序** | 单进程已按 `app_id` 单飞（2026-12-07）；仍无跨进程 `ordering_key` | 多实例部署时同一 app 的事件仍可能乱序；单实例已串行 |
 | **没有 target 级凭证** | `create_source` 只返回一个 source secret；`verify_webhook` 按 source 验签 | 泄漏一个 secret 影响该 source 全部订阅；无法只给单个 app 发 key |
 | **app 级事件日志/通知** | 已有 `light_app_events` + `GET /api/apps/{id}/events`；2026-12-06 已补 dashboard `app_event` 消费与 SDK `onEvent` | 页面可实时收到事件；按 app 调试视图仍可用轮询 |
 | **非标准信封/签名** | `X-Octop-*` + hex HMAC over `timestamp.body` | 生态 SDK 不兼容，集成成本高（不是功能缺陷，是采用成本） |
@@ -233,7 +233,7 @@ app-scoped event log / dead-letter / replay
 2. CloudEvents 解析（structured + binary），legacy 兼容；`Ce-Id` 必填。
 3. ✅（已落地）`app.append` / `app.upsert`：传 `client_request_id` / `source_key`；不再强制 `replace`。
 4. ✅ `replace` 已加 `snapshot_version`/`occurred_at` 水位保护（2026-12-06）。
-5. 每 app 的 `ordering_key` / 单飞；修 dedupe 并发竞态。
+5. 单进程每 app 单飞已落地（2026-12-07）；跨进程 `ordering_key` 仍待做；修 dedupe 并发竞态。
 6. ◐（部分）`GET /api/apps/{app_id}/events` 已有；尚不含 delivery 状态/错误。
 7. 最小事件类型 allowlist + JSON Schema。
 

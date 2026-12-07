@@ -322,7 +322,7 @@ prompt_hash / config_version
 
 1. 投递引擎是 at-least-once，但部分 target 没有幂等实现；`expert.turn` 没有把 `delivery_id` 传到回合/用量层。
 2. 保留期按平面各自实现；`team_events`/`light_app_events` 已由 worker cleanup 统一清理，`hitl_pending` 等控制表仍待收口。
-3. 入站事件没有 `ordering_key`，同一 app 的并发投递可能乱序；`app.import` 的 `replace` 已加 snapshot 水位（2026-12-06）。
+3. 单进程 app target 已按 `app_id` 单飞（2026-12-07）；跨进程仍没有 `ordering_key`，多实例时同一 app 仍可能乱序。`app.import` 的 `replace` 已加 snapshot 水位（2026-12-06）。
 4. payload 直接存 256 KiB 原文，没有分级、脱敏或 artifact 化。
 5. `app_event` WS 帧只发不收，属于“有信号无消费者”的半成品。
 

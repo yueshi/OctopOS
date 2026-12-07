@@ -128,7 +128,7 @@ app inbox 目前把它编码进 `event_id`（`ext_{external_event_id}`），没�
 
 ---
 
-## 5. 已知缺口（2026-11-15，2026-12-06 更新）
+## 5. 已知缺口（2026-11-15，2026-12-07 更新）
 
 以下问题已确认，修复前不要把它们当作已保证的行为：
 
@@ -176,10 +176,11 @@ app inbox 目前把它编码进 `event_id`（`ext_{external_event_id}`），没�
 8. ~~**保留期不齐。**~~ **已修复（2026-12-06）**：`ExternalEventWorker.cleanup`
    同时清理 30 天前的 `external_events`、`light_app_events` 和已消费的
    `team_events`；`light_app_events` 仍保留每 app 写入时 prune。
-9. **顺序未定义。** 外部平面没有 `ordering_key`，同一 app 的并发投递可能乱序。
-   ~~`app.import` 的 `replace` 没有 `snapshot_version` 水位保护。~~ 已修复
-   （2026-12-06）：worker 按 `(app, table, source)` 比较
-   `snapshot_version` / `occurred_at`，旧快照 ignore + metric。
+9. **顺序。** 单进程下 app target 已按 `app_id` 单飞（2026-12-07）：
+   同一 app 的投递串行，不同 app 仍并行；跨进程仍没有 `ordering_key`，
+   多实例部署时同一 app 仍可能乱序。~~`app.import` 的 `replace` 没有
+   `snapshot_version` 水位保护。~~ 已修复（2026-12-06）：worker 按
+   `(app, table, source)` 比较 `snapshot_version` / `occurred_at`，旧快照 ignore + metric。
 10. **payload 治理。** 设计文档提到 artifact，但实现把完整 payload 存在
     `external_events.payload_json`（最大 256 KiB）；PII 脱敏与保留策略需要明确。
 

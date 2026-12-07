@@ -164,6 +164,7 @@ class ExternalEventWorker:
         self._wake = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
         self._app_sem = asyncio.Semaphore(MAX_CONCURRENT_APP)
+        self._app_locks: dict[str, asyncio.Lock] = {}
         self._team_sem = asyncio.Semaphore(MAX_CONCURRENT_TEAM)
         self._expert_sems: dict[str, asyncio.Semaphore] = {}
         self._expert_batches: dict[str, list[ExternalDeliveryRow]] = {}
@@ -473,7 +474,14 @@ class ExternalEventWorker:
             return {}
         if delivery.target_type == "app":
             async with self._app_sem:
-                return await self._deliver_app(event, subscription)
+                lock = self._app_lock(delivery.target_id)
+                waited = lock.locked()
+                async with lock:
+                    if waited:
+                        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                        METRICS.inc("external_delivery_app_serialized_total")
+                    return await self._deliver_app(event, subscription)
         if delivery.target_type == TARGET_WEBHOOK:
             return await self._deliver_webhook(event, subscription)
         raise DeliveryError(f"unsupported target type: {delivery.target_type!r}", retryable=False)
@@ -484,6 +492,14 @@ class ExternalEventWorker:
             sem = asyncio.Semaphore(1)
             self._expert_sems[agent_id] = sem
         return sem
+
+    def _app_lock(self, app_id: str) -> asyncio.Lock:
+        """Serialize deliveries for one app; different apps stay parallel."""
+        lock = self._app_locks.get(app_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._app_locks[app_id] = lock
+        return lock
 
     async def _deliver_expert(
         self,
