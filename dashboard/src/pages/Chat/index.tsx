@@ -3,9 +3,8 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import {
+  BrainCircuit,
   PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
   GraduationCap,
   Users,
   Globe,
@@ -1745,11 +1744,7 @@ function ChatPageInner() {
                       }
                       aria-pressed={sessionAppsOpen}
                     >
-                      {sessionAppsOpen ? (
-                        <PanelRightClose size={18} strokeWidth={1.8} />
-                      ) : (
-                        <PanelRightOpen size={18} strokeWidth={1.8} />
-                      )}
+                      <BrainCircuit size={18} strokeWidth={1.8} />
                     </button>
                     <button
                       className={styles.menuBtn}

@@ -479,6 +479,9 @@ export default function Sidebar({
   const wordmarkSrc = isDark
     ? publicUrl("logo_horizontal_white.png")
     : publicUrl("logo_horizontal_dark.png");
+  const collapsedMarkSrc = isDark
+    ? publicUrl("logo_vertical_white.svg")
+    : publicUrl("logo_vertical_dark.svg");
 
   const selectMinimalPane = useCallback(
     (pane: MinimalNavPane, opts?: { expand?: boolean }) => {
@@ -520,7 +523,7 @@ export default function Sidebar({
   const brandInner = (
     <>
       <img
-        src={isRailCollapsed ? publicUrl("logo_mark.svg") : wordmarkSrc}
+        src={isRailCollapsed ? collapsedMarkSrc : wordmarkSrc}
         alt="OctopOS"
         className={isRailCollapsed ? styles.brandMarkCollapsed : undefined}
         style={{
