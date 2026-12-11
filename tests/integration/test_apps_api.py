@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import zipfile
 from dataclasses import replace
 
 import httpx
@@ -75,7 +76,7 @@ async def test_owner_app_flow(
     r = await client.get(f"/api/apps/{app_id}/files", headers=alice_auth)
     assert r.status_code == 200
     files = {item["name"]: item for item in r.json()["files"]}
-    assert set(files) == {"app.html", "schema.json", "manifest.json"}
+    assert set(files) == {"app.html", "schema.json", "manifest.json", "widget.json"}
     assert "data.csv" not in files
 
     r = await client.get(f"/api/apps/{app_id}", headers=alice_auth)
@@ -1248,6 +1249,251 @@ async def test_asset_upload_rejects_non_images(
     assert r.json()["error"]["code"] == "APP_SOURCE_INVALID"
 
 
+def _png_image(size: tuple[int, int] = (512, 512), fmt: str = "PNG") -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (32, 160, 96)).save(buffer, format=fmt)
+    return buffer.getvalue()
+
+
+async def test_widget_template_crud_and_detail(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+
+    template = {
+        "version": 1,
+        "headline": "{{title}}",
+        "meta": "{{status}} · {{app_name}}",
+        "date": "",
+        "future_field": {"nested": True},
+        "presets": [
+            {
+                "name": "今日速览",
+                "headline": "{{title}}",
+                "meta": "{{status}}",
+                "date": "",
+                "future_preset": 1,
+            }
+        ],
+    }
+    r = await client.put(f"/api/apps/{app_id}/widget", headers=alice_auth, json=template)
+    assert r.status_code == 200, r.text
+    assert r.json() == template
+
+    r = await client.get(f"/api/apps/{app_id}/widget", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+    assert r.json() == template
+
+    r = await client.get(f"/api/apps/{app_id}", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["widget"] == template
+
+    r = await client.get(f"/api/apps/{app_id}/files", headers=alice_auth)
+    assert "widget.json" in {item["name"] for item in r.json()["files"]}
+
+    r = await client.get(f"/api/apps/{app_id}/backup", headers=alice_auth)
+    assert r.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r.content)) as archive:
+        assert json.loads(archive.read("widget.json")) == template
+
+    # A view collaborator reads the default template but cannot change it.
+    r = await client.get(f"/api/apps/{app_id}/widget", headers=bob_auth)
+    assert r.status_code == 403
+    r = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "view"}]},
+    )
+    assert r.status_code == 200
+    r = await client.get(f"/api/apps/{app_id}/widget", headers=bob_auth)
+    assert r.status_code == 200
+    r = await client.put(f"/api/apps/{app_id}/widget", headers=bob_auth, json=template)
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_FORBIDDEN"
+
+    # edit_structure can rename/alter the app but the widget default stays owner-only.
+    r = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "edit_structure"}]},
+    )
+    assert r.status_code == 200
+    r = await client.put(f"/api/apps/{app_id}/widget", headers=bob_auth, json=template)
+    assert r.status_code == 403
+
+    r = await client.delete(f"/api/apps/{app_id}/widget", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
+    r = await client.get(f"/api/apps/{app_id}/widget", headers=alice_auth)
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "APP_WIDGET_NOT_FOUND"
+    r = await client.get(f"/api/apps/{app_id}", headers=alice_auth)
+    assert r.json()["widget"] is None
+    # Deleting again is idempotent.
+    r = await client.delete(f"/api/apps/{app_id}/widget", headers=alice_auth)
+    assert r.status_code == 200
+
+
+async def test_widget_template_validation_and_corrupt_file_fallback(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    columns = [
+        {"name": "title", "type": "string"},
+        {"name": "phone", "type": "string", "pii": "phone"},
+        {"name": "owner_ref", "type": "reference", "ref_table": "people"},
+    ]
+    app_id = await _create_app(srv, agent_id, "alice", columns=columns)
+    base = {"version": 1, "headline": "{{title}}", "meta": "", "date": ""}
+
+    async def put(payload: dict[str, object]) -> httpx.Response:
+        return await client.put(f"/api/apps/{app_id}/widget", headers=alice_auth, json=payload)
+
+    for token in ("{{phone}}", "{{owner_ref}}", "{{nope}}", "{{ title }}"):
+        r = await put({**base, "headline": token})
+        assert r.status_code == 400, token
+        assert r.json()["error"]["code"] == "APP_SOURCE_INVALID"
+
+    r = await put({**base, "version": 2})
+    assert r.status_code == 400
+    r = await put({"version": 1, "headline": "x", "meta": ""})
+    assert r.status_code == 400
+    r = await put({**base, "meta": "a\nb"})
+    assert r.status_code == 400
+    r = await put({**base, "headline": "x" * 801})
+    assert r.status_code == 400
+    r = await put({**base, "presets": [{"name": "x" * 21, **base}]})
+    assert r.status_code == 400
+    r = await put({**base, "presets": [{"name": "p", **base} for _ in range(9)]})
+    assert r.status_code == 400
+
+    oversized = json.dumps({**base, "headline": "x" * 9000})
+    r = await client.put(
+        f"/api/apps/{app_id}/widget",
+        headers={**alice_auth, "content-type": "application/json"},
+        content=oversized,
+    )
+    assert r.status_code == 413
+    assert r.json()["error"]["code"] == "APP_SOURCE_INVALID"
+
+    # A file hand-edited or corrupted in the workspace is treated as "no template".
+    assert srv.app_runtime is not None
+    workspace = srv.app_runtime.agent_registry.workspace_for_agent(agent_id)
+    assert workspace is not None
+    await workspace.awrite_text(f"apps/{app_id}/widget.json", "{not json")
+    r = await client.get(f"/api/apps/{app_id}", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["widget"] is None
+    r = await client.get(f"/api/apps/{app_id}/widget", headers=alice_auth)
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "APP_WIDGET_NOT_FOUND"
+
+    await workspace.awrite_text(
+        f"apps/{app_id}/widget.json",
+        json.dumps({**base, "headline": "{{phone}}"}),
+    )
+    r = await client.get(f"/api/apps/{app_id}", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["widget"] is None
+
+
+async def test_icon_upload_requires_png_and_structure_permission(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    png = _png_image()
+
+    r = await client.get("/api/apps", headers=alice_auth)
+    summary = next(app for app in r.json()["apps"] if app["app_id"] == app_id)
+    assert summary["has_icon"] is False
+
+    r = await client.post(
+        f"/api/apps/{app_id}/assets",
+        headers=alice_auth,
+        files={"file": ("icon.png", png, "image/png")},
+    )
+    assert r.status_code == 201, r.text
+    r = await client.get(f"/api/apps/{app_id}/assets/icon.png", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.content == png
+
+    # The desktop picks the dedicated icon from the summary flag.
+    r = await client.get("/api/apps", headers=alice_auth)
+    summary = next(app for app in r.json()["apps"] if app["app_id"] == app_id)
+    assert summary["has_icon"] is True
+    r = await client.get(f"/api/apps/{app_id}", headers=alice_auth)
+    assert r.json()["has_icon"] is True
+
+    # The MiniApp page can never replace the desktop icon, even with asset.write.
+    r = await client.put(
+        f"/api/apps/{app_id}/capabilities",
+        headers=alice_auth,
+        json={"capabilities": ["data.read", "asset.write"]},
+    )
+    assert r.status_code == 200
+    r = await client.post(
+        f"/api/apps/{app_id}/assets?page=true",
+        headers=alice_auth,
+        files={"file": ("icon.png", png, "image/png")},
+    )
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_FORBIDDEN"
+
+    # edit_data may upload content assets, not the brand icon.
+    r = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "edit_data"}]},
+    )
+    assert r.status_code == 200
+    r = await client.post(
+        f"/api/apps/{app_id}/assets",
+        headers=bob_auth,
+        files={"file": ("icon.png", png, "image/png")},
+    )
+    assert r.status_code == 403
+    r = await client.post(
+        f"/api/apps/{app_id}/assets",
+        headers=bob_auth,
+        files={"file": ("cover.png", png, "image/png")},
+    )
+    assert r.status_code == 201
+
+    # Format and dimension rules only apply to icon.png.
+    for size in ((512, 256), (128, 128), (2048, 2048)):
+        r = await client.post(
+            f"/api/apps/{app_id}/assets",
+            headers=alice_auth,
+            files={"file": ("icon.png", _png_image(size), "image/png")},
+        )
+        assert r.status_code == 400, size
+    r = await client.post(
+        f"/api/apps/{app_id}/assets",
+        headers=alice_auth,
+        files={"file": ("icon.png", _png_image((512, 512), fmt="GIF"), "image/png")},
+    )
+    assert r.status_code == 400
+    oversize = b"\x89PNG\r\n\x1a\n" + b"0" * (1024 * 1024 + 1)
+    r = await client.post(
+        f"/api/apps/{app_id}/assets",
+        headers=alice_auth,
+        files={"file": ("icon.png", oversize, "image/png")},
+    )
+    assert r.status_code == 400
+    # The same bytes under another name are still accepted as a loose asset.
+    r = await client.post(
+        f"/api/apps/{app_id}/assets",
+        headers=alice_auth,
+        files={"file": ("image.gif", _png_image((512, 512), fmt="GIF"), "image/gif")},
+    )
+    assert r.status_code == 201
+
+
 async def test_row_edit_export_and_idempotent_append(
     env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
 ) -> None:
@@ -1594,7 +1840,7 @@ async def test_public_page_uses_dedicated_icon_for_header(
     from PIL import Image
 
     buffer = io.BytesIO()
-    Image.new("RGB", (10, 10), (20, 40, 220)).save(buffer, format="PNG")
+    Image.new("RGB", (512, 512), (20, 40, 220)).save(buffer, format="PNG")
     await service.save_asset(service.get(app_id), "icon.png", buffer.getvalue())
     r = await client.post(
         f"/api/apps/{app_id}/publication",
@@ -1871,6 +2117,14 @@ async def test_backup_download_and_restore_api(
     row = service.get(app_id)
     await service.append_row(row, {"title": "A", "status": "new"})
     await service.write_html(row, "<!doctype html><html><body><h1>Backup</h1></body></html>")
+    widget = {
+        "version": 1,
+        "headline": "{{title}}",
+        "meta": "{{status}}",
+        "date": "",
+        "presets": [],
+    }
+    await service.write_widget(row, json.dumps(widget).encode("utf-8"))
 
     r = await client.get(f"/api/apps/{app_id}/backup", headers=alice_auth)
     assert r.status_code == 200, r.text
@@ -1903,6 +2157,7 @@ async def test_backup_download_and_restore_api(
     assert restored["name"] == "Tracker"
     assert restored["row_count"] == 1
     assert restored["has_html"] is True
+    assert restored["widget"] == widget
 
     r = await client.get(f"/api/apps/{restored['app_id']}/rows", headers=alice_auth)
     assert r.status_code == 200, r.text

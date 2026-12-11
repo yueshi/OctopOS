@@ -1745,6 +1745,26 @@
   filter: drop-shadow(0 2px 3px rgb(0 0 0 / 30%));
 }
 
+/* A dedicated icon.png replaces the generated gradient and its gloss. */
+.desktopIconArtImage {
+  background: transparent;
+
+  &::before,
+  &::after {
+    display: none;
+  }
+}
+
+.desktopIconImage {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
 .desktopIconArtFolder {
   --icon-angle: 145deg;
   --icon-from: #334155;

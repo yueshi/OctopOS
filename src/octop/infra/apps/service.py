@@ -7,6 +7,7 @@ Workspace layout (workspace-relative, resolved through ``BackendWorkspace``)::
     apps/<app_id>/schema.json   column definitions
     apps/<app_id>/manifest.json human-readable snapshot
     apps/<app_id>/preview.svg   cover image drawn by the agent
+    apps/<app_id>/widget.json   optional desktop widget template
 
 Schema and data updates are staged to ``*.new`` files and committed through
 ``.pending.json`` so an interrupted write is finished by the next read instead
@@ -87,6 +88,11 @@ from octop.infra.apps.templates import (
 )
 from octop.infra.apps.viewgen import render_html as render_view_html
 from octop.infra.apps.viewgen import render_multi_html, suggest_view
+from octop.infra.apps.widget import (
+    FILE_WIDGET,
+    WIDGET_MAX_BYTES,
+    validate_widget_json,
+)
 from octop.infra.connectors.builder import mcp_server_name
 from octop.infra.connectors.catalog import get_catalog_entry
 from octop.infra.connectors.crypto import decrypt_credentials, encrypt_credentials
@@ -222,6 +228,12 @@ STAGED_SUFFIX = ".new"
 ASSETS_DIR = "assets"
 
 MAX_ASSET_BYTES = 5 * 1024 * 1024
+
+ICON_FILE_NAME = "icon.png"
+"""Desktop shortcut/widget icon; stricter than a generic asset."""
+ICON_MAX_BYTES = 1024 * 1024
+ICON_MIN_SIDE = 256
+ICON_MAX_SIDE = 1024
 
 MAX_FAILED_ROWS = 200
 """Largest per-row failure list returned by one import."""
@@ -371,6 +383,7 @@ class AppView:
     created_at: int
     updated_at: int
     has_preview: bool = False
+    has_icon: bool = False
     capabilities: tuple[str, ...] = ()
     previous_html_at: int | None = None
     agent_owner_user_id: int | None = None
@@ -855,6 +868,7 @@ def _read_backup_zip(
     str | None,
     str | None,
     list[tuple[str, bytes]],
+    bytes | None,
 ]:
     """Read and validate a backup archive without touching the workspace."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -930,7 +944,8 @@ def _read_backup_zip(
                 preview = read_entry(FILE_PREVIEW).decode("utf-8")
             except UnicodeDecodeError:
                 raise ValueError("preview.svg is not valid UTF-8") from None
-    return manifest, tables, html, preview, assets
+        widget = read_entry(FILE_WIDGET) if FILE_WIDGET in names else None
+    return manifest, tables, html, preview, assets, widget
 
 
 def _rules_from_json(raw: str) -> dict[str, Any]:
@@ -1221,6 +1236,47 @@ def _sniff_asset_mime(data: bytes) -> str | None:
     if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def _validate_icon_png(data: bytes) -> None:
+    """Enforce the desktop-icon contract for ``assets/icon.png``.
+
+    Desktop shortcuts and the 2x2 widget share this file, so it must be a
+    square, non-animated PNG between 256 and 1024 px and at most 1 MiB. Other
+    assets keep the looser image rules.
+    """
+    if len(data) > ICON_MAX_BYTES:
+        raise _invalid(
+            ErrorCode.APP_SOURCE_INVALID,
+            f"icon.png exceeds the {ICON_MAX_BYTES // (1024 * 1024)} MB limit",
+        )
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise _invalid(ErrorCode.APP_SOURCE_INVALID, "icon.png must be a PNG image")
+    try:
+        from PIL import Image  # noqa: PLC0415 - only used on icon uploads
+
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format != "PNG":
+                raise _invalid(ErrorCode.APP_SOURCE_INVALID, "icon.png must be a PNG image")
+            width, height = image.size
+            animated = bool(getattr(image, "is_animated", False))
+            image.verify()
+    except OctopError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any decode failure means "not a usable PNG"
+        raise _invalid(
+            ErrorCode.APP_SOURCE_INVALID,
+            f"icon.png is not a readable PNG image: {exc}",
+        ) from None
+    if animated:
+        raise _invalid(ErrorCode.APP_SOURCE_INVALID, "icon.png may not be animated")
+    if width != height:
+        raise _invalid(ErrorCode.APP_SOURCE_INVALID, "icon.png must be square")
+    if not ICON_MIN_SIDE <= width <= ICON_MAX_SIDE:
+        raise _invalid(
+            ErrorCode.APP_SOURCE_INVALID,
+            f"icon.png must be between {ICON_MIN_SIDE} and {ICON_MAX_SIDE} px",
+        )
 
 
 class AppService:
@@ -1562,15 +1618,19 @@ class AppService:
             if permission is None:
                 continue
             candidates.append((row, permission))
-        # Preview reads hit the workspace; do them concurrently so the chat
-        # dock does not wait for one remote round trip per app.
-        previews = await asyncio.gather(*(self.has_preview(row) for row, _permission in candidates))
+        # Preview/icon reads hit the workspace; do them concurrently so the
+        # chat dock does not wait for one remote round trip per app.
+        previews, icons = await asyncio.gather(
+            asyncio.gather(*(self.has_preview(row) for row, _permission in candidates)),
+            asyncio.gather(*(self.has_icon(row) for row, _permission in candidates)),
+        )
         return [
             replace(
                 self.view(row, permission, owners=owners),
                 has_preview=preview,
+                has_icon=icon,
             )
-            for (row, permission), preview in zip(candidates, previews, strict=True)
+            for (row, permission), preview, icon in zip(candidates, previews, icons, strict=True)
         ]
 
     async def list_views_with_stats(self, user_id: int, *, is_admin: bool) -> list[AppView]:
@@ -1585,7 +1645,10 @@ class AppService:
         owners: dict[int, str] = {}
         rows = self.list_for_user(user_id, is_admin=is_admin)
         views = [self.view(row, permission, owners=owners) for row, permission in rows]
-        previews = await asyncio.gather(*(self.has_preview(row) for row, _permission in rows))
+        previews, icons = await asyncio.gather(
+            asyncio.gather(*(self.has_preview(row) for row, _permission in rows)),
+            asyncio.gather(*(self.has_icon(row) for row, _permission in rows)),
+        )
         needs_stats = [
             index for index, view in enumerate(views) if not (view.html_bytes and view.data_bytes)
         ]
@@ -1595,8 +1658,8 @@ class AppService:
             if (html_bytes, data_bytes) != (view.html_bytes, view.data_bytes):
                 views[index] = replace(view, html_bytes=html_bytes, data_bytes=data_bytes)
         return [
-            replace(view, has_preview=preview)
-            for view, preview in zip(views, previews, strict=True)
+            replace(view, has_preview=preview, has_icon=icon)
+            for view, preview, icon in zip(views, previews, icons, strict=True)
         ]
 
     async def _file_stats(self, row: AppRecord) -> tuple[int, int]:
@@ -3477,7 +3540,7 @@ class AppService:
         sizes = await self._dir_sizes(ws, row.app_id)
         # v2 rows are authoritative in the DB; its data.csv (if any) is a
         # migration leftover, not a file the user should act on.
-        names = [FILE_HTML, FILE_SCHEMA, FILE_MANIFEST]
+        names = [FILE_HTML, FILE_SCHEMA, FILE_MANIFEST, FILE_WIDGET]
         if current.storage_version < 2:
             names.insert(1, FILE_DATA)
         for table in self.list_tables(row):
@@ -3536,6 +3599,62 @@ class AppService:
             return False
         return await ws.aexists(app_path(row.app_id, FILE_PREVIEW))
 
+    async def has_icon(self, row: AppRecord) -> bool:
+        """Whether the app ships a dedicated desktop icon (``assets/icon.png``)."""
+        try:
+            ws = await self._workspace(row.agent_id)
+        except OctopError:
+            return False
+        return await ws.aexists(app_path(row.app_id, f"{ASSETS_DIR}/{ICON_FILE_NAME}"))
+
+    # ----- desktop widget -----
+
+    async def read_widget(self, row: AppRecord) -> dict[str, Any] | None:
+        """Return the normalized app-level widget template, or ``None``.
+
+        A missing, unreadable or invalid file is treated as "no default
+        template": read paths (AppDetail, backup, the widget endpoint) keep
+        working and the client falls back to its own inferred default.
+        """
+        try:
+            ws = await self._workspace(row.agent_id)
+            raw = await ws.aread_text(app_path(row.app_id, FILE_WIDGET))
+            if raw is None:
+                return None
+            schema = await self.read_schema(row)
+            return validate_widget_json(raw.encode("utf-8"), schema)
+        except (OctopError, UnicodeError) as exc:
+            logger.warning("light app %s has no usable widget template: %s", row.app_id, exc)
+            return None
+
+    async def write_widget(self, row: AppRecord, raw: bytes) -> dict[str, Any]:
+        """Validate and store the app-level widget template; return it normalized."""
+        ws = await self._workspace(row.agent_id)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            schema = await self._read_schema(ws, row.app_id, MAIN_TABLE_KEY)
+            widget = validate_widget_json(raw, schema)
+            content = json.dumps(widget, ensure_ascii=False, separators=(",", ":"))
+            if len(content.encode("utf-8")) > WIDGET_MAX_BYTES:
+                raise OctopError(
+                    ErrorCode.APP_SOURCE_INVALID,
+                    f"widget template exceeds the {WIDGET_MAX_BYTES // 1024} KB limit",
+                    status=413,
+                )
+            await ws.awrite_text(app_path(row.app_id, FILE_WIDGET), content)
+            self._app_repo.touch(row.app_id)
+        return widget
+
+    async def delete_widget(self, row: AppRecord) -> None:
+        """Remove the app-level widget template, if any; idempotent."""
+        ws = await self._workspace(row.agent_id)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            path = app_path(row.app_id, FILE_WIDGET)
+            if await ws.aexists(path):
+                await ws.adelete(path)
+                self._app_repo.touch(row.app_id)
+
     async def template_preview(self, agent_id: str, template_id: str, source: str) -> str | None:
         """Return a template's cover markup, or ``None`` when it has none."""
         clean = clean_template_id(template_id)
@@ -3566,16 +3685,19 @@ class AppService:
             )
         if not data:
             raise _invalid(ErrorCode.APP_SOURCE_INVALID, "asset is empty")
-        if len(data) > MAX_ASSET_BYTES:
-            raise _invalid(
-                ErrorCode.APP_SOURCE_INVALID,
-                f"asset exceeds the {MAX_ASSET_BYTES // (1024 * 1024)} MB limit",
-            )
-        if _sniff_asset_mime(data) is None:
-            raise _invalid(
-                ErrorCode.APP_SOURCE_INVALID,
-                "asset must be a PNG, JPEG, WebP or GIF image",
-            )
+        if clean == ICON_FILE_NAME:
+            _validate_icon_png(data)
+        else:
+            if len(data) > MAX_ASSET_BYTES:
+                raise _invalid(
+                    ErrorCode.APP_SOURCE_INVALID,
+                    f"asset exceeds the {MAX_ASSET_BYTES // (1024 * 1024)} MB limit",
+                )
+            if _sniff_asset_mime(data) is None:
+                raise _invalid(
+                    ErrorCode.APP_SOURCE_INVALID,
+                    "asset must be a PNG, JPEG, WebP or GIF image",
+                )
         ws = await self._workspace(row.agent_id)
         async with _lock_for(row.app_id):
             self._require_live(row.app_id)
@@ -6358,6 +6480,14 @@ class AppService:
         preview = await self.read_preview(current)
         if preview:
             entries.append((FILE_PREVIEW, preview.encode("utf-8")))
+        widget = await self.read_widget(current)
+        if widget is not None:
+            entries.append(
+                (
+                    FILE_WIDGET,
+                    json.dumps(widget, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                )
+            )
         for asset_name in await self.list_assets(current):
             _mime, asset_data = await self.read_asset(current, asset_name)
             entries.append((f"{ASSETS_DIR}/{asset_name}", asset_data))
@@ -6791,7 +6921,7 @@ class AppService:
             )
             return _preflight_result(errors, warnings, {})
         try:
-            manifest, tables, _html, _preview, _assets = await asyncio.to_thread(
+            manifest, tables, _html, _preview, _assets, _widget = await asyncio.to_thread(
                 _read_backup_zip, data
             )
         except (zipfile.BadZipFile, ValueError, OctopError) as exc:
@@ -7362,7 +7492,7 @@ class AppService:
                 restore_preflight=preflight,
             )
         try:
-            manifest, tables, html, preview, assets = await asyncio.to_thread(
+            manifest, tables, html, preview, assets, widget = await asyncio.to_thread(
                 _read_backup_zip, data
             )
         except zipfile.BadZipFile:
@@ -7459,8 +7589,29 @@ class AppService:
                 await self.write_html(row, html)
             if preview:
                 await self.write_preview(row, preview)
+            if widget:
+                try:
+                    await self.write_widget(row, widget)
+                except OctopError:
+                    # Same rule as reads: an invalid template is "no default".
+                    logger.warning(
+                        "restore skipped an invalid widget template for %s",
+                        row.app_id,
+                        exc_info=True,
+                    )
             for asset_name, asset_data in assets:
-                await self.save_asset(row, asset_name, asset_data)
+                try:
+                    await self.save_asset(row, asset_name, asset_data)
+                except OctopError:
+                    # Legacy backups may carry an icon.png written before the
+                    # desktop-icon rules existed; restore the app without it.
+                    if asset_name != ICON_FILE_NAME:
+                        raise
+                    logger.warning(
+                        "restore skipped an invalid icon.png for %s",
+                        row.app_id,
+                        exc_info=True,
+                    )
         except Exception:
             logger.warning("failed to restore app, cleaning up: %s", row.app_id, exc_info=True)
             await self.delete(row)

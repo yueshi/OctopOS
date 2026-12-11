@@ -100,7 +100,8 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { appsApi, type AppSummary } from "../../api/modules/apps";
+import { appIconPath, appsApi, type AppSummary } from "../../api/modules/apps";
+import { usePreviewImage } from "../../hooks/usePreviewImage";
 import { isHostAbsolutePath } from "../../utils/workspaceIoPath";
 import { toWorkspaceRelativePath } from "../../utils/workspacePath";
 import {
@@ -543,12 +544,18 @@ function AppIcon({
   badge?: boolean;
 }) {
   const spec = iconSpecForApp(app);
+  // The dedicated icon (assets/icon.png) wins when the app provides one; the
+  // generated squircle stays as the fallback for apps that ship no icon.
+  const iconUrl = usePreviewImage(
+    app.has_icon ? appIconPath(app.app_id) : null,
+  );
   const Glyph = spec.Glyph;
   return (
     <span
-      className={[styles.desktopIconArt, ICON_STYLE_CLASS[spec.style]].join(
-        " ",
-      )}
+      className={[
+        styles.desktopIconArt,
+        iconUrl ? styles.desktopIconArtImage : ICON_STYLE_CLASS[spec.style],
+      ].join(" ")}
       style={
         {
           width: size,
@@ -560,13 +567,25 @@ function AppIcon({
         } as CSSProperties
       }
     >
-      <Glyph
-        size={Math.round(size * 0.44)}
-        strokeWidth={1.9}
-        className={styles.desktopIconGlyph}
-      />
-      {spec.monogram && (
-        <span className={styles.desktopIconMonogram}>{spec.monogram}</span>
+      {iconUrl ? (
+        <img
+          className={styles.desktopIconImage}
+          src={iconUrl}
+          alt=""
+          draggable={false}
+          data-testid="desktop-icon-image"
+        />
+      ) : (
+        <>
+          <Glyph
+            size={Math.round(size * 0.44)}
+            strokeWidth={1.9}
+            className={styles.desktopIconGlyph}
+          />
+          {spec.monogram && (
+            <span className={styles.desktopIconMonogram}>{spec.monogram}</span>
+          )}
+        </>
       )}
       {badge && app.row_count > 0 && (
         <span className={styles.desktopIconBadge}>

@@ -387,6 +387,7 @@ async def test_list_files_reports_the_app_workspace_files(world: World) -> None:
         "app.html",
         "schema.json",
         "manifest.json",
+        "widget.json",
     ]
     by_name = {item.name: item for item in files}
     assert by_name["app.html"].size == len("<h1>Hello</h1>")
@@ -433,6 +434,21 @@ async def test_preview_is_stored_read_and_reported(world: World) -> None:
 
     views = await world.service.list_views_with_stats(world.alice_id, is_admin=False)
     assert views[0].has_preview is True
+
+
+async def test_dedicated_icon_is_reported_on_views(world: World) -> None:
+    """assets/icon.png marks the app for the desktop's dedicated icon."""
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+
+    assert await world.service.has_icon(row) is False
+    await world.workspace.aupload_bytes(app_path(app_id, "assets/icon.png"), b"\x89PNG\r\n\x1a\n")
+    assert await world.service.has_icon(row) is True
+
+    views = await world.service.list_views_with_stats(world.alice_id, is_admin=False)
+    assert views[0].has_icon is True
+    in_thread = await world.service.views_for_app_ids([app_id], world.alice_id, is_admin=False)
+    assert in_thread[0].has_icon is True
 
 
 async def test_preview_rejects_active_content(world: World) -> None:

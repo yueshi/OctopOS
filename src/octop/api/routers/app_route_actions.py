@@ -44,6 +44,9 @@ APP_ROUTE_ACTIONS: dict[str, Action | None] = {
     "list_app_assets": Action.VIEW_APP,
     "get_app_asset": Action.VIEW_APP,
     "get_app_preview": Action.VIEW_APP,
+    "get_app_widget": Action.VIEW_APP,
+    "put_app_widget": Action.MANAGE_APP_SETTINGS,
+    "delete_app_widget": Action.MANAGE_APP_SETTINGS,
     "get_app_dataset": Action.VIEW_APP,
     # Rows.
     "query_app_dataset": Action.VIEW_ROW,

@@ -543,6 +543,7 @@
     "APP_ACCESS_LINK_INVALID": "This access link is invalid, expired, or has already been used. Ask the bot for a new one.",
     "APP_SCOPE_FORBIDDEN": "This sign-in link is limited to one MiniApp. Open the workspace normally to use other features.",
     "APP_TABLE_NOT_FOUND": "Table not found.",
+    "APP_WIDGET_NOT_FOUND": "This MiniApp has no default widget template.",
     "APP_INVITE_INVALID": "This invite is invalid, expired, revoked, or has already been used.",
     "APP_JOIN_CODE_INVALID": "This join code is invalid, expired, revoked, or has already been used.",
     "APP_HOST_APPROVAL_REQUIRED": "This invite is waiting for the host's approval.",

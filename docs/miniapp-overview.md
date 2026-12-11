@@ -139,7 +139,9 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 - **Schema 演进**：`app_alter_schema` / `PATCH /schema` 支持改名、删除、改类型；整表先校验，失败整次拒绝。
 - **导入**：CSV/TSV/JSON/xlsx/xls；`sheet`、`header_row`、`dry_run`、`upsert_key`、多文件 `paths`、列映射、失败行回传；合计/小计行在检查与直接导入两条路径都会跳过，快速创建未显式传 `header_row` 时使用检查报告检测到的表头行。
 - **导出**：`GET /api/apps/{id}/export` 从 DB 渲染 CSV 快照。
-- **备份/恢复**：zip（manifest + app.html + preview.svg + tables/*/schema.json + tables/*/data.csv + tables/*/row_ids.json + assets/*）；`GET /backup`、`POST /restore/preflight` 与 `POST /restore`，格式 v3，解压上限 256 MB。v2 用 `row_ids.json` 记录原始行 id；v3 的 manifest 还带表可见性/`row_scope`/规则和 `integrations` 声明（入站入口、出站 Webhook、外部服务、应用数据源、`sync_source` 调度），但不含任何 secret。恢复时生成新 id 并按表重映射引用与 `source_id`；集成声明重建为 disabled，Owner 重新轮换/绑定密钥后启用。`snapshot_publication` 调度依赖公开链接，不在归档内，恢复时跳过。v1/v2 归档仍可恢复。
+- **桌面小组件默认模板**：owner 可保存应用级 `widget.json`（≤8KB），格式 `{version:1, headline, meta, date, presets[]}`；槽位是纯文本 + `{{主表列名}}` token（另有伪字段 `app_name`），服务端拒绝未知 token、PII 列和引用列。`GET/PUT/DELETE /api/apps/{id}/widget`；`AppDetail.widget` 返回有效模板，缺失/损坏文件按无模板处理（不阻断详情）。渲染在客户端，用户本地模板优先。
+- **桌面图标**：`assets/icon.png` 同时供工作台桌面图标、移动端快捷方式和 2×2 小组件使用；应用列表返回 `has_icon`，工作台桌面优先渲染该图标，缺失时回退到按名称生成的图标。仅 owner/edit_structure 可上传，`page=true`（页面 `asset.write`）禁止覆盖。服务端要求 PNG、方形 256–1024px、≤1MB、非动画；其余素材仍按 PNG/JPEG/WebP/GIF 且 ≤5MB。
+- **备份/恢复**：zip（manifest + app.html + preview.svg + widget.json（如有） + tables/*/schema.json + tables/*/data.csv + tables/*/row_ids.json + assets/*）；`GET /backup`、`POST /restore/preflight` 与 `POST /restore`，格式 v3，解压上限 256 MB。v2 用 `row_ids.json` 记录原始行 id；v3 的 manifest 还带表可见性/`row_scope`/规则和 `integrations` 声明（入站入口、出站 Webhook、外部服务、应用数据源、`sync_source` 调度），但不含任何 secret。恢复时生成新 id 并按表重映射引用与 `source_id`；集成声明重建为 disabled，Owner 重新轮换/绑定密钥后启用。`snapshot_publication` 调度依赖公开链接，不在归档内，恢复时跳过。v1/v2 归档仍可恢复。
 - **恢复预检**：`POST /restore/preflight` 在写入任何行之前检查归档结构、表 schema、CSV 行与 `row_ids` 配对、行内引用完整性、HTML/预览、入口映射目标、connector 实例、数据源/调度引用和 Webhook URL；错误会阻断恢复，缺失 connector 或会被禁用的声明以 warning + 处理建议返回，Dashboard 展示后再确认导入。`POST /restore` 内部复用同一预检，错误时不会创建应用。
 - **PII**：列级 `pii` 标记 + 值级检测；导入默认跳过敏感列（必填敏感列拒绝并要求显式 `include_pii=true`）；viewer / 公开链接 / 助手 / 导出统一脱敏。
 
@@ -155,6 +157,8 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 | 单元格 | 10,000 字符 |
 | HTML | 512 KB |
 | 素材 | 5 MB / 文件 |
+| 桌面图标 `icon.png` | 1 MB / 文件、方形 256–1024px |
+| 小组件模板 | 8 KB / 应用 |
 | 预览 SVG | 256 KB |
 | 协作者 / 应用 | 50 |
 
@@ -734,16 +738,17 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 apps/<app_id>/
   app.html                  # 唯一必写产物，Agent 生成的完整页面
   preview.svg               # Agent 画的封面（app_set_preview）
+  widget.json               # 桌面小组件默认模板（可选，≤8KB）
   manifest.json             # 只读镜像：app 元数据 + 表清单（不含行数）
   schema.json               # 主表 schema 镜像（历史兼容）
   tables/<key>.schema.json  # 附加表 schema（当前写入路径为平铺形式）
   data.csv                  # 仅 storage_version=1 的旧应用
-  assets/<name>             # PNG/JPEG/WebP/GIF，≤5MB
+  assets/<name>             # PNG/JPEG/WebP/GIF，≤5MB；icon.png 另有限制
   .pending.json             # 写入暂存标记
   *.new                     # 暂存写入的临时文件
 ```
 
-行数据在 DB；工作区文件是 `app.html`、`assets/`、`preview.svg` 和 schema/manifest 镜像。v2 应用不再写空的 `data.csv`；只有 `storage_version=1` 的旧应用还保留 CSV，首次读写时懒迁移到 DB，迁移后的旧 CSV 不再列出（保留为回滚副本）。**备份/恢复归档的目录形状与工作区不同**：归档里是 `tables/<key>/schema.json` + `row_ids.json` + `data.csv`（嵌套目录）。远程后端（COS/S3/OSS/OBS/docker）通过 `BackendWorkspace` 读写，Octop 不直接拼路径。
+行数据在 DB；工作区文件是 `app.html`、`assets/`、`preview.svg`、可选的 `widget.json` 和 schema/manifest 镜像。v2 应用不再写空的 `data.csv`；只有 `storage_version=1` 的旧应用还保留 CSV，首次读写时懒迁移到 DB，迁移后的旧 CSV 不再列出（保留为回滚副本）。**备份/恢复归档的目录形状与工作区不同**：归档里是 `tables/<key>/schema.json` + `row_ids.json` + `data.csv`（嵌套目录）。远程后端（COS/S3/OSS/OBS/docker）通过 `BackendWorkspace` 读写，Octop 不直接拼路径。
 
 扩展服务的分片上传临时文件不进工作区：`{tempdir}/octop-service-uploads/{upload_id}/{meta.json,part.bin}`（`src/octop/infra/apps/upload_sessions.py`），单实例、临时落盘。
 

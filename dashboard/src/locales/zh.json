@@ -215,6 +215,7 @@
     "APP_ACCESS_LINK_INVALID": "这个访问链接无效、已过期或已被使用。请让机器人重新发一个。",
     "APP_SCOPE_FORBIDDEN": "这个登录链接仅限打开该小程序。其他功能请正常登录工作台后使用。",
     "APP_TABLE_NOT_FOUND": "数据表不存在。",
+    "APP_WIDGET_NOT_FOUND": "该小程序没有默认小组件模板。",
     "APP_INVITE_INVALID": "邀请链接无效、已过期、已撤销或已被使用。",
     "APP_JOIN_CODE_INVALID": "加入码无效、已过期、已撤销或已被使用。",
     "APP_HOST_APPROVAL_REQUIRED": "该邀请仍在等待应用宿主审批。",

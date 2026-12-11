@@ -33,6 +33,8 @@ export interface AppSummary {
   data_bytes: number;
   has_html: boolean;
   has_preview: boolean;
+  /** Whether the app ships a dedicated desktop icon (assets/icon.png). */
+  has_icon?: boolean;
   /** Page capabilities; absent in older payloads (legacy all-on). */
   capabilities?: string[];
   previous_html_at?: number | null;
@@ -992,6 +994,11 @@ function encodeWorkspacePath(path: string): string {
 /** Path of the app's preview image (the SVG cover drawn by the agent). */
 export function appPreviewPath(appId: string): string {
   return `/apps/${encodeId(appId)}/preview`;
+}
+
+/** Path of the app's dedicated desktop icon (assets/icon.png). */
+export function appIconPath(appId: string): string {
+  return `/apps/${encodeId(appId)}/assets/icon.png`;
 }
 
 /** Path of a template's preview image. */

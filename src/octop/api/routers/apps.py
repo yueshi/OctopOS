@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from octop.api.common.agent import require_agent_row
 from octop.api.common.upload_limit import read_upload_capped
@@ -40,6 +40,7 @@ from octop.infra.apps.models import MAIN_TABLE_KEY, Schema
 from octop.infra.apps.preview import validate_preview_svg
 from octop.infra.apps.sandbox import sanitize_blocked_uri
 from octop.infra.apps.service import (
+    ICON_FILE_NAME,
     IMPORT_MODE_REPLACE,
     MAX_ASSET_BYTES,
     MAX_BACKUP_BYTES,
@@ -159,6 +160,10 @@ class AppSummary(BaseModel):
     has_html: bool = Field(default=False, description="Whether the agent has written the UI yet.")
     has_preview: bool = Field(
         default=False, description="Whether the agent drew a preview image for the app."
+    )
+    has_icon: bool = Field(
+        default=False,
+        description="Whether the app has a dedicated icon at assets/icon.png.",
     )
     capabilities: list[str] = Field(
         default_factory=list,
@@ -729,6 +734,34 @@ class AppListResponse(BaseModel):
     apps: list[AppSummary]
 
 
+class WidgetPresetOut(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(description="Preset label shown in the widget settings.")
+    headline: str = Field(default="", description="Headline slot template.")
+    meta: str = Field(default="", description="Meta slot template.")
+    date: str = Field(default="", description="Date slot template.")
+
+
+class WidgetTemplateOut(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    version: int = Field(default=1, description="Template format version; currently 1.")
+    headline: str = Field(
+        default="", description="Headline slot; plain text plus {{column}} tokens."
+    )
+    meta: str = Field(default="", description="Meta slot; plain text plus {{column}} tokens.")
+    date: str = Field(default="", description="Date slot; plain text plus {{column}} tokens.")
+    presets: list[WidgetPresetOut] = Field(
+        default_factory=list,
+        description="Recommended presets the client may offer in its settings page.",
+    )
+
+
+class WidgetDeleteResponse(BaseModel):
+    ok: bool = Field(default=True, description="True once the template file is gone.")
+
+
 class AppDetail(AppSummary):
     columns: list[AppColumn] = Field(description="Columns of the main table, in display order.")
     has_html: bool = Field(description="Whether the agent has written app.html yet.")
@@ -741,6 +774,14 @@ class AppDetail(AppSummary):
         description=(
             "Same-origin media path prefixes the sandboxed page may load. "
             "Empty when the app has no extension media service."
+        ),
+    )
+    widget: WidgetTemplateOut | None = Field(
+        default=None,
+        description=(
+            "Owner-defined default template for the app's desktop widget. "
+            "None when the app has no valid template; clients fall back to "
+            "their own inferred default."
         ),
     )
 
@@ -1108,6 +1149,11 @@ async def _table_outs(service: AppService, row: AppRecord) -> list[AppTableOut]:
     return [await _table_out(service, row, table) for table in service.list_tables(row)]
 
 
+async def _widget_out(service: AppService, row: AppRecord) -> WidgetTemplateOut | None:
+    widget = await service.read_widget(row)
+    return WidgetTemplateOut(**widget) if widget is not None else None
+
+
 def _visible_tables(service: AppService, row: AppRecord, role: str | None) -> list[AppTableView]:
     """Tables a principal may see; hidden tables never reach the client."""
     tables = service.list_tables(row)
@@ -1120,12 +1166,14 @@ async def _app_detail(service: AppService, row: AppRecord) -> AppDetail:
     schema = await service.read_schema(row)
     base = _summary(service, row, "edit_structure")
     return AppDetail(
-        **base.model_dump(exclude={"has_html", "has_preview"}),
+        **base.model_dump(exclude={"has_html", "has_preview", "has_icon"}),
         columns=_columns(schema),
         has_html=await service.has_html(row),
         has_preview=await service.has_preview(row),
+        has_icon=await service.has_icon(row),
         tables=await _table_outs(service, row),
         media_paths=service.media_paths(row),
+        widget=await _widget_out(service, row),
     )
 
 
@@ -2317,12 +2365,14 @@ async def restore_app(
     schema = await service.read_schema(row)
     base = _summary(service, row, "edit_structure")
     return AppDetail(
-        **base.model_dump(exclude={"has_html", "has_preview"}),
+        **base.model_dump(exclude={"has_html", "has_preview", "has_icon"}),
         columns=_columns(schema),
         has_html=await service.has_html(row),
         has_preview=await service.has_preview(row),
+        has_icon=await service.has_icon(row),
         tables=await _table_outs(service, row),
         media_paths=service.media_paths(row),
+        widget=await _widget_out(service, row),
     )
 
 
@@ -2346,12 +2396,14 @@ async def get_app(
     return AppDetail(
         # The detail view checks the workspace directly: the cached size is a
         # hint for list views, the file itself is the truth.
-        **base.model_dump(exclude={"has_html", "has_preview"}),
+        **base.model_dump(exclude={"has_html", "has_preview", "has_icon"}),
         columns=_columns(schema) if tables else [],
         has_html=await service.has_html(row),
         has_preview=await service.has_preview(row),
+        has_icon=await service.has_icon(row),
         tables=[await _table_out(service, row, table) for table in tables],
         media_paths=service.media_paths(row),
+        widget=await _widget_out(service, row),
     )
 
 
@@ -4078,9 +4130,17 @@ async def upload_app_asset(
     user: User = Depends(current_user),
     server: OctopServer = Depends(get_server),
 ) -> AssetOut:
-    service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_ASSETS)
-    if page:
-        service.require_capability(row, app_capabilities.CAP_ASSET_WRITE)
+    uploaded_name = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if uploaded_name == ICON_FILE_NAME:
+        # The desktop icon is brand configuration: the MiniApp page and
+        # plain data editors may not replace it.
+        service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_STRUCTURE)
+        if page:
+            raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
+    else:
+        service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_ASSETS)
+        if page:
+            service.require_capability(row, app_capabilities.CAP_ASSET_WRITE)
     data = await read_upload_capped(
         file,
         max_bytes=MAX_ASSET_BYTES,
@@ -4156,6 +4216,84 @@ async def get_app_preview(
         # markup is checked again before it is served.
         raise OctopError(ErrorCode.APP_NOT_FOUND, "app has no preview image") from None
     return _svg_response(clean)
+
+
+@router.get(
+    "/{app_id}/widget",
+    response_model=WidgetTemplateOut,
+    summary="Get the app's default desktop widget template",
+    description=(
+        "Returns the owner-defined template for the app's desktop widget "
+        "(plain text plus ``{{column}}`` tokens over the main table; rendering "
+        "happens on the client). 404 when the app has no valid template, so "
+        "clients fall back to their own inferred default. Requires view."
+    ),
+    responses={404: {"description": "The app has no widget template."}},
+)
+async def get_app_widget(
+    app_id: str,
+    response: Response,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> WidgetTemplateOut:
+    service, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
+    widget = await service.read_widget(row)
+    if widget is None:
+        raise OctopError.localized(ErrorCode.APP_WIDGET_NOT_FOUND)
+    response.headers["Cache-Control"] = "no-store"
+    return WidgetTemplateOut(**widget)
+
+
+@router.put(
+    "/{app_id}/widget",
+    response_model=WidgetTemplateOut,
+    summary="Set the app's default desktop widget template",
+    description=(
+        "Validates and stores ``apps/<app_id>/widget.json`` (at most 8 KB). "
+        "Tokens must name main-table columns or ``app_name``; sensitive (PII) "
+        "and reference columns are rejected. Requires owner or admin."
+    ),
+)
+async def put_app_widget(
+    app_id: str,
+    request: Request,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> WidgetTemplateOut:
+    service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_APP_SETTINGS)
+    widget = await service.write_widget(row, await request.body())
+    _audit(
+        server,
+        actor=f"user:{user.id}",
+        action="light_app.widget.update",
+        target=app_id,
+    )
+    return WidgetTemplateOut(**widget)
+
+
+@router.delete(
+    "/{app_id}/widget",
+    response_model=WidgetDeleteResponse,
+    summary="Delete the app's default desktop widget template",
+    description=(
+        "Removes ``widget.json``. Clients fall back to their locally inferred "
+        "default. Requires owner or admin."
+    ),
+)
+async def delete_app_widget(
+    app_id: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> WidgetDeleteResponse:
+    service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_APP_SETTINGS)
+    await service.delete_widget(row)
+    _audit(
+        server,
+        actor=f"user:{user.id}",
+        action="light_app.widget.delete",
+        target=app_id,
+    )
+    return WidgetDeleteResponse(ok=True)
 
 
 @router.get(
@@ -4495,8 +4633,9 @@ async def set_app_table_rules(
     "/{app_id}/backup",
     summary="Download an app backup",
     description=(
-        "Bundles app.html, every table's schema and rows, and the assets into "
-        "one zip. Restore it with POST /apps/restore. Requires owner or admin "
+        "Bundles app.html, the cover and widget template, every table's schema "
+        "and rows, and the assets into one zip. Restore it with POST /apps/restore. "
+        "Requires owner or admin "
         "because the archive contains unmasked data, including rows from "
         "user-scoped tables."
     ),
@@ -4557,11 +4696,13 @@ async def alter_app_schema(
     schema = await service.read_schema(updated, table)
     base = _summary(service, updated, decision.role or "view")
     return AppDetail(
-        **base.model_dump(exclude={"has_html", "has_preview"}),
+        **base.model_dump(exclude={"has_html", "has_preview", "has_icon"}),
         columns=_columns(schema),
         has_html=await service.has_html(updated),
         has_preview=await service.has_preview(updated),
+        has_icon=await service.has_icon(updated),
         tables=await _table_outs(service, updated),
+        widget=await _widget_out(service, updated),
     )
 
 
@@ -4589,12 +4730,14 @@ async def update_app(
     schema = await service.read_schema(row)
     base = _summary(service, row, decision.role or "view")
     return AppDetail(
-        **base.model_dump(exclude={"has_html", "has_preview"}),
+        **base.model_dump(exclude={"has_html", "has_preview", "has_icon"}),
         columns=_columns(schema),
         has_html=await service.has_html(row),
         has_preview=await service.has_preview(row),
+        has_icon=await service.has_icon(row),
         tables=await _table_outs(service, row),
         media_paths=service.media_paths(row),
+        widget=await _widget_out(service, row),
     )
 
 
@@ -4905,11 +5048,13 @@ async def transfer_app(
     schema = await service.read_schema(moved)
     base = _summary(service, moved, "edit_structure")
     return AppDetail(
-        **base.model_dump(exclude={"has_html", "has_preview"}),
+        **base.model_dump(exclude={"has_html", "has_preview", "has_icon"}),
         columns=_columns(schema),
         has_html=await service.has_html(moved),
         has_preview=await service.has_preview(moved),
+        has_icon=await service.has_icon(moved),
         tables=await _table_outs(service, moved),
+        widget=await _widget_out(service, moved),
     )
 
 

@@ -31,6 +31,11 @@ vi.mock("../../hooks/useServerTimezone", () => ({
   useServerTimezone: () => "UTC",
 }));
 
+vi.mock("../../hooks/usePreviewImage", () => ({
+  usePreviewImage: (path: string | null) =>
+    path?.endsWith("/assets/icon.png") ? "blob:dedicated-icon" : null,
+}));
+
 vi.mock("../../components/MiniAppFrame", () => ({
   default: ({
     appId,
@@ -211,6 +216,20 @@ describe("DesktopGrid", () => {
     expect(screen.getAllByTestId("desktop-icon")).toHaveLength(2);
     expect(screen.getByText("客户跟进台账")).toBeInTheDocument();
     expect(screen.getByText("本月业绩看板")).toBeInTheDocument();
+  });
+
+  it("prefers the dedicated icon over the generated one", () => {
+    renderGrid(<DesktopGrid apps={[{ ...base, has_icon: true }]} />);
+
+    const images = screen.getAllByTestId("desktop-icon-image");
+    expect(images.length).toBeGreaterThan(0);
+    expect(images[0]).toHaveAttribute("src", "blob:dedicated-icon");
+  });
+
+  it("keeps the generated icon when the app has no dedicated icon", () => {
+    renderGrid(<DesktopGrid apps={[base]} />);
+
+    expect(screen.queryByTestId("desktop-icon-image")).not.toBeInTheDocument();
   });
 
   it("reorders desktop icons by drag and drop", () => {
