@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -13,6 +14,10 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
+from octop.infra.connectors.cli_state import (
+    binding_for_creds,
+    commit_cli_state,
+)
 from octop.infra.connectors.gateway.adapters.agently_cli import prepare_env
 from octop.infra.connectors.gateway.agently_auth import stop_process
 from octop.infra.connectors.gateway.cli_runner import resolve_binary
@@ -45,67 +50,114 @@ class AgentlyWatchManager:
             watch.task = asyncio.create_task(self._listen(instance_id, creds, watch))
         watch.callbacks[cron_id] = callback
 
-    async def unsubscribe(self, cron_id: str) -> None:
+    # --- Synchronous detach -------------------------------------------------
+    # Registry mutation is synchronous so callers can run it while holding their
+    # own lock (no await between "decide" and "mutate"); only the wait for the
+    # cancelled listener tasks happens outside the lock.
+
+    def detach(self, cron_id: str) -> list[asyncio.Task[None]]:
+        """Drop one job's callback; cancel the listener when it was the last."""
+        cancelled: list[asyncio.Task[None]] = []
         for instance_id, watch in list(self._watches.items()):
             watch.callbacks.pop(cron_id, None)
             if not watch.callbacks:
                 del self._watches[instance_id]
                 if watch.task is not None:
                     watch.task.cancel()
-                    await asyncio.gather(watch.task, return_exceptions=True)
+                    cancelled.append(watch.task)
+        return cancelled
 
-    async def close(self) -> None:
+    def detach_instance(self, instance_id: str) -> list[asyncio.Task[None]]:
+        """Drop every callback of one mailbox and cancel its listener."""
+        watch = self._watches.pop(instance_id, None)
+        if watch is None:
+            return []
+        watch.callbacks.clear()
+        if watch.task is None:
+            return []
+        watch.task.cancel()
+        return [watch.task]
+
+    def detach_all(self) -> list[asyncio.Task[None]]:
+        """Drop every watch and in-flight delivery; return the cancelled tasks."""
         watches, self._watches = self._watches, {}
-        tasks = [w.task for w in watches.values() if w.task is not None]
+        tasks: list[asyncio.Task[None]] = [w.task for w in watches.values() if w.task is not None]
         tasks.extend(self._deliveries)
         for watch in watches.values():
             watch.callbacks.clear()
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        return tasks
+
+    @staticmethod
+    async def wait_cancelled(tasks: list[asyncio.Task[None]]) -> None:
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def unsubscribe(self, cron_id: str) -> None:
+        await self.wait_cancelled(self.detach(cron_id))
+
+    async def close(self) -> None:
+        await self.wait_cancelled(self.detach_all())
 
     async def stop_instance(self, instance_id: str) -> None:
-        watch = self._watches.get(instance_id)
-        for cron_id in list(watch.callbacks if watch else []):
-            await self.unsubscribe(cron_id)
+        await self.wait_cancelled(self.detach_instance(instance_id))
 
     def has_job(self, cron_id: str) -> bool:
         return any(cron_id in watch.callbacks for watch in self._watches.values())
 
     async def _listen(self, instance_id: str, creds: dict[str, Any], watch: _Watch) -> None:
+        binding = binding_for_creds(creds)
+        sync_task: asyncio.Task[None] | None = None
+        if binding is not None:
+            sync_task = asyncio.create_task(self._sync_state(creds))
+        try:
+            while True:
+                process = None
+                try:
+                    loop = asyncio.get_running_loop()
+                    binary = await loop.run_in_executor(None, resolve_binary, "agently-cli")
+                    env = await loop.run_in_executor(None, partial(prepare_env, creds))
+                    process = await asyncio.create_subprocess_exec(
+                        binary,
+                        "message",
+                        "+watch",
+                        env=env,
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE,
+                        # Terminal diagnostics can contain account data; never publish them.
+                        stderr=asyncio.subprocess.DEVNULL,
+                        start_new_session=os.name == "posix",
+                        limit=4 * 1024 * 1024,
+                    )
+                    assert process.stdout is not None
+                    async for line in process.stdout:
+                        await self._dispatch(watch, line)
+                    await process.wait()
+                    logger.warning(
+                        "Agent Mail watch ended for %s (exit %s)", instance_id, process.returncode
+                    )
+                except (OSError, ValueError):
+                    logger.warning("Agent Mail watch unavailable for %s", instance_id)
+                finally:
+                    if process is not None:
+                        await stop_process(process)
+                    if binding is not None:
+                        await asyncio.to_thread(commit_cli_state, creds)
+                # The CLI retries transient errors itself. Restart terminal failures slowly
+                # so reauthorization/CLI installation recovers without model polling.
+                await asyncio.sleep(60)
+        finally:
+            if sync_task is not None:
+                sync_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sync_task
+
+    @staticmethod
+    async def _sync_state(creds: dict[str, Any]) -> None:
         while True:
-            process = None
-            try:
-                loop = asyncio.get_running_loop()
-                binary = await loop.run_in_executor(None, resolve_binary, "agently-cli")
-                env = await loop.run_in_executor(None, partial(prepare_env, creds))
-                process = await asyncio.create_subprocess_exec(
-                    binary,
-                    "message",
-                    "+watch",
-                    env=env,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    # Terminal diagnostics can contain account data; never publish them.
-                    stderr=asyncio.subprocess.DEVNULL,
-                    start_new_session=os.name == "posix",
-                    limit=4 * 1024 * 1024,
-                )
-                assert process.stdout is not None
-                async for line in process.stdout:
-                    await self._dispatch(watch, line)
-                await process.wait()
-                logger.warning(
-                    "Agent Mail watch ended for %s (exit %s)", instance_id, process.returncode
-                )
-            except (OSError, ValueError):
-                logger.warning("Agent Mail watch unavailable for %s", instance_id)
-            finally:
-                if process is not None:
-                    await stop_process(process)
-            # The CLI retries transient errors itself. Restart terminal failures slowly
-            # so reauthorization/CLI installation recovers without model polling.
-            await asyncio.sleep(60)
+            await asyncio.sleep(30)
+            await asyncio.to_thread(commit_cli_state, creds)
 
     async def _dispatch(self, watch: _Watch, line: bytes) -> None:
         try:

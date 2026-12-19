@@ -154,3 +154,77 @@ async def test_admin_metrics_non_admin_403(env: Any) -> None:
     c, _srv, _admin_auth, alice_auth = env
     r = await c.get("/api/admin/metrics", headers=alice_auth)
     assert r.status_code == 403
+
+
+async def test_admin_metrics_prometheus_export(env: Any) -> None:
+    from octop.infra.metrics_prometheus import reset_http_metrics
+
+    c, srv, admin_auth, alice_auth = env
+    reset_http_metrics()
+    live = await c.get("/api/health/live")
+    assert live.status_code == 200
+
+    r = await c.get("/api/admin/metrics/prometheus", headers=admin_auth)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    body = r.text
+    assert "# TYPE octop_build_info gauge" in body
+    assert f'instance_id="{srv.instance_id}"' in body
+    assert "octop_messages_total" in body
+    assert (
+        'octop_http_requests_total{instance_id="'
+        + srv.instance_id
+        + '",method="GET",role="single",route="/api/health/live",status="200"'
+    ) in body
+    assert "octop_instances_live" in body
+
+    denied = await c.get("/api/admin/metrics/prometheus", headers=alice_auth)
+    assert denied.status_code == 403
+
+
+async def test_admin_metrics_prometheus_export_accepts_metrics_token(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, srv, _admin_auth, _alice_auth = env
+    monkeypatch.setenv("OCTOP_METRICS_TOKEN", "metrics-scrape-token")
+
+    r = await c.get(
+        "/api/admin/metrics/prometheus",
+        headers={"Authorization": "Bearer metrics-scrape-token"},
+    )
+    assert r.status_code == 200
+    assert f'instance_id="{srv.instance_id}"' in r.text
+
+    wrong = await c.get(
+        "/api/admin/metrics/prometheus",
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    assert wrong.status_code == 401
+
+    # The scrape token is read-only and scoped to the Prometheus endpoint.
+    other = await c.get(
+        "/api/admin/metrics",
+        headers={"Authorization": "Bearer metrics-scrape-token"},
+    )
+    assert other.status_code == 401
+
+
+async def test_admin_metrics_instances_returns_local_snapshot(env: Any) -> None:
+    c, srv, admin_auth, _alice_auth = env
+    r = await c.get("/api/admin/metrics/instances", headers=admin_auth)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["local_instance_id"] == srv.instance_id
+    assert body["ttl_seconds"] == 0
+    assert len(body["instances"]) == 1
+    instance = body["instances"][0]
+    assert instance["instance_id"] == srv.instance_id
+    assert instance["local"] is True
+    assert instance["metrics"] == body["aggregated"]
+    assert "agent_active" in body["aggregated"]
+
+
+async def test_admin_metrics_instances_non_admin_403(env: Any) -> None:
+    c, _srv, _admin_auth, alice_auth = env
+    r = await c.get("/api/admin/metrics/instances", headers=alice_auth)
+    assert r.status_code == 403

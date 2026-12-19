@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -24,6 +26,12 @@ from octop.infra.connectors.catalog import (
     is_inprocess_gateway,
     uses_internal_http_mcp,
 )
+from octop.infra.connectors.cli_keys import CLI_KINDS, resolve_cli_config_key
+from octop.infra.connectors.cli_state import (
+    CliStateBinding,
+    attach_cli_state,
+    make_cli_state_store,
+)
 from octop.infra.connectors.crypto import decrypt_credentials, encrypt_credentials
 from octop.infra.connectors.custom_mcp import (
     CUSTOM_MCP_DISPLAY_NAME,
@@ -34,7 +42,9 @@ from octop.infra.connectors.custom_mcp import (
     extract_servers,
     harness_spec_for_server,
     is_custom_mcp_kind,
+    is_masked_secret_placeholder,
     mark_oauth_reauth_required,
+    merge_preserved_env_and_headers,
     merge_preserved_oauth,
     oauth_configured,
     oauth_tokens_from_spec,
@@ -49,7 +59,7 @@ from octop.infra.connectors.custom_mcp import (
 )
 from octop.infra.connectors.default_open import merge_mcp_servers_with_defaults, read_default_open
 from octop.infra.connectors.gateway import agently_auth
-from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key
+from octop.infra.connectors.gateway.cli_dirs import cleanup_keys_for_creds
 from octop.infra.connectors.gateway.feishu_user_auth import (
     complete_user_device_login,
     start_user_device_login,
@@ -57,6 +67,7 @@ from octop.infra.connectors.gateway.feishu_user_auth import (
 from octop.infra.connectors.oauth import refresh_oauth_credentials
 from octop.infra.connectors.oauth.registry import refresh_custom_mcp_oauth
 from octop.infra.connectors.wps_auth import refresh_cnb_oauth_token_async
+from octop.infra.db.lease import LEASE_SECONDS
 from octop.infra.db.repos.connectors import ConnectorRepo, ConnectorRow
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.errors import ErrorCode, OctopError
@@ -105,6 +116,11 @@ class ConnectorService:
         self._secret_repo = secret_repo
         self._settings_repo = settings_repo
         self._config = config
+        self._instance_id = uuid.uuid4().hex
+        self._cli_state = make_cli_state_store(
+            db=getattr(repo, "db", None),
+            secret_repo=secret_repo,
+        )
 
     def list_user_instances(
         self,
@@ -124,7 +140,55 @@ class ConnectorService:
         row = self._repo.get(instance_id)
         if row is None or not row.credential_blob:
             return {}
-        return decrypt_credentials(self._secret_repo, row.credential_blob)
+        creds = decrypt_credentials(self._secret_repo, row.credential_blob)
+        if creds and row.kind in CLI_KINDS:
+            self.bind_cli_state(
+                creds,
+                row.kind,
+                instance_id=row.instance_id,
+                owner_user_id=row.user_id,
+            )
+        return creds
+
+    def bind_cli_state(
+        self,
+        creds: dict[str, Any],
+        kind: str,
+        *,
+        instance_id: str | None = None,
+        owner_user_id: int | None = None,
+        cli_config_key: str | None = None,
+    ) -> CliStateBinding | None:
+        """Attach a shared-state sync handle to decrypted credentials in memory."""
+        return attach_cli_state(
+            creds,
+            kind=kind,
+            store=self._cli_state,
+            instance_id=instance_id,
+            owner_user_id=owner_user_id,
+            cli_config_key=cli_config_key,
+        )
+
+    def cleanup_cli_state(
+        self,
+        kind: str,
+        creds: dict[str, Any] | None = None,
+        *,
+        instance_id: str | None = None,
+    ) -> None:
+        """Delete shared CLI login state for a removed connector instance."""
+        if self._cli_state is None or kind not in CLI_KINDS:
+            return
+        keys = cleanup_keys_for_creds(kind, creds or {})
+        if instance_id:
+            keys.add(instance_id)
+        for key in sorted(keys):
+            try:
+                self._cli_state.delete(kind, key)
+            except Exception:
+                logger.warning(
+                    "failed to delete connector CLI state (kind=%s)", kind, exc_info=True
+                )
 
     def encrypt_and_store(
         self,
@@ -132,7 +196,7 @@ class ConnectorService:
         instance_id: str,
         payload: dict[str, Any],
     ) -> None:
-        stored = dict(payload)
+        stored = {key: value for key, value in payload.items() if not str(key).startswith("_")}
         row = self._repo.get(instance_id)
         if row is not None:
             entry = get_catalog_entry(row.kind)
@@ -164,16 +228,54 @@ class ConnectorService:
         creds: dict[str, Any],
     ) -> dict[str, Any]:
         """Backfill internal_token when a connector migrates from remote to gateway/internal."""
-        if (
-            creds
-            and entry is not None
-            and (uses_internal_http_mcp(entry) or is_inprocess_gateway(entry))
-            and not str(creds.get("internal_token") or "").strip()
-        ):
-            updated = {**creds, "internal_token": new_internal_token()}
+        if not _needs_internal_token(entry, creds):
+            return creds
+        claimed = self._repo.claim_credential_lease(
+            instance_id,
+            owner=self._instance_id,
+            lease_seconds=LEASE_SECONDS,
+        )
+        if claimed is None or not claimed.cred_lease_token:
+            return self.decrypt(instance_id)
+        try:
+            current = self.decrypt(instance_id)
+            if str(current.get("internal_token") or "").strip():
+                return current
+            updated = {**current, "internal_token": new_internal_token()}
             self.encrypt_and_store(instance_id=instance_id, payload=updated)
             return updated
-        return creds
+        finally:
+            self._repo.release_credential_lease(instance_id, token=claimed.cred_lease_token)
+
+    async def _rotate_under_lease(
+        self,
+        instance_id: str,
+        refresh: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]],
+    ) -> dict[str, Any]:
+        """Refresh one connector while this process holds its credential lease.
+
+        ``refresh`` returns fields to merge, or ``None`` when the re-read copy
+        is already fresh. A lost claim returns the stored credentials and does
+        not call the provider. The lease is the same claim/release used by
+        channel runtime and cron runs; it is released when the call returns.
+        Provider errors propagate so the caller can keep the previous copy.
+        """
+        claimed = self._repo.claim_credential_lease(
+            instance_id,
+            owner=self._instance_id,
+            lease_seconds=LEASE_SECONDS,
+        )
+        if claimed is None or not claimed.cred_lease_token:
+            return self.decrypt(instance_id)
+        try:
+            creds = self.decrypt(instance_id)
+            update = await refresh(creds)
+            if update:
+                creds.update(update)
+                self.encrypt_and_store(instance_id=instance_id, payload=creds)
+            return creds
+        finally:
+            self._repo.release_credential_lease(instance_id, token=claimed.cred_lease_token)
 
     async def ensure_fresh_credentials(
         self,
@@ -185,46 +287,40 @@ class ConnectorService:
         entry = get_catalog_entry(kind)
         creds = self._backfill_internal_token(instance_id, entry, self.decrypt(instance_id))
         if kind == "cnb":
-            refresh = str(creds.get("refresh_token") or "").strip()
-            expires_at = creds.get("expires_at")
-            if not refresh or expires_at is None or isinstance(expires_at, bool):
+            if not _cnb_refresh_due(creds):
                 return creds
-            try:
-                exp = int(expires_at)
-            except (TypeError, ValueError):
-                return creds
-            if exp > int(time.time()) + 120:
-                return creds
-            try:
-                refreshed = await refresh_cnb_oauth_token_async(
-                    base_url=str(creds.get("base_url") or ""),
-                    refresh_token=refresh,
-                    client_id=str(creds.get("oauth_client_id") or "cnb_cli"),
+
+            async def _refresh_cnb(current: dict[str, Any]) -> dict[str, Any] | None:
+                if not _cnb_refresh_due(current):
+                    return None
+                return await refresh_cnb_oauth_token_async(
+                    base_url=str(current.get("base_url") or ""),
+                    refresh_token=str(current.get("refresh_token") or ""),
+                    client_id=str(current.get("oauth_client_id") or "cnb_cli"),
                 )
+
+            try:
+                return await self._rotate_under_lease(instance_id, _refresh_cnb)
             except Exception:
                 return creds
-            creds.update(refreshed)
-            self.encrypt_and_store(instance_id=instance_id, payload=creds)
-            return creds
         if entry is None or entry.auth_kind != "oauth2":
             return creds
-        expires_at = creds.get("expires_at")
-        if expires_at and int(expires_at) > int(time.time()) + 120:
+        if not _oauth2_refresh_due(creds):
             return creds
-        refresh = str(creds.get("refresh_token") or "")
-        if not refresh:
-            return creds
-        try:
-            refreshed = await refresh_oauth_credentials(
+
+        async def _refresh_oauth(current: dict[str, Any]) -> dict[str, Any] | None:
+            if not _oauth2_refresh_due(current):
+                return None
+            return await refresh_oauth_credentials(
                 kind=kind,
-                creds=creds,
+                creds=current,
                 settings_repo=self._settings_repo,
             )
+
+        try:
+            return await self._rotate_under_lease(instance_id, _refresh_oauth)
         except Exception:
             return creds
-        creds.update(refreshed)
-        self.encrypt_and_store(instance_id=instance_id, payload=creds)
-        return creds
 
     def _qcc_lock(self, instance_id: str) -> asyncio.Lock:
         locks = _QCC_LOCKS.setdefault(self._repo, {})
@@ -252,12 +348,22 @@ class ConnectorService:
                 return creds
             if not creds.get("oauth_client_id"):
                 raise ValueError("QCC client registration missing; please authorize again")
-            refreshed = await refresh_oauth_credentials(
-                kind="qcc", creds=creds, settings_repo=self._settings_repo
-            )
-            creds.update(refreshed)
-            self.encrypt_and_store(instance_id=instance_id, payload=creds)
-            return creds
+
+            async def _refresh_qcc(current: dict[str, Any]) -> dict[str, Any] | None:
+                token = qcc.bearer_token(current)
+                still_rejected = rejected_token is not None and rejected_token == token
+                expires = int(current.get("expires_at") or 0)
+                if not still_rejected and expires > int(time.time()) + _OAUTH_REFRESH_SKEW_SEC:
+                    return None
+                if not current.get("refresh_token") or not current.get("oauth_client_id"):
+                    return None
+                return await refresh_oauth_credentials(
+                    kind="qcc",
+                    creds=current,
+                    settings_repo=self._settings_repo,
+                )
+
+            return await self._rotate_under_lease(instance_id, _refresh_qcc)
 
     async def _qcc_request(
         self, instance_id: str, resource: str, method: str, params: dict[str, Any]
@@ -355,7 +461,10 @@ class ConnectorService:
 
     def put_custom_servers(self, user_id: int, servers: dict[str, Any]) -> dict[str, Any]:
         existing = self.get_custom_servers(user_id)
-        merged = merge_preserved_oauth(servers, existing)
+        merged = merge_preserved_env_and_headers(
+            merge_preserved_oauth(servers, existing),
+            existing,
+        )
         return self._save_custom_servers(user_id, merged)
 
     def _save_custom_servers(self, user_id: int, servers: dict[str, Any]) -> dict[str, Any]:
@@ -416,6 +525,25 @@ class ConnectorService:
 
     async def ensure_fresh_custom_servers(self, user_id: int) -> dict[str, Any]:
         servers = dict(self.get_custom_servers(user_id))
+        if not any(_custom_server_needs_lease(raw) for raw in servers.values()):
+            return servers
+        row = self._repo.get_by_user_kind(user_id, CUSTOM_MCP_KIND)
+        if row is None:
+            return servers
+        claimed = self._repo.claim_credential_lease(
+            row.instance_id,
+            owner=self._instance_id,
+            lease_seconds=LEASE_SECONDS,
+        )
+        if claimed is None or not claimed.cred_lease_token:
+            return self.get_custom_servers(user_id)
+        try:
+            return await self._refresh_custom_servers_locked(user_id)
+        finally:
+            self._repo.release_credential_lease(row.instance_id, token=claimed.cred_lease_token)
+
+    async def _refresh_custom_servers_locked(self, user_id: int) -> dict[str, Any]:
+        servers = dict(self.get_custom_servers(user_id))
         changed = False
         now = int(time.time())
         for name, raw in list(servers.items()):
@@ -475,11 +603,118 @@ class ConnectorService:
         shared: bool | None = None,
         visibility: str | None = None,
         group_ids: list[str] | None = None,
+        env: dict[str, str | None] | None = None,
+        headers: dict[str, str | None] | None = None,
     ) -> dict[str, Any]:
         servers = dict(self.get_custom_servers(user_id))
         if server_name not in servers:
             raise KeyError(server_name)
         spec = dict(servers[server_name])
+        transport = str(spec.get("transport") or "").strip()
+        if env is not None:
+            if transport != "stdio":
+                from octop.i18n.domains.errors import error_message  # noqa: PLC0415
+                from octop.infra.errors import ErrorCode, OctopError  # noqa: PLC0415
+
+                details = {"server": server_name, "field": "env", "transport": "stdio"}
+                raise OctopError(
+                    ErrorCode.CONNECTOR_MCP_PATCH_TRANSPORT_MISMATCH,
+                    error_message(
+                        ErrorCode.CONNECTOR_MCP_PATCH_TRANSPORT_MISMATCH.value, "en", **details
+                    ),
+                    details=details,
+                )
+            current_env = dict(spec.get("env") or {}) if isinstance(spec.get("env"), dict) else {}
+            for raw_key, raw_val in env.items():
+                key = str(raw_key).strip()
+                if not key:
+                    from octop.i18n.domains.errors import error_message  # noqa: PLC0415
+                    from octop.infra.errors import ErrorCode, OctopError  # noqa: PLC0415
+
+                    details = {"server": server_name, "field": "env"}
+                    raise OctopError(
+                        ErrorCode.CONNECTOR_MCP_PATCH_KEY_EMPTY,
+                        error_message(
+                            ErrorCode.CONNECTOR_MCP_PATCH_KEY_EMPTY.value, "en", **details
+                        ),
+                        details=details,
+                    )
+                if raw_val is None:
+                    current_env.pop(key, None)
+                elif is_masked_secret_placeholder(raw_val):
+                    if key not in current_env or not current_env[key]:
+                        from octop.i18n.domains.errors import error_message  # noqa: PLC0415
+                        from octop.infra.errors import ErrorCode, OctopError  # noqa: PLC0415
+
+                        details = {"server": server_name, "field": f"env.{key}"}
+                        raise OctopError(
+                            ErrorCode.CONNECTOR_MCP_MASKED_SECRET,
+                            error_message(
+                                ErrorCode.CONNECTOR_MCP_MASKED_SECRET.value, "en", **details
+                            ),
+                            details=details,
+                        )
+                else:
+                    current_env[key] = str(raw_val)
+            if current_env:
+                spec["env"] = current_env
+            else:
+                spec.pop("env", None)
+        if headers is not None:
+            if transport not in ("streamable_http", "http"):
+                from octop.i18n.domains.errors import error_message  # noqa: PLC0415
+                from octop.infra.errors import ErrorCode, OctopError  # noqa: PLC0415
+
+                details = {
+                    "server": server_name,
+                    "field": "headers",
+                    "transport": "streamable_http",
+                }
+                raise OctopError(
+                    ErrorCode.CONNECTOR_MCP_PATCH_TRANSPORT_MISMATCH,
+                    error_message(
+                        ErrorCode.CONNECTOR_MCP_PATCH_TRANSPORT_MISMATCH.value, "en", **details
+                    ),
+                    details=details,
+                )
+            current_headers = (
+                dict(spec.get("headers") or {}) if isinstance(spec.get("headers"), dict) else {}
+            )
+            for raw_key, raw_val in headers.items():
+                key = str(raw_key).strip()
+                if not key:
+                    from octop.i18n.domains.errors import error_message  # noqa: PLC0415
+                    from octop.infra.errors import ErrorCode, OctopError  # noqa: PLC0415
+
+                    details = {"server": server_name, "field": "headers"}
+                    raise OctopError(
+                        ErrorCode.CONNECTOR_MCP_PATCH_KEY_EMPTY,
+                        error_message(
+                            ErrorCode.CONNECTOR_MCP_PATCH_KEY_EMPTY.value, "en", **details
+                        ),
+                        details=details,
+                    )
+                if raw_val is None:
+                    current_headers.pop(key, None)
+                elif is_masked_secret_placeholder(raw_val):
+                    if key not in current_headers or not current_headers[key]:
+                        from octop.i18n.domains.errors import error_message  # noqa: PLC0415
+                        from octop.infra.errors import ErrorCode, OctopError  # noqa: PLC0415
+
+                        details = {"server": server_name, "field": f"headers.{key}"}
+                        raise OctopError(
+                            ErrorCode.CONNECTOR_MCP_MASKED_SECRET,
+                            error_message(
+                                ErrorCode.CONNECTOR_MCP_MASKED_SECRET.value, "en", **details
+                            ),
+                            details=details,
+                        )
+                else:
+                    current_headers[key] = str(raw_val)
+            if current_headers:
+                spec["headers"] = current_headers
+            else:
+                spec.pop("headers", None)
         if enabled is not None:
             spec["enabled"] = enabled
             if not enabled:
@@ -965,6 +1200,7 @@ class ConnectorService:
             result = await agently_auth.authorize(creds, action, kind=inst.kind, locale=locale)
             if action == "disconnect" and result["status"] == "idle":
                 self._repo.delete(instance_id)
+                self.cleanup_cli_state(inst.kind, creds, instance_id=instance_id)
             return result
 
     # --- Feishu CLI device-code user auth (domain orchestration) ---
@@ -980,6 +1216,7 @@ class ConnectorService:
         app_secret: str,
         cli_config_key: str | None = None,
         domains: list[str] | None = None,
+        owner_user_id: int | None = None,
     ) -> dict[str, Any]:
         """Begin OAuth device-code login (anonymous / pre-save credentials)."""
         app_id = str(app_id or "").strip()
@@ -987,15 +1224,37 @@ class ConnectorService:
         if not app_id or not app_secret:
             raise ValueError("app_id and app_secret are required")
         cli_key = str(cli_config_key or "").strip() or new_ulid()
+        binding = self._pre_save_binding("feishu-cli", cli_key, owner_user_id)
         config_dir = self.feishu_cli_config_dir(cli_key)
-        started = await asyncio.to_thread(
-            start_user_device_login,
-            config_dir=config_dir,
-            app_id=app_id,
-            app_secret=app_secret,
-            domains=domains,
-        )
+        if binding is not None:
+            await asyncio.to_thread(binding.materialize, config_dir)
+        try:
+            started = await asyncio.to_thread(
+                start_user_device_login,
+                config_dir=config_dir,
+                app_id=app_id,
+                app_secret=app_secret,
+                domains=domains,
+            )
+        finally:
+            if binding is not None:
+                await asyncio.to_thread(binding.commit, config_dir)
         return {**started, "cli_config_key": cli_key}
+
+    def _pre_save_binding(
+        self,
+        kind: str,
+        cli_key: str,
+        owner_user_id: int | None,
+    ) -> CliStateBinding | None:
+        if self._cli_state is None:
+            return None
+        return CliStateBinding(
+            store=self._cli_state,
+            kind=kind,
+            state_key=cli_key,
+            owner_user_id=owner_user_id,
+        )
 
     async def complete_feishu_user_auth(
         self,
@@ -1004,6 +1263,7 @@ class ConnectorService:
         app_secret: str,
         device_code: str,
         cli_config_key: str,
+        owner_user_id: int | None = None,
     ) -> dict[str, Any]:
         """Finish device-code login for pre-save credentials (no instance write)."""
         app_id = str(app_id or "").strip()
@@ -1012,14 +1272,21 @@ class ConnectorService:
         cli_key = str(cli_config_key or "").strip()
         if not app_id or not app_secret or not device_code or not cli_key:
             raise ValueError("app_id, app_secret, device_code and cli_config_key are required")
+        binding = self._pre_save_binding("feishu-cli", cli_key, owner_user_id)
         config_dir = self.feishu_cli_config_dir(cli_key)
-        result = await asyncio.to_thread(
-            complete_user_device_login,
-            config_dir=config_dir,
-            app_id=app_id,
-            app_secret=app_secret,
-            device_code=device_code,
-        )
+        if binding is not None:
+            await asyncio.to_thread(binding.materialize, config_dir)
+        try:
+            result = await asyncio.to_thread(
+                complete_user_device_login,
+                config_dir=config_dir,
+                app_id=app_id,
+                app_secret=app_secret,
+                device_code=device_code,
+            )
+        finally:
+            if binding is not None:
+                await asyncio.to_thread(binding.commit, config_dir)
         return {**result, "cli_config_key": cli_key, "default_as": "user"}
 
     def _require_feishu_cli_instance(
@@ -1043,7 +1310,7 @@ class ConnectorService:
         self, instance_id: str, user_id: int
     ) -> dict[str, Any]:
         """Start device login using App Secret stored on the instance."""
-        _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
+        inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
         app_id = str(creds.get("app_id") or "").strip()
         app_secret = str(creds.get("app_secret") or "").strip()
         if not app_id or not app_secret:
@@ -1055,14 +1322,27 @@ class ConnectorService:
         if not str(creds.get("cli_config_key") or "").strip():
             creds["cli_config_key"] = instance_id
         cli_key = resolve_cli_config_key(creds)
-        config_dir = self.feishu_cli_config_dir(cli_key)
-        started = await asyncio.to_thread(
-            start_user_device_login,
-            config_dir=config_dir,
-            app_id=app_id,
-            app_secret=app_secret,
-            domains=None,
+        binding = self.bind_cli_state(
+            creds,
+            "feishu-cli",
+            instance_id=instance_id,
+            owner_user_id=inst.user_id,
+            cli_config_key=cli_key,
         )
+        config_dir = self.feishu_cli_config_dir(cli_key)
+        if binding is not None:
+            await asyncio.to_thread(binding.materialize, config_dir)
+        try:
+            started = await asyncio.to_thread(
+                start_user_device_login,
+                config_dir=config_dir,
+                app_id=app_id,
+                app_secret=app_secret,
+                domains=None,
+            )
+        finally:
+            if binding is not None:
+                await asyncio.to_thread(binding.commit, config_dir)
         return {**started, "cli_config_key": cli_key}
 
     async def complete_feishu_user_auth_for_instance(
@@ -1074,7 +1354,7 @@ class ConnectorService:
         cli_config_key: str | None = None,
     ) -> dict[str, Any]:
         """Finish device login and persist ``default_as=user`` on the instance."""
-        _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
+        inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
         app_id = str(creds.get("app_id") or "").strip()
         app_secret = str(creds.get("app_secret") or "").strip()
         device_code = str(device_code or "").strip()
@@ -1090,14 +1370,27 @@ class ConnectorService:
                 "incomplete Feishu user auth payload",
                 details={"reason": "incomplete Feishu user auth payload"},
             )
-        config_dir = self.feishu_cli_config_dir(cli_key)
-        result = await asyncio.to_thread(
-            complete_user_device_login,
-            config_dir=config_dir,
-            app_id=app_id,
-            app_secret=app_secret,
-            device_code=device_code,
+        binding = self.bind_cli_state(
+            creds,
+            "feishu-cli",
+            instance_id=instance_id,
+            owner_user_id=inst.user_id,
+            cli_config_key=cli_key,
         )
+        config_dir = self.feishu_cli_config_dir(cli_key)
+        if binding is not None:
+            await asyncio.to_thread(binding.materialize, config_dir)
+        try:
+            result = await asyncio.to_thread(
+                complete_user_device_login,
+                config_dir=config_dir,
+                app_id=app_id,
+                app_secret=app_secret,
+                device_code=device_code,
+            )
+        finally:
+            if binding is not None:
+                await asyncio.to_thread(binding.commit, config_dir)
         creds["default_as"] = "user"
         creds["cli_config_key"] = cli_key
         self.encrypt_and_store(instance_id=instance_id, payload=creds)
@@ -1118,3 +1411,51 @@ async def _token_rejected(url: str, headers: dict[str, str], *, kind: str) -> bo
         logger.warning("auth probe failed for %s", kind, exc_info=True)
         return False
     return result.get("error_type") == "auth"
+
+
+def _needs_internal_token(
+    entry: ConnectorCatalogEntry | None,
+    creds: dict[str, Any],
+) -> bool:
+    return bool(
+        creds
+        and entry is not None
+        and (uses_internal_http_mcp(entry) or is_inprocess_gateway(entry))
+        and not str(creds.get("internal_token") or "").strip()
+    )
+
+
+def _cnb_refresh_due(creds: dict[str, Any]) -> bool:
+    refresh = str(creds.get("refresh_token") or "").strip()
+    expires_at = creds.get("expires_at")
+    if not refresh or expires_at is None or isinstance(expires_at, bool):
+        return False
+    try:
+        exp = int(expires_at)
+    except (TypeError, ValueError):
+        return False
+    return exp <= int(time.time()) + _OAUTH_REFRESH_SKEW_SEC
+
+
+def _oauth2_refresh_due(creds: dict[str, Any]) -> bool:
+    refresh = str(creds.get("refresh_token") or "")
+    if not refresh:
+        return False
+    expires_at = creds.get("expires_at")
+    return not (expires_at and int(expires_at) > int(time.time()) + _OAUTH_REFRESH_SKEW_SEC)
+
+
+def _custom_server_needs_lease(raw: Any) -> bool:
+    """True when this custom MCP server would write tokens or a reauth flag."""
+    if not isinstance(raw, dict) or not oauth_configured(raw):
+        return False
+    oauth = oauth_tokens_from_spec(raw)
+    expires_at_raw = oauth.get("expires_at")
+    expires_at = int(expires_at_raw) if expires_at_raw is not None else None
+    refresh = str(oauth.get("refresh_token") or "").strip()
+    now = int(time.time())
+    if expires_at is not None and expires_at <= now and not refresh:
+        return True
+    if not refresh:
+        return False
+    return expires_at is None or expires_at <= now + _OAUTH_REFRESH_SKEW_SEC

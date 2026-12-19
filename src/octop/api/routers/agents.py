@@ -16,7 +16,7 @@ from octop.api.common.agent import (
 )
 from octop.api.common.agent_runtime import AgentRuntimeFields, persisted_agent_settings
 from octop.api.common.validators import assert_user_backend_root_dirs
-from octop.api.common.workspace import require_agent_workspace
+from octop.api.common.workspace import require_agent_workspace, workspace_write_guard
 from octop.api.deps import current_user, get_server
 from octop.infra.agents.experts.avatar import (
     agent_avatar_api_path,
@@ -191,6 +191,7 @@ def _row_dict(
     row: Any,
     *,
     viewer_user_id: int | None = None,
+    viewer_is_admin: bool = False,
     owner_username: str | None = None,
     bootstrap_pending: bool | None = None,
     server: Any | None = None,
@@ -201,6 +202,10 @@ def _row_dict(
         for key, value in strip_profile_config(cfg).items()
         if key not in AGENT_RUNTIME_CONFIG_KEYS and key != COMPACTION_CONFIG_KEY
     }
+    is_owner = _same_user_id(row.user_id, viewer_user_id)
+    redact_shared_prompt = viewer_user_id is not None and not viewer_is_admin and not is_owner
+    if redact_shared_prompt:
+        public_cfg.pop("system_prompt", None)
     packages = parse_id_list_json(row.skill_package_ids)
     if packages is None:
         raw_packages = cfg.get("skill_package_ids")
@@ -217,7 +222,7 @@ def _row_dict(
         "description": row.description,
         "persona_mbti": row.persona_mbti,
         "default_model": row.default_model,
-        "system_prompt": row.system_prompt,
+        "system_prompt": "" if redact_shared_prompt else row.system_prompt,
         "state": row.last_state or "unknown",
         "last_error": row.last_error,
         "config": public_cfg,
@@ -236,7 +241,7 @@ def _row_dict(
         "published_expert_id": row.published_expert_id,
         "welcome_message": welcome_from_row(row),
         "is_shared": bool(int(getattr(row, "is_shared", 0) or 0)),
-        "is_owner": _same_user_id(row.user_id, viewer_user_id),
+        "is_owner": is_owner,
         "owner_username": owner_username,
         "kind": getattr(row, "kind", None) or "expert",
         "autonomy_enabled": bool(int(getattr(row, "autonomy_enabled", 0) or 0)),
@@ -319,6 +324,7 @@ async def list_agents(
             _row_dict(
                 r,
                 viewer_user_id=user.id,
+                viewer_is_admin=bool(getattr(user, "is_admin", False)),
                 owner_username=username_by_id.get(r.user_id) if r.user_id is not None else None,
                 bootstrap_pending=_bootstrap_pending_for(server, r.agent_id),
                 server=server,
@@ -352,6 +358,7 @@ async def list_agents(
             _row_dict(
                 r,
                 viewer_user_id=user.id,
+                viewer_is_admin=bool(getattr(user, "is_admin", False)),
                 owner_username=(
                     shared_owner_username_by_id.get(r.user_id) if r.user_id is not None else None
                 ),
@@ -425,6 +432,7 @@ async def create_agent(
     return _row_dict(
         row,
         viewer_user_id=user.id,
+        viewer_is_admin=bool(getattr(user, "is_admin", False)),
         owner_username=user.username,
         bootstrap_pending=_bootstrap_pending_for(server, row.agent_id),
         server=server,
@@ -464,6 +472,7 @@ async def get_agent(
     return _row_dict(
         row,
         viewer_user_id=user.id,
+        viewer_is_admin=bool(getattr(user, "is_admin", False)),
         owner_username=_owner_username(server, row),
         bootstrap_pending=_bootstrap_pending_for(server, agent_id),
         server=server,
@@ -543,6 +552,7 @@ async def patch_agent(
     return _row_dict(
         row,
         viewer_user_id=user.id,
+        viewer_is_admin=bool(getattr(user, "is_admin", False)),
         owner_username=user.username,
         bootstrap_pending=_bootstrap_pending_for(server, agent_id),
         server=server,
@@ -578,7 +588,8 @@ async def upload_agent_avatar(
     """Store an uploaded image in the agent workspace and set ``icon_url``."""
     data = await file.read()
     workspace = await require_agent_workspace(agent_id, user=user, server=server, owner_only=True)
-    await write_workspace_avatar(workspace, data)
+    async with workspace_write_guard(server, agent_id):
+        await write_workspace_avatar(workspace, data)
     icon_url = agent_avatar_api_path(agent_id)
     assert server.app_runtime is not None
     row = server.app_runtime.agent_registry.set_icon_url(agent_id, icon_url)
@@ -630,7 +641,8 @@ async def delete_agent_avatar(
 ) -> Response:
     """Remove the workspace avatar file and clear ``icon_url``."""
     workspace = await require_agent_workspace(agent_id, user=user, server=server, owner_only=True)
-    await delete_workspace_avatar(workspace)
+    async with workspace_write_guard(server, agent_id):
+        await delete_workspace_avatar(workspace)
     assert server.app_runtime is not None
     server.app_runtime.agent_registry.set_icon_url(agent_id, None)
     return Response(status_code=204)

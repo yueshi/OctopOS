@@ -5,19 +5,28 @@ The graph is derived index data, stored next to the vector index: a
 tables when the control plane is PostgreSQL. Rows are kept per chunk and
 merged by normalized entity name when read, so replacing or deleting one
 document never leaves orphans behind.
+
+Each chunk's extraction is also kept by the hash of its text as soon as the
+model answers. A build that is interrupted, retried or rerun after a reindex
+looks there first, so no passage is paid for twice.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
+import threading
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from octop.config import DatabaseConfig
+from octop.infra.db.pg_runtime import connect_postgres
 from octop.infra.utils.paths import PathLayout
 
 STATUS_PENDING = "pending"
@@ -26,6 +35,24 @@ STATUS_READY = "ready"
 STATUS_FAILED = "failed"
 
 _IN_BATCH = 400
+_GRAPH_SCHEMA_READY: WeakKeyDictionary[Any, set[str]] = WeakKeyDictionary()
+_GRAPH_SCHEMA_LOCK = threading.Lock()
+_GRAPH_SCHEMA_TAG = "knowledge_graph"
+
+
+def _graph_schema_ready(key: Any) -> bool:
+    with _GRAPH_SCHEMA_LOCK:
+        return _GRAPH_SCHEMA_TAG in _GRAPH_SCHEMA_READY.get(key, set())
+
+
+def _mark_graph_schema_ready(key: Any) -> None:
+    with _GRAPH_SCHEMA_LOCK:
+        _GRAPH_SCHEMA_READY.setdefault(key, set()).add(_GRAPH_SCHEMA_TAG)
+
+
+def passage_digest(text: str) -> str:
+    """Identity of a passage's text, used to reuse its extraction."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def entity_key(name: str) -> str:
@@ -56,6 +83,31 @@ class ChunkGraph:
     ordinal: int
     entities: tuple[ChunkEntity, ...] = ()
     relations: tuple[ChunkRelation, ...] = ()
+    digest: str = ""
+    """:func:`passage_digest` of the chunk's text; empty when it is not cached."""
+
+
+def _encode_chunk(chunk: ChunkGraph) -> str:
+    return json.dumps(
+        {
+            "entities": [[item.name, item.type, item.description] for item in chunk.entities],
+            "relations": [
+                [item.source, item.target, item.label, item.description, item.strength]
+                for item in chunk.relations
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _decode_chunk(payload: str, digest: str) -> ChunkGraph:
+    decoded = json.loads(payload)
+    return ChunkGraph(
+        ordinal=0,
+        entities=tuple(ChunkEntity(*item) for item in decoded["entities"]),
+        relations=tuple(ChunkRelation(*item) for item in decoded["relations"]),
+        digest=digest,
+    )
 
 
 @dataclass(frozen=True)
@@ -89,6 +141,7 @@ class KnowledgeGraphStore:
     _entities = "knowledge_graph_entities"
     _relations = "knowledge_graph_relations"
     _documents = "knowledge_graph_documents"
+    _chunks = "knowledge_graph_chunks"
     _mark = "?"
 
     def __init__(self, kb_id: str) -> None:
@@ -150,6 +203,20 @@ class KnowledgeGraphStore:
                 error TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (kb_id, doc_id)
             )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS {self._chunks} (
+                kb_id TEXT NOT NULL,
+                doc_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                digest TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (kb_id, doc_id, ordinal)
+            )
+            """,
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_knowledge_graph_chunks_digest
+            ON {self._chunks} (kb_id, digest)
             """,
         ):
             conn.execute(statement)
@@ -253,9 +320,23 @@ class KnowledgeGraphStore:
                         float(relation.strength),
                     ),
                 )
+        cached_rows = [
+            (self._kb_id, doc_id, chunk.ordinal, chunk.digest, _encode_chunk(chunk))
+            for chunk in chunks
+            if chunk.digest
+        ]
         with self._session() as conn:
             self._delete_rows(conn, doc_id)
+            self._delete_cached(conn, doc_id)
             cursor = conn.cursor()
+            if cached_rows:
+                cursor.executemany(
+                    self._sql(
+                        f"INSERT INTO {self._chunks}(kb_id, doc_id, ordinal, digest, payload) "
+                        "VALUES (?, ?, ?, ?, ?)"
+                    ),
+                    cached_rows,
+                )
             if entity_rows:
                 cursor.executemany(
                     self._sql(
@@ -276,8 +357,34 @@ class KnowledgeGraphStore:
                 )
             self._set_state(conn, doc_id, STATUS_READY, error)
 
+    def save_chunk(self, doc_id: str, chunk: ChunkGraph) -> None:
+        """Keep one chunk's extraction the moment it arrives, before the document is done."""
+        with self._session() as conn:
+            conn.execute(
+                self._sql(
+                    f"DELETE FROM {self._chunks} WHERE kb_id = ? AND doc_id = ? AND ordinal = ?"
+                ),
+                (self._kb_id, doc_id, chunk.ordinal),
+            )
+            conn.execute(
+                self._sql(
+                    f"INSERT INTO {self._chunks}(kb_id, doc_id, ordinal, digest, payload) "
+                    "VALUES (?, ?, ?, ?, ?)"
+                ),
+                (self._kb_id, doc_id, chunk.ordinal, chunk.digest, _encode_chunk(chunk)),
+            )
+
+    def _delete_cached(self, conn: Any, doc_id: str) -> None:
+        conn.execute(
+            self._sql(f"DELETE FROM {self._chunks} WHERE kb_id = ? AND doc_id = ?"),
+            (self._kb_id, doc_id),
+        )
+
     def mark_document(self, doc_id: str, status: str, *, error: str = "") -> None:
-        """Record a document's graph state; anything but ``ready`` drops its rows."""
+        """Record a document's graph state; anything but ``ready`` drops its rows.
+
+        Cached chunk extractions stay, so the next build of the document reuses them.
+        """
         with self._session() as conn:
             if status != STATUS_READY:
                 self._delete_rows(conn, doc_id)
@@ -288,6 +395,7 @@ class KnowledgeGraphStore:
             return
         with self._session() as conn:
             self._delete_rows(conn, doc_id)
+            self._delete_cached(conn, doc_id)
             conn.execute(
                 self._sql(f"DELETE FROM {self._documents} WHERE kb_id = ? AND doc_id = ?"),
                 (self._kb_id, doc_id),
@@ -298,7 +406,7 @@ class KnowledgeGraphStore:
         if not self._present():
             return
         with self._session() as conn:
-            for table in (self._entities, self._relations, self._documents):
+            for table in (self._entities, self._relations, self._documents, self._chunks):
                 conn.execute(self._sql(f"DELETE FROM {table} WHERE kb_id = ?"), (self._kb_id,))
 
     # -- reads ---------------------------------------------------------------
@@ -312,6 +420,22 @@ class KnowledgeGraphStore:
             str(doc_id): GraphDocumentState(str(status), str(error or ""))
             for doc_id, status, error in rows
         }
+
+    def cached_chunks(self, digests: Sequence[str]) -> dict[str, ChunkGraph]:
+        """Earlier extractions of passages with these texts, from any document."""
+        rows = self._fetch_in(
+            f"SELECT digest, payload FROM {self._chunks} WHERE kb_id = ? AND digest IN ({{keys}})",
+            digests,
+        )
+        return {str(digest): _decode_chunk(str(payload), str(digest)) for digest, payload in rows}
+
+    def cached_counts(self) -> dict[str, int]:
+        """Number of extracted passages kept per document."""
+        rows = self._fetch(
+            f"SELECT doc_id, COUNT(*) FROM {self._chunks} WHERE kb_id = ? GROUP BY doc_id",
+            (self._kb_id,),
+        )
+        return {str(doc_id): int(count) for doc_id, count in rows}
 
     def exists(self) -> bool:
         """True once a graph was built here (even if every document later left it)."""
@@ -487,15 +611,34 @@ class PgKnowledgeGraphStore(KnowledgeGraphStore):
     _entities = "public.knowledge_graph_entities"
     _relations = "public.knowledge_graph_relations"
     _documents = "public.knowledge_graph_documents"
+    _chunks = "public.knowledge_graph_chunks"
     _mark = "%s"
 
-    def __init__(self, kb_id: str, database: DatabaseConfig) -> None:
+    def __init__(
+        self,
+        kb_id: str,
+        database: DatabaseConfig,
+        *,
+        db: Any | None = None,
+    ) -> None:
         super().__init__(kb_id)
-        self._conninfo = database.postgresql_conninfo()
-        with self._session() as conn:
-            self._prepare(conn)
+        self._database = database
+        self._db = db
+        self._schema_key = db if db is not None else database
+        if not _graph_schema_ready(self._schema_key):
+            with self._session() as conn:
+                self._prepare(conn)
+            _mark_graph_schema_ready(self._schema_key)
 
-    def _connect(self) -> Any:
-        import psycopg
-
-        return psycopg.connect(self._conninfo)
+    @contextmanager
+    def _session(self) -> Iterator[Any]:
+        if self._db is not None:
+            with self._db.transaction() as conn:
+                yield conn
+            return
+        conn = connect_postgres(self._database)
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()

@@ -324,6 +324,32 @@ def _remote_engine_or_none(server: Any) -> Any:
     )
 
 
+def _require_ha_remote_backup(server: Any, capability: str) -> None:
+    """HA backups need a shared remote target; local backups_dir is ephemeral."""
+    from octop.infra.ha import assert_ha_capability_allowed, ha_enabled  # noqa: PLC0415
+
+    if not ha_enabled():
+        return
+    if _remote_engine_or_none(server) is None:
+        assert_ha_capability_allowed(
+            capability,
+            "HA mode requires a shared remote backup destination; local backups/ is "
+            "node-local and may disappear with the replica",
+        )
+
+
+def _reject_ha_live_restore() -> None:
+    """Live restore mutates the shared PostgreSQL control plane under live replicas."""
+    from octop.infra.ha import assert_ha_capability_allowed  # noqa: PLC0415
+
+    assert_ha_capability_allowed(
+        "backup.restore",
+        "live restore is disabled in HA mode; drain and stop all replicas, fence writes, "
+        "restore offline with `octop backup restore`, import the secrets escrow bundle, "
+        "then start replicas",
+    )
+
+
 @router.get("/backup/list", summary="List stored backup archives")
 async def list_backups(
     _: Any = Depends(require_permission("backup")),
@@ -387,6 +413,18 @@ async def put_auto_backup_settings(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Persist auto-backup settings and reschedule the in-process system job."""
+    from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+    if ha_enabled():
+        from fastapi import HTTPException  # noqa: PLC0415
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "HA mode rejects node-local automatic backup settings; "
+                "use a shared remote backup destination and external scheduling"
+            ),
+        )
     backup = backup_config_from_payload(body.model_dump())
     _assert_remote_backend_resolvable(server, backup)
     update_server_backup_config(server, backup)
@@ -399,6 +437,7 @@ async def run_auto_backup_now(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Create one automatic backup immediately (same path as the scheduled job)."""
+    _require_ha_remote_backup(server, "backup.auto")
     _raise_if_backup_busy()
     entry = await run_auto_backup(server)
     if entry is None:
@@ -425,17 +464,26 @@ async def create_backup(
     """
     assert server.services is not None
     options = body or CreateBackupBody()
+    _require_ha_remote_backup(server, "backup.create")
     _raise_if_backup_busy()
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
     async with hold_backup_lock("create"):
-        entry = await asyncio.to_thread(
-            _create_and_store_manual_backup,
-            paths=server.paths,
-            agent_rows=_agent_rows(server),
-            pool=server.services.db,
-            db_config=server.services.config.database,
-            options=options,
-        )
-        remote_meta = await _mirror_if_enabled(server, entry=entry)
+        try:
+            entry = await asyncio.to_thread(
+                _create_and_store_manual_backup,
+                paths=server.paths,
+                agent_rows=_agent_rows(server),
+                pool=server.services.db,
+                db_config=server.services.config.database,
+                options=options,
+            )
+            remote_meta = await _mirror_if_enabled(server, entry=entry)
+        except Exception:
+            METRICS.inc("backup_errors_total")
+            raise
+        else:
+            METRICS.inc("backup_runs_total")
     item = dict(entry.to_dict())
     if remote_meta.get("remote_status") is not None:
         item["remote_status"] = remote_meta["remote_status"]
@@ -503,22 +551,31 @@ async def restore_backup_file(
     merge window, so DB-backed APIs may briefly queue during that phase.
     """
     assert server.services is not None
+    _reject_ha_live_restore()
     _raise_if_backup_busy()
     safe = normalize_backup_filename(filename)
     engine = _remote_engine_or_none(server)
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
     async with hold_backup_lock("restore"):
-        if engine is not None:
-            await engine.ensure_local(safe)
-        result = await asyncio.to_thread(
-            _restore_stored_backup,
-            paths=server.paths,
-            filename=safe,
-            pool=server.services.db,
-            db_config=server.services.config.database,
-            restore_config=restore_config,
-            owner_user_id=int(user.id),
-        )
-        await _rehydrate_runtime_after_restore(server)
+        try:
+            if engine is not None:
+                await engine.ensure_local(safe)
+            result = await asyncio.to_thread(
+                _restore_stored_backup,
+                paths=server.paths,
+                filename=safe,
+                pool=server.services.db,
+                db_config=server.services.config.database,
+                restore_config=restore_config,
+                owner_user_id=int(user.id),
+            )
+            await _rehydrate_runtime_after_restore(server)
+        except Exception:
+            METRICS.inc("restore_errors_total")
+            raise
+        else:
+            METRICS.inc("restore_runs_total")
     server.services.audit_repo.write(
         actor=getattr(user, "username", None) or ACTOR_ADMIN,
         action="backup.restore",
@@ -565,22 +622,30 @@ async def export_backup(
     """Create and stream a backup without persisting to ``backups_dir``."""
     assert server.services is not None
     _raise_if_backup_busy()
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
     async with hold_backup_lock("export"):
-        tmp_path, filename = await asyncio.to_thread(
-            _create_ephemeral_backup,
-            paths=server.paths,
-            agent_rows=_agent_rows(server),
-            pool=server.services.db,
-            db_config=server.services.config.database,
-            options=CreateBackupBody(
-                include_config=include_config,
-                include_workspaces=include_workspaces,
-                include_skill_packages=include_skill_packages,
-                include_plugins=include_plugins,
-                include_knowledge=include_knowledge,
-                include_chats=include_chats,
-            ),
-        )
+        try:
+            tmp_path, filename = await asyncio.to_thread(
+                _create_ephemeral_backup,
+                paths=server.paths,
+                agent_rows=_agent_rows(server),
+                pool=server.services.db,
+                db_config=server.services.config.database,
+                options=CreateBackupBody(
+                    include_config=include_config,
+                    include_workspaces=include_workspaces,
+                    include_skill_packages=include_skill_packages,
+                    include_plugins=include_plugins,
+                    include_knowledge=include_knowledge,
+                    include_chats=include_chats,
+                ),
+            )
+        except Exception:
+            METRICS.inc("backup_errors_total")
+            raise
+        else:
+            METRICS.inc("backup_runs_total")
     background_tasks.add_task(_unlink_quiet, tmp_path)
     return FileResponse(
         tmp_path,
@@ -596,7 +661,12 @@ async def import_backup(
     _: Any = Depends(require_permission("backup")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    """Save an uploaded ``.tar.gz`` into ``backups_dir`` (does not restore)."""
+    """Save an uploaded ``.tar.gz`` into ``backups_dir`` (does not restore).
+
+    In HA mode the archive is also mirrored to the required shared remote
+    destination; a failed mirror fails the request.
+    """
+    _require_ha_remote_backup(server, "backup.import")
     raw = await file.read()
     if len(raw) > _MAX_IMPORT_BYTES:
         raise OctopError(ErrorCode.SLASH_BAD_ARGS, "backup archive too large (max 512MB)")
@@ -606,7 +676,11 @@ async def import_backup(
     name = file.filename or "uploaded-backup.tar.gz"
     safe = normalize_backup_filename(name)
     entry = await asyncio.to_thread(write_backup_file, server.paths, safe, raw)
-    return {"ok": True, "item": entry.to_dict()}
+    remote_meta = await _mirror_if_enabled(server, entry=entry)
+    item = dict(entry.to_dict())
+    if remote_meta.get("remote_status") is not None:
+        item["remote_status"] = remote_meta["remote_status"]
+    return {"ok": True, "item": item, **{k: v for k, v in remote_meta.items() if v is not None}}
 
 
 @router.put("/backup/remote", summary="Save Backup-managed WebDAV remote target")
@@ -621,6 +695,14 @@ async def put_remote_backup_target(
     ``remote_enabled`` via ``PUT /backup/auto`` separately.
     """
     assert server.services is not None
+    from octop.infra.ha import assert_ha_capability_allowed  # noqa: PLC0415
+
+    assert_ha_capability_allowed(
+        "backup.remote",
+        "HA mode rejects node-local backup remote settings in config.json; create the "
+        "storage backend row and configure OCTOP_BACKUP_REMOTE_ENABLED / "
+        "OCTOP_BACKUP_REMOTE_BACKEND_ID through deployment/Helm env",
+    )
     # Validate draft settings before writing secrets.
     get_provider(
         "webdav",

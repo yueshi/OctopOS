@@ -45,6 +45,7 @@ BACKEND_POLICY_TYPES: tuple[str, ...] = (
     "docker",
     "opensandbox",
     "cubesandbox",
+    "e2b_compat",
 )
 _BACKEND_POLICY_TYPE_SET = frozenset(BACKEND_POLICY_TYPES)
 _POLICY_TYPE_ALIASES = {"shell": "local_shell"}
@@ -619,10 +620,16 @@ def apply_workspace_root_to_config(
 
 def assert_token_quota_available(policy_repo: Any, usage_repo: Any, user_id: int) -> None:
     """Raise when the user's lifetime ``total_tokens`` is at or above quota."""
-    quota = token_quota_of(policy_repo.get(user_id, POLICY_TOKEN_QUOTA))
-    if quota is None:
-        return
-    used = int(usage_repo.total_tokens_for_user(user_id))
+    try:
+        quota = token_quota_of(policy_repo.get(user_id, POLICY_TOKEN_QUOTA))
+        if quota is None:
+            return
+        used = int(usage_repo.total_tokens_for_user(user_id))
+    except Exception:
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("quota_db_fail_closed_total")
+        raise
     if used >= quota:
         raise OctopError(
             ErrorCode.TOKEN_QUOTA_EXCEEDED,
@@ -643,3 +650,21 @@ def assert_agent_quota_available(policy_repo: Any, agent_repo: Any, user_id: int
             "agent quota exceeded",
             details={"used": owned, "quota": limit},
         )
+
+
+def policy_kwargs_replace_from_pairs(pairs: list[tuple[str, str]]) -> dict[str, Any]:
+    """Full replace kwargs for ``UserManager.set_resource_policy`` from template pairs.
+
+    Every known policy key is explicitly set or cleared so limits from a
+    previous role template cannot linger after a role switch or template edit.
+    """
+    by_name = dict(pairs)
+    return {
+        "workspace_root_dir": by_name.get(POLICY_WORKSPACE_ROOT_DIR),
+        "token_quota": token_quota_of(by_name.get(POLICY_TOKEN_QUOTA)),
+        "max_agents": max_agents_of(by_name.get(POLICY_MAX_AGENTS)),
+        "allowed_backend_types": allowed_backend_types_of(
+            by_name.get(POLICY_ALLOWED_BACKEND_TYPES)
+        ),
+        "default_backend_type": default_backend_type_of(by_name.get(POLICY_DEFAULT_BACKEND_TYPE)),
+    }

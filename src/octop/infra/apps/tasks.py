@@ -21,13 +21,23 @@ from pydantic import BaseModel, Field
 
 from octop.infra.apps import access as app_access
 from octop.infra.apps import capabilities as app_capabilities
+from octop.infra.apps.budget import release_app_budget, reserve_app_budget
+from octop.infra.apps.limits import app_llm_slot
 from octop.infra.apps.model_access import resolve_app_model
 from octop.infra.apps.models import MAIN_TABLE_KEY, Schema
 from octop.infra.apps.service import AppRecord, AppService
 from octop.infra.apps.task_types import TaskType, build_prompt, get_task_type, parse_output
+from octop.infra.db.repos.app_budget import AppBudgetRepo
 from octop.infra.db.repos.app_tasks import AppTaskRepo, AppTaskRow
+from octop.infra.db.repos.quotas import QuotaRepo
+from octop.infra.db.repos.token_quota import TokenQuotaRepo
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.resource_policy import assert_token_quota_available
+from octop.infra.users.token_quota import (
+    release_token_quota,
+    reservation_heartbeat,
+    reserve_token_quota,
+)
 from octop.infra.utils.llm_text import llm_text_and_thinking
 
 logger = logging.getLogger(__name__)
@@ -105,6 +115,9 @@ class AppTaskService:
         usage_repo: Any | None = None,
         policy_repo: Any | None = None,
         audit_repo: Any | None = None,
+        quota_repo: QuotaRepo | None = None,
+        token_quota_repo: TokenQuotaRepo | None = None,
+        app_budget_repo: AppBudgetRepo | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._app_service = app_service
@@ -114,6 +127,9 @@ class AppTaskService:
         self._usage_repo = usage_repo
         self._policy_repo = policy_repo
         self._audit_repo = audit_repo
+        self._quota_repo = quota_repo
+        self._token_quota_repo = token_quota_repo
+        self._app_budget_repo = app_budget_repo
         self._clock = clock or time.time
 
     # ----- create / read / cancel ----------------------------------------
@@ -223,7 +239,34 @@ class AppTaskService:
         offset: int = 0,
     ) -> list[AppTaskRow]:
         self._require_app_view(row, user_id)
-        return self._task_repo.list_for_app(row.app_id, status=status, limit=limit, offset=offset)
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        if self._app_service.is_admin(user_id) or row.owner_user_id == user_id:
+            return self._task_repo.list_for_app(
+                row.app_id, status=status, limit=limit, offset=offset
+            )
+        # Non-owners only see tasks whose target row they can view, matching get().
+        visible: list[AppTaskRow] = []
+        skipped = 0
+        scan = 0
+        page = 200
+        while len(visible) < limit:
+            batch = self._task_repo.list_for_app(row.app_id, status=status, limit=page, offset=scan)
+            if not batch:
+                break
+            scan += len(batch)
+            for task in batch:
+                if not self._can_view(row, user_id, task):
+                    continue
+                if skipped < offset:
+                    skipped += 1
+                    continue
+                visible.append(task)
+                if len(visible) >= limit:
+                    break
+            if len(batch) < page:
+                break
+        return visible
 
     def cancel(self, row: AppRecord, task_id: str, *, user_id: int) -> AppTaskRow:
         task = self._task_for_app(row, task_id)
@@ -243,7 +286,57 @@ class AppTaskService:
         spec = get_task_type(task.task_type)
         if spec is None:
             raise ValueError(f"unknown task type: {task.task_type!r}")
-        row = self._app_service.get(task.app_id)
+        # Shared LLM slot: rejects immediately with APP_BUSY; the runner
+        # releases the task without consuming an attempt and retries next tick.
+        async with app_llm_slot(task.app_id, quota_repo=self._quota_repo):
+            row = self._app_service.get(task.app_id)
+            reservation = await reserve_token_quota(
+                self._token_quota_repo,
+                user_id=row.owner_user_id,
+                tokens=spec.max_tokens,
+                source="app_task",
+            )
+            app_reservation = None
+            async with reservation_heartbeat(
+                self._token_quota_repo,
+                reservation.reservation_id if reservation else None,
+            ):
+                try:
+                    app_reservation = await reserve_app_budget(
+                        self._app_budget_repo,
+                        app_id=task.app_id,
+                        tokens=spec.max_tokens,
+                        budget=MAX_APP_TASK_TOKENS_PER_DAY,
+                        source="app_task",
+                        task_id=task.task_id,
+                    )
+                    async with reservation_heartbeat(
+                        self._app_budget_repo,
+                        app_reservation.reservation_id if app_reservation else None,
+                    ):
+                        return await self._execute(
+                            task,
+                            spec,
+                            row=row,
+                            reservation_id=reservation.reservation_id if reservation else None,
+                            app_reservation_id=(
+                                app_reservation.reservation_id if app_reservation else None
+                            ),
+                        )
+                finally:
+                    await release_app_budget(self._app_budget_repo, app_reservation)
+                    await release_token_quota(self._token_quota_repo, reservation)
+
+    async def _execute(
+        self,
+        task: AppTaskRow,
+        spec: TaskType,
+        *,
+        row: AppRecord | None = None,
+        reservation_id: str | None = None,
+        app_reservation_id: str | None = None,
+    ) -> AppTaskResult:
+        row = row or self._app_service.get(task.app_id)
         row_record = self._app_repo.get_data_row(task.app_id, task.row_id)
         if row_record is None:
             raise ValueError("row no longer exists")
@@ -272,7 +365,14 @@ class AppTaskService:
         else:
             parsed, usage = await self._ask_json(llm, spec, base_messages)
 
-        self._record_usage(task, row, model_ref, usage)
+        self._record_usage(
+            task,
+            row,
+            model_ref,
+            usage,
+            reservation_id=reservation_id,
+            app_reservation_id=app_reservation_id,
+        )
         if task.cancel_requested:
             raise AppTaskCancelled(task.task_id)
 
@@ -316,12 +416,14 @@ class AppTaskService:
         spec: TaskType,
         messages: MessageList,
     ) -> tuple[dict[str, Any], dict[str, int]]:
+        model_calls = 1
         answer = await llm.ainvoke(messages)
         text, _thinking = llm_text_and_thinking(answer)
         try:
             parsed = parse_output(spec, text)
         except ValueError:
             # One repair round; the second failure is a real task failure.
+            model_calls += 1
             answer = await llm.ainvoke(
                 [
                     *messages,
@@ -340,6 +442,7 @@ class AppTaskService:
         return parsed, {
             "input_tokens": int(usage.get("input_tokens") or 0),
             "output_tokens": int(usage.get("output_tokens") or 0),
+            "model_calls": model_calls,
         }
 
     async def _run_bounded_agent(
@@ -356,10 +459,12 @@ class AppTaskService:
         bound = llm.bind_tools(tools)
         messages: MessageList = list(base_messages)
         usage_in = usage_out = 0
+        model_calls = 0
         tool_calls = 0
 
         for _round in range(max(1, spec.max_rounds)):
             answer = await bound.ainvoke(messages)
+            model_calls += 1
             usage = getattr(answer, "usage_metadata", None) or {}
             usage_in += int(usage.get("input_tokens") or 0)
             usage_out += int(usage.get("output_tokens") or 0)
@@ -371,6 +476,7 @@ class AppTaskService:
                     return parsed, {
                         "input_tokens": usage_in,
                         "output_tokens": usage_out,
+                        "model_calls": model_calls,
                     }
                 except ValueError:
                     parsed, extra = await self._ask_json(
@@ -390,6 +496,7 @@ class AppTaskService:
                     return parsed, {
                         "input_tokens": usage_in + extra["input_tokens"],
                         "output_tokens": usage_out + extra["output_tokens"],
+                        "model_calls": model_calls + int(extra.get("model_calls") or 1),
                     }
 
             messages.append(answer)
@@ -430,6 +537,7 @@ class AppTaskService:
         return parsed, {
             "input_tokens": usage_in + extra["input_tokens"],
             "output_tokens": usage_out + extra["output_tokens"],
+            "model_calls": model_calls + int(extra.get("model_calls") or 1),
         }
 
     def _build_tier2_tools(self, task: AppTaskRow, row: AppRecord) -> ToolList:
@@ -570,12 +678,13 @@ class AppTaskService:
             error=error,
             finished_at=int(self._clock()),
         )
-        self._audit(
-            f"user:{task.actor_user_id}",
-            "miniapp.agent_task.finish",
-            task,
-            {"status": status, "error": error[:500]},
-        )
+        if finished:
+            self._audit(
+                f"user:{task.actor_user_id}",
+                "miniapp.agent_task.finish",
+                task,
+                {"status": status, "error": error[:500]},
+            )
         return finished
 
     # ----- helpers -------------------------------------------------------
@@ -591,7 +700,7 @@ class AppTaskService:
         if not decision.allowed:
             raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
 
-    def _require_view(self, row: AppRecord, user_id: int, task: AppTaskRow) -> None:
+    def _can_view(self, row: AppRecord, user_id: int, task: AppTaskRow) -> bool:
         row_record = self._app_repo.get_data_row(row.app_id, task.row_id)
         decision = self._app_service.authorize_actor(
             user_id,
@@ -601,6 +710,13 @@ class AppTaskService:
             row_record=row_record,
         )
         if not decision.allowed:
+            return False
+        if row_record is not None and decision.row_scope == "own":
+            return app_access.row_owner_id(row_record) == user_id
+        return True
+
+    def _require_view(self, row: AppRecord, user_id: int, task: AppTaskRow) -> None:
+        if not self._can_view(row, user_id, task):
             raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
 
     def _record_usage(
@@ -609,23 +725,33 @@ class AppTaskService:
         row: AppRecord,
         model_ref: str,
         usage: Mapping[str, Any],
+        *,
+        reservation_id: str | None = None,
+        app_reservation_id: str | None = None,
     ) -> None:
         if self._usage_repo is None:
             return
-        try:
-            self._usage_repo.record(
-                agent_id=row.agent_id,
-                # The app owner pays for app AI; the task actor is audited separately.
-                user_id=row.owner_user_id,
-                app_id=task.app_id,
-                task_id=task.task_id,
-                input_tokens=int(usage.get("input_tokens") or 0),
-                output_tokens=int(usage.get("output_tokens") or 0),
-                model=model_ref,
-                source="app_task",
-            )
-        except Exception:
-            logger.warning("failed to record app task usage", exc_info=True)
+        from octop.infra.gateway.process.usage_record import record_turn_usage  # noqa: PLC0415
+
+        record_turn_usage(
+            self._usage_repo,
+            agent_id=row.agent_id,
+            # The app owner pays for app AI; the task actor is audited separately.
+            user_id=row.owner_user_id,
+            thread_id="",
+            usage={
+                "input_tokens": int(usage.get("input_tokens") or 0),
+                "output_tokens": int(usage.get("output_tokens") or 0),
+                "model_calls": int(usage.get("model_calls") or 1),
+                "model": model_ref,
+            },
+            source="app_task",
+            model_ref=model_ref,
+            reservation_id=reservation_id,
+            app_id=task.app_id,
+            task_id=task.task_id,
+            app_reservation_id=app_reservation_id,
+        )
 
     def _audit(
         self,

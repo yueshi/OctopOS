@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from octop.api.common.public_base import resolve_public_base
 from octop.api.deps import current_user, get_server, require_permission
@@ -28,6 +28,7 @@ from octop.infra.connectors.catalog import (
     get_catalog_entry,
     list_catalog,
 )
+from octop.infra.connectors.cli_keys import CLI_KINDS
 from octop.infra.connectors.custom_mcp import (
     CUSTOM_MCP_AVATAR_KIND,
     CUSTOM_MCP_KIND,
@@ -192,17 +193,8 @@ class CustomMcpServerPatchBody(BaseModel):
     shared: bool | None = None
     visibility: Literal["owner", "all", "groups"] | None = None
     group_ids: list[str] | None = None
-
-    @model_validator(mode="after")
-    def _require_one_field(self) -> CustomMcpServerPatchBody:
-        if (
-            self.enabled is None
-            and self.default_open is None
-            and self.shared is None
-            and self.visibility is None
-        ):
-            raise ValueError("provide enabled, default_open, shared and/or visibility")
-        return self
+    env: dict[str, str | None] | None = None
+    headers: dict[str, str | None] | None = None
 
 
 class CustomMcpTestBody(BaseModel):
@@ -798,7 +790,13 @@ async def put_custom_mcp(
     """Replace the user's custom MCP servers document and reload agents."""
     svc = _connector_service(server)
     parent_id = _custom_parent_id(server, user.id)
-    before = set(svc.get_custom_servers(user.id))
+    before_servers = svc.get_custom_servers(user.id)
+    before = set(before_servers)
+    before_any_shared = any(
+        isinstance(spec, dict)
+        and (spec.get("shared") is True or spec.get("visibility") in ("all", "groups"))
+        for spec in before_servers.values()
+    )
     _validate_custom_server_map(server, body.servers)
     try:
         servers = svc.put_custom_servers(user.id, body.servers)
@@ -817,8 +815,11 @@ async def put_custom_mcp(
     _schedule_connector_reload(
         server,
         user.id,
-        all_users=any(
-            isinstance(spec, dict) and spec.get("shared") is True for spec in servers.values()
+        all_users=before_any_shared
+        or any(
+            isinstance(spec, dict)
+            and (spec.get("shared") is True or spec.get("visibility") in ("all", "groups"))
+            for spec in servers.values()
         ),
     )
     return {"servers": redact_servers_for_api(servers)}
@@ -835,7 +836,25 @@ async def patch_custom_mcp_server(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Update ``enabled``, ``default_open``, or who may use one custom MCP server."""
+    if (
+        body.enabled is None
+        and body.default_open is None
+        and body.shared is None
+        and body.visibility is None
+        and body.env is None
+        and body.headers is None
+    ):
+        from octop.i18n.domains.errors import error_message  # noqa: PLC0415
+
+        raise OctopError(
+            ErrorCode.CONNECTOR_MCP_PATCH_EMPTY,
+            error_message(ErrorCode.CONNECTOR_MCP_PATCH_EMPTY.value, "en"),
+        )
     svc = _connector_service(server)
+    before_spec = svc.get_custom_servers(user.id).get(server_name)
+    was_shared = isinstance(before_spec, dict) and (
+        before_spec.get("shared") is True or before_spec.get("visibility") in ("all", "groups")
+    )
     if body.visibility is not None:
         _validate_connector_visibility(server, visibility=body.visibility, group_ids=body.group_ids)
     try:
@@ -847,6 +866,8 @@ async def patch_custom_mcp_server(
             shared=body.shared,
             visibility=body.visibility,
             group_ids=body.group_ids,
+            env=body.env,
+            headers=body.headers,
         )
     except KeyError as exc:
         raise OctopError(
@@ -854,7 +875,20 @@ async def patch_custom_mcp_server(
         ) from exc
     except ValueError as exc:
         raise OctopError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, str(exc)) from exc
-    _schedule_connector_reload(server, user.id, all_users=body.shared is not None)
+    patched_spec = servers.get(server_name)
+    reload_all_users = (
+        was_shared
+        or body.shared is not None
+        or body.visibility is not None
+        or (
+            isinstance(patched_spec, dict)
+            and (
+                patched_spec.get("shared") is True
+                or patched_spec.get("visibility") in ("all", "groups")
+            )
+        )
+    )
+    _schedule_connector_reload(server, user.id, all_users=reload_all_users)
     return {"servers": redact_servers_for_api(servers)}
 
 
@@ -1308,6 +1342,11 @@ async def delete_instance(
         GroupAccess(server.services.repos).clear(RESOURCE_CONNECTOR, instance_id)
     if cli_creds is not None:
         cleanup_creds_cli_dirs(inst.kind, cli_creds)
+    _connector_service(server).cleanup_cli_state(
+        inst.kind,
+        cli_creds,
+        instance_id=instance_id,
+    )
     _schedule_connector_reload(
         server,
         user_id,
@@ -1379,7 +1418,6 @@ async def test_credentials(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Validate credentials before creating an instance (no persistence)."""
-    del user
     entry = get_catalog_entry(body.kind)
     if entry is None:
         raise OctopError(ErrorCode.CONNECTOR_KIND_UNSUPPORTED, f"unknown kind {body.kind!r}")
@@ -1397,6 +1435,15 @@ async def test_credentials(
             str(exc),
             details={"reason": str(exc)},
         ) from exc
+    if body.kind in CLI_KINDS:
+        raw_key = str(body.credentials.get("cli_config_key") or "").strip()
+        if raw_key:
+            _connector_service(server).bind_cli_state(
+                cred_payload,
+                body.kind,
+                owner_user_id=user.id,
+                cli_config_key=raw_key,
+            )
     if body.kind in _LOCALIZED_PROBE_KINDS:
         cred_payload["_locale"] = resolve_request_locale(request)
     try:
@@ -1466,7 +1513,6 @@ async def feishu_cli_user_auth_start(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Begin OAuth device-code login (no local HTTPS callback required)."""
-    del user
     svc = _connector_service(server)
     try:
         return await svc.start_feishu_user_auth(
@@ -1474,6 +1520,7 @@ async def feishu_cli_user_auth_start(
             app_secret=body.app_secret,
             cli_config_key=body.cli_config_key,
             domains=body.domains,
+            owner_user_id=user.id,
         )
     except ValueError as exc:
         raise OctopError(
@@ -1493,7 +1540,6 @@ async def feishu_cli_user_auth_complete(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Finish device-code login and switch default identity to user."""
-    del user
     svc = _connector_service(server)
     try:
         return await svc.complete_feishu_user_auth(
@@ -1501,6 +1547,7 @@ async def feishu_cli_user_auth_complete(
             app_secret=body.app_secret,
             device_code=body.device_code,
             cli_config_key=body.cli_config_key or "",
+            owner_user_id=user.id,
         )
     except ValueError as exc:
         raise OctopError(

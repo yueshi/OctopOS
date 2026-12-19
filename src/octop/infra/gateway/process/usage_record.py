@@ -212,6 +212,17 @@ def extract_usage_from_chunk(chunk: dict[str, Any]) -> dict[str, Any] | None:
     return _aggregate_samples(_usage_samples_from_chunk(chunk))
 
 
+def usage_from_message(message: Any) -> dict[str, Any] | None:
+    """Return normalized usage metadata for one AI message/response, or None."""
+    sample = _message_usage(message)
+    if sample is None:
+        return None
+    _key, usage = sample
+    if not any(_token_int(usage.get(name)) for name in ("input_tokens", "output_tokens")):
+        return None
+    return {**usage, "model_calls": 1}
+
+
 @dataclass
 class UsageTracker:
     """Accumulate model calls while replacing stream replays by stable call id."""
@@ -307,6 +318,10 @@ def record_turn_usage(
     username: str = "",
     team_id: str | None = None,
     runtime_repo: Any | None = None,
+    reservation_id: str | None = None,
+    app_id: str = "",
+    task_id: str = "",
+    app_reservation_id: str | None = None,
 ) -> None:
     """Append one cache-aware turn row without allowing ledger errors to break chat.
 
@@ -317,6 +332,13 @@ def record_turn_usage(
     normalized = normalize_usage(usage)
     raw_model = str(usage.get("model") or normalized.get("model") or "")
     model = resolve_ledger_model_name(raw_model, model_ref=model_ref)
+    pending = None
+    if reservation_id is None:
+        from octop.infra.users.token_quota import take_pending_turn_quota  # noqa: PLC0415
+
+        pending = take_pending_turn_quota(thread_id=thread_id)
+        if pending is not None:
+            reservation_id = pending.reservation_id
     try:
         kwargs: dict[str, Any] = {
             "agent_id": agent_id,
@@ -336,7 +358,18 @@ def record_turn_usage(
         if agent_name or username:
             kwargs["agent_name"] = agent_name
             kwargs["username"] = username
+        if app_id:
+            kwargs["app_id"] = app_id
+        if task_id:
+            kwargs["task_id"] = task_id
+        if reservation_id:
+            kwargs["reservation_id"] = reservation_id
+        if app_reservation_id:
+            kwargs["app_reservation_id"] = app_reservation_id
         usage_repo.record(**kwargs)
+        from octop.infra.metrics import METRICS
+
+        METRICS.inc("llm_calls_total", int(kwargs["model_calls"]))
         if runtime_repo is not None and team_id:
             # Atomic increment: a read-modify-write loses turns whenever two
             # agents report at once, and a lost turn is unaccounted spend.
@@ -352,6 +385,15 @@ def record_turn_usage(
             source,
             model,
         )
+        if pending is not None:
+            try:
+                pending.repo.release(pending.reservation_id)
+            except Exception:
+                logger.warning(
+                    "failed releasing pending turn quota reservation=%s",
+                    pending.reservation_id,
+                    exc_info=True,
+                )
         from octop.infra.metrics import METRICS
 
         METRICS.inc("usage_record_failed")

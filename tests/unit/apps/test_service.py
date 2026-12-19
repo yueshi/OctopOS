@@ -1371,6 +1371,11 @@ async def test_save_source_validation(world: World) -> None:
         {"params": {"path": "../escape.csv"}},
         {"kind": "external", "params": {}},
         {"kind": "external", "params": {"instance_id": "i1"}},
+        {
+            "kind": "external",
+            "schedule_seconds": 60,
+            "params": {"instance_id": "i1", "tool": "t1"},
+        },
         {"params": {"path": ".octop/auth/tokens.json"}},
     ]
     for override in bad_cases:
@@ -1693,6 +1698,37 @@ async def test_run_source_backoff_and_reset(world: World) -> None:
         assert item is not None
         assert item.next_run_at is not None and item.last_run_at is not None
         assert item.next_run_at - item.last_run_at == expected_delay + jitter
+
+
+async def test_external_source_auto_disables_after_repeated_failures(world: World) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+
+    class _Failing:
+        def run(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+            raise RuntimeError("network down")
+
+    world.service._external_tool_runner = _Failing()  # type: ignore[assignment]
+    world.service.save_source(
+        row,
+        source_id="s1",
+        table_key="main",
+        kind="external",
+        mode="append",
+        schedule_seconds=300,
+        params={"instance_id": "conn1", "tool": "search", "args": {}},
+        created_by=world.alice_id,
+    )
+    for _ in range(5):
+        with pytest.raises(OctopError):
+            await world.service.run_source(row, "s1")
+
+    item = world.repo.get_source(app_id, "s1")
+    assert item is not None and item.fail_count == 5
+    schedule = world.schedule_repo.get("sch_src_s1")
+    assert schedule is not None and schedule.enabled == 0
+    audit = world.audit_repo.query(action="app.source.auto_disabled")
+    assert any(entry.target == app_id for entry in audit)
 
 
 async def test_import_rows_replace_with_no_records_keeps_the_table(world: World) -> None:
@@ -4347,6 +4383,45 @@ async def test_table_triggers_append_inbox_events(world: World) -> None:
             rules={"triggers": {"on_create": {"when": {"field": "missing"}}}},
         )
     _assert_code(exc, ErrorCode.APP_SHARE_INVALID)
+
+
+async def test_trigger_event_failure_rolls_back_row_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    await world.service.set_table_rules(
+        row,
+        table="main",
+        rules={
+            "triggers": {
+                "on_create": {"event_type": "row.created"},
+                "on_update": {"event_type": "row.updated"},
+            }
+        },
+    )
+    assert world.service._event_repo is not None
+    original = world.service._event_repo.create_in_conn
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("event insert failed")
+
+    monkeypatch.setattr(world.service._event_repo, "create_in_conn", boom)
+    with pytest.raises(RuntimeError):
+        await world.service.append_row_record(row, {"title": "A", "status": "new"})
+    assert world.repo.count_data_rows(app_id, "main") == 0
+    table = world.repo.get_table(app_id, "main")
+    assert table is not None and table.row_count == 0 and table.data_bytes == 0
+
+    monkeypatch.setattr(world.service._event_repo, "create_in_conn", original)
+    _index, created = await world.service.append_row_record(row, {"title": "A", "status": "new"})
+    monkeypatch.setattr(world.service._event_repo, "create_in_conn", boom)
+    with pytest.raises(RuntimeError):
+        await world.service.update_row(row, created.row_id, {"title": "B", "status": "done"})
+    stored = world.repo.get_data_row(app_id, created.row_id)
+    assert stored is not None and stored.values["title"] == "A" and stored.version == 1
+    events, _latest = world.service.list_events(row)
+    assert [item.event_type for item in events] == ["row.created"]
 
 
 async def test_source_retry_after_partial_commit_does_not_duplicate(

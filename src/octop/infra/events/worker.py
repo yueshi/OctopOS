@@ -22,6 +22,7 @@ import httpx
 from octop_harness.security.ssrf import validate_agent_fetch_url
 
 from octop.infra.connectors.crypto import decrypt_credentials
+from octop.infra.db.lease import RENEW_SECONDS
 from octop.infra.db.repos._base import now_ts
 from octop.infra.db.repos.apps import PERMISSION_EDIT_DATA, PERMISSION_RANK
 from octop.infra.db.repos.external_deliveries import ExternalDeliveryRow
@@ -48,12 +49,15 @@ logger = logging.getLogger(__name__)
 RETRY_DELAYS = (5, 30, 120, 600, 3600)
 MAX_ATTEMPTS = 6
 LEASE_SECONDS = 60
+HEARTBEAT_SECONDS = RENEW_SECONDS
 MAX_CONCURRENT_APP = 4
 MAX_CONCURRENT_TEAM = 2
 EXPERT_TURN_LEASE_SECONDS = 900
 EXPERT_COALESCE_GRACE_SECONDS = 60
 POLL_SCAN_SECONDS = 30
 POLL_LEASE_SECONDS = 300
+# A poll that keeps failing is disabled instead of backing off forever.
+MAX_POLL_FAILURES = 5
 RETENTION_SECONDS = 30 * 24 * 3600
 CLEANUP_INTERVAL_SECONDS = 6 * 3600
 
@@ -185,7 +189,13 @@ class ExternalEventWorker:
         if self._task is None or self._task.done():
             self._last_poll_scan = 0
             self._last_cleanup_at = 0
-            self._repos.external_delivery_repo.requeue_expired(now_ts())
+            requeued = self._repos.external_delivery_repo.requeue_expired(
+                now_ts(), max_attempts=MAX_ATTEMPTS
+            )
+            if requeued:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("external_delivery_lease_takeover_total", requeued)
             self._task = asyncio.create_task(self._loop(), name="external-event-worker")
 
     async def shutdown(self) -> None:
@@ -195,15 +205,14 @@ class ExternalEventWorker:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        now = now_ts()
         for batch in list(self._expert_batches.values()):
             for delivery in batch:
-                self._repos.external_delivery_repo.finish(
-                    delivery.delivery_id,
+                self._finish_delivery(
+                    delivery,
+                    lease_until=int(delivery.lease_until or 0),
                     status="failed",
-                    attempt=delivery.attempt + 1,
                     last_error="worker shutdown",
-                    next_retry_at=now,
+                    retry_delay_seconds=0,
                 )
         self._expert_batches.clear()
         for flush in list(self._expert_flush_tasks.values()):
@@ -229,20 +238,57 @@ class ExternalEventWorker:
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
+    @staticmethod
+    def _lease_seconds_for(subscription: ExternalSubscriptionRow | None) -> int:
+        lease = LEASE_SECONDS
+        if subscription is not None and subscription.mode == MODE_EXPERT_TURN:
+            lease = max(lease, EXPERT_TURN_LEASE_SECONDS)
+            if subscription.coalesce_seconds:
+                lease = max(
+                    lease,
+                    subscription.coalesce_seconds + EXPERT_COALESCE_GRACE_SECONDS,
+                )
+        return lease
+
+    def _finish_delivery(
+        self,
+        delivery: ExternalDeliveryRow,
+        *,
+        lease_until: int,
+        status: str,
+        last_error: str = "",
+        next_retry_at: int | None = None,
+        retry_delay_seconds: int | None = None,
+        result: dict[str, Any] | None = None,
+    ) -> bool:
+        finished = self._repos.external_delivery_repo.finish(
+            delivery.delivery_id,
+            lease_until=lease_until,
+            status=status,
+            last_error=last_error,
+            next_retry_at=next_retry_at,
+            retry_delay_seconds=retry_delay_seconds,
+            result=result,
+        )
+        if not finished:
+            logger.warning(
+                "external delivery %s finished after losing its lease", delivery.delivery_id
+            )
+        return finished
+
     async def tick(self, *, now: int | None = None) -> int:
         current = now_ts() if now is None else now
-        self._repos.external_delivery_repo.requeue_expired(current)
+        requeued = self._repos.external_delivery_repo.requeue_expired(
+            current, max_attempts=MAX_ATTEMPTS
+        )
+        if requeued:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("external_delivery_lease_takeover_total", requeued)
         scheduled = 0
         for row in self._repos.external_delivery_repo.list_due(current, limit=20):
             subscription = self._repos.external_subscription_repo.get(row.subscription_id)
-            lease = LEASE_SECONDS
-            if subscription is not None and subscription.mode == MODE_EXPERT_TURN:
-                lease = max(lease, EXPERT_TURN_LEASE_SECONDS)
-                if subscription.coalesce_seconds:
-                    lease = max(
-                        lease,
-                        subscription.coalesce_seconds + EXPERT_COALESCE_GRACE_SECONDS,
-                    )
+            lease = self._lease_seconds_for(subscription)
             claimed = self._repos.external_delivery_repo.claim(
                 row.delivery_id, now=current, lease_seconds=lease
             )
@@ -303,8 +349,10 @@ class ExternalEventWorker:
             self._repos.external_source_repo.record_poll_error(
                 source.source_id,
                 error=str(exc),
-                next_run_at=now + max(30, delay),
+                next_run_delay_seconds=max(30, delay),
+                now=now,
             )
+            self._maybe_disable_failed_poll(source, error=str(exc))
             from octop.infra.metrics import METRICS  # noqa: PLC0415
 
             METRICS.inc("external_poll_error_total")
@@ -318,13 +366,43 @@ class ExternalEventWorker:
         self._repos.external_source_repo.record_poll_success(
             source.source_id,
             cursor_json=cursor_json,
-            next_run_at=now + _poll_interval(source),
+            next_run_delay_seconds=_poll_interval(source),
+            now=now,
         )
         from octop.infra.metrics import METRICS  # noqa: PLC0415
 
         METRICS.inc("external_poll_total")
         if result.events:
             self.wake()
+
+    def _maybe_disable_failed_poll(self, source: ExternalSourceRow, *, error: str) -> None:
+        """Disable a connector poll that keeps failing instead of retrying forever."""
+        row = self._repos.external_source_repo.get(source.source_id)
+        if row is None or row.fail_count < MAX_POLL_FAILURES:
+            return
+        self._repos.external_source_repo.update(source.source_id, enabled=False)
+        logger.warning(
+            "disabling connector poll %s after %d consecutive failures: %s",
+            source.source_id,
+            row.fail_count,
+            error[:200],
+        )
+        try:
+            self._repos.audit_repo.write(
+                actor="system",
+                action="external.source.auto_disabled",
+                target=source.source_id,
+                payload=json.dumps(
+                    {
+                        "name": source.name,
+                        "fail_count": row.fail_count,
+                        "error": error[:500],
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        except Exception:  # noqa: BLE001 - audit must never break polling
+            logger.warning("connector poll auto-disable audit failed", exc_info=True)
 
     def cleanup(self, *, now: int | None = None) -> int:
         current = now_ts() if now is None else now
@@ -348,68 +426,165 @@ class ExternalEventWorker:
     async def _run(self, delivery: ExternalDeliveryRow) -> None:
         event = self._repos.external_event_repo.get(delivery.event_id)
         subscription = self._repos.external_subscription_repo.get(delivery.subscription_id)
-        attempt = delivery.attempt + 1
+        current = {"lease": int(delivery.lease_until or 0)}
+        attempt = delivery.attempt
         if event is None or subscription is None:
-            self._repos.external_delivery_repo.finish(
-                delivery.delivery_id,
+            self._finish_delivery(
+                delivery,
+                lease_until=current["lease"],
                 status="dead",
-                attempt=attempt,
                 last_error="event or subscription no longer exists",
             )
             return
         if not subscription.enabled:
-            self._repos.external_delivery_repo.finish(
-                delivery.delivery_id,
+            self._finish_delivery(
+                delivery,
+                lease_until=current["lease"],
                 status="dead",
-                attempt=attempt,
                 last_error="subscription disabled",
             )
             return
         if subscription.mode == MODE_EXPERT_TURN and subscription.coalesce_seconds > 0:
             self._queue_expert(delivery, subscription.coalesce_seconds)
             return
-        try:
-            result = await self._dispatch(delivery, event, subscription, attempt)
-        except DeliveryError as exc:
-            self._fail(delivery, attempt, str(exc), retryable=exc.retryable)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - delivery failures are data, not crashes
-            logger.warning(
-                "external delivery %s failed: %s", delivery.delivery_id, exc, exc_info=True
-            )
-            self._fail(delivery, attempt, str(exc), retryable=True)
-        else:
-            self._repos.external_delivery_repo.finish(
-                delivery.delivery_id,
-                status="delivered",
-                attempt=attempt,
-                result=result,
-            )
-            from octop.infra.metrics import METRICS  # noqa: PLC0415
+        lease_seconds = self._lease_seconds_for(subscription)
+        stop = asyncio.Event()
+        lease_lost = asyncio.Event()
 
-            METRICS.inc("external_delivery_delivered_total")
+        def renew() -> None:
+            try:
+                renewed = self._repos.external_delivery_repo.renew(
+                    delivery.delivery_id,
+                    lease_until=current["lease"],
+                    lease_seconds=lease_seconds,
+                )
+            except Exception:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("lease_renewal_failures_total")
+                logger.warning(
+                    "external delivery %s heartbeat failed",
+                    delivery.delivery_id,
+                    exc_info=True,
+                )
+                return
+            if renewed is None:
+                logger.warning(
+                    "external delivery %s lost its lease while running",
+                    delivery.delivery_id,
+                )
+                lease_lost.set()
+                return
+            current["lease"] = renewed
+
+        async def heartbeat() -> None:
+            renew()
+            while not lease_lost.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=HEARTBEAT_SECONDS)
+                    return
+                except TimeoutError:
+                    renew()
+
+        beat = asyncio.create_task(heartbeat(), name=f"delivery-lease-{delivery.delivery_id}")
+        lost_wait = asyncio.create_task(
+            lease_lost.wait(), name=f"delivery-lost-{delivery.delivery_id}"
+        )
+        action = asyncio.create_task(
+            self._dispatch(delivery, event, subscription, attempt),
+            name=f"delivery-action-{delivery.delivery_id}",
+        )
+        try:
+            done, _pending = await asyncio.wait(
+                {action, lost_wait}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if action in done:
+                try:
+                    result = action.result()
+                except DeliveryError as exc:
+                    self._fail(
+                        delivery,
+                        attempt,
+                        str(exc),
+                        retryable=exc.retryable,
+                        lease_until=current["lease"],
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - delivery failures are data, not crashes
+                    logger.warning(
+                        "external delivery %s failed: %s",
+                        delivery.delivery_id,
+                        exc,
+                        exc_info=True,
+                    )
+                    self._fail(
+                        delivery,
+                        attempt,
+                        str(exc),
+                        retryable=True,
+                        lease_until=current["lease"],
+                    )
+                else:
+                    if self._finish_delivery(
+                        delivery,
+                        lease_until=current["lease"],
+                        status="delivered",
+                        result=result,
+                    ):
+                        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                        METRICS.inc("external_delivery_delivered_total")
+            elif lost_wait in done:
+                action.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await action
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("external_delivery_lease_lost_total")
+                logger.warning(
+                    "external delivery %s aborted after lease loss", delivery.delivery_id
+                )
+        except asyncio.CancelledError:
+            action.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await action
+            raise
+        finally:
+            stop.set()
+            beat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beat
+            lost_wait.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await lost_wait
 
     def _fail(
-        self, delivery: ExternalDeliveryRow, attempt: int, error: str, *, retryable: bool
+        self,
+        delivery: ExternalDeliveryRow,
+        attempt: int,
+        error: str,
+        *,
+        retryable: bool,
+        lease_until: int,
     ) -> None:
         from octop.infra.metrics import METRICS  # noqa: PLC0415
 
         METRICS.inc("external_delivery_failed_total")
         if retryable and attempt < MAX_ATTEMPTS:
             delay = RETRY_DELAYS[min(attempt - 1, len(RETRY_DELAYS) - 1)]
-            self._repos.external_delivery_repo.finish(
-                delivery.delivery_id,
+            self._finish_delivery(
+                delivery,
+                lease_until=lease_until,
                 status="failed",
-                attempt=attempt,
                 last_error=error,
-                next_retry_at=int(time.time()) + delay,
+                retry_delay_seconds=delay,
             )
             return
-        self._repos.external_delivery_repo.finish(
-            delivery.delivery_id,
+        self._finish_delivery(
+            delivery,
+            lease_until=lease_until,
             status="dead",
-            attempt=attempt,
             last_error=error,
         )
 
@@ -479,19 +654,19 @@ class ExternalEventWorker:
             pairs: list[tuple[ExternalDeliveryRow, ExternalEventRow]] = []
             for delivery in deliveries:
                 if not subscription:
-                    self._repos.external_delivery_repo.finish(
-                        delivery.delivery_id,
+                    self._finish_delivery(
+                        delivery,
+                        lease_until=int(delivery.lease_until or 0),
                         status="dead",
-                        attempt=delivery.attempt + 1,
                         last_error="subscription no longer exists",
                     )
                     continue
                 event = self._repos.external_event_repo.get(delivery.event_id)
                 if event is None:
-                    self._repos.external_delivery_repo.finish(
-                        delivery.delivery_id,
+                    self._finish_delivery(
+                        delivery,
+                        lease_until=int(delivery.lease_until or 0),
                         status="dead",
-                        attempt=delivery.attempt + 1,
                         last_error="event no longer exists",
                     )
                     continue
@@ -500,22 +675,28 @@ class ExternalEventWorker:
                 return
             if not subscription.enabled or subscription.mode != MODE_EXPERT_TURN:
                 for delivery, _event in pairs:
-                    self._repos.external_delivery_repo.finish(
-                        delivery.delivery_id,
+                    self._finish_delivery(
+                        delivery,
+                        lease_until=int(delivery.lease_until or 0),
                         status="dead",
-                        attempt=delivery.attempt + 1,
                         last_error="subscription disabled or changed mode",
                     )
                 return
             summary = "\n".join(f"- {event.summary}" for _delivery, event in pairs)[:2000]
             synthetic = dataclasses.replace(pairs[0][1], summary=summary)
-            attempt = max(delivery.attempt for delivery, _event in pairs) + 1
+            attempt = max(delivery.attempt for delivery, _event in pairs)
             try:
                 async with self._expert_sem(subscription.target_id):
                     await self._deliver_expert(synthetic, subscription, attempt)
             except DeliveryError as exc:
                 for delivery, _event in pairs:
-                    self._fail(delivery, delivery.attempt + 1, str(exc), retryable=exc.retryable)
+                    self._fail(
+                        delivery,
+                        delivery.attempt,
+                        str(exc),
+                        retryable=exc.retryable,
+                        lease_until=int(delivery.lease_until or 0),
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -526,17 +707,23 @@ class ExternalEventWorker:
                     exc_info=True,
                 )
                 for delivery, _event in pairs:
-                    self._fail(delivery, delivery.attempt + 1, str(exc), retryable=True)
+                    self._fail(
+                        delivery,
+                        delivery.attempt,
+                        str(exc),
+                        retryable=True,
+                        lease_until=int(delivery.lease_until or 0),
+                    )
             else:
                 from octop.infra.metrics import METRICS  # noqa: PLC0415
 
                 for delivery, _event in pairs:
-                    self._repos.external_delivery_repo.finish(
-                        delivery.delivery_id,
+                    if self._finish_delivery(
+                        delivery,
+                        lease_until=int(delivery.lease_until or 0),
                         status="delivered",
-                        attempt=delivery.attempt + 1,
-                    )
-                    METRICS.inc("external_delivery_delivered_total")
+                    ):
+                        METRICS.inc("external_delivery_delivered_total")
         finally:
             self._expert_flush_tasks.pop(subscription_id, None)
             if self._task is not None and self._expert_batches.get(subscription_id):

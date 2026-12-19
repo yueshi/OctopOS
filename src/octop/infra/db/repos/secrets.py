@@ -3,9 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import now_ts
+
+
+def put_secret(conn: Any, k: str, value: bytes) -> None:
+    """Upsert a secret using the caller's transaction."""
+    now = now_ts()
+    conn.execute(
+        """
+        INSERT INTO secrets(k, v, created_at) VALUES (?, ?, ?)
+        ON CONFLICT(k) DO UPDATE SET v = excluded.v, rotated_at = ?
+        """,
+        (k, value, now, now),
+    )
 
 
 class SecretRepo:
@@ -22,27 +35,16 @@ class SecretRepo:
         if existing is not None:
             return existing
         value = factory()
-        with self._db.transaction() as conn:
-            # Check again inside transaction to avoid race
-            r = conn.execute("SELECT v FROM secrets WHERE k = ?", (k,)).fetchone()
-            if r is not None:
-                return bytes(r["v"])
-            conn.execute(
-                "INSERT INTO secrets(k, v, created_at) VALUES (?, ?, ?)",
-                (k, value, now_ts()),
-            )
-        return value
+        # A plain INSERT after SELECT loses the race between replicas starting at
+        # the same time (the second INSERT hits the primary key). Insert-if-absent
+        # and return the winner's value so every replica derives the same key.
+        self.put_if_absent(k, value)
+        stored = self.get(k)
+        return stored if stored is not None else value
 
     def put(self, k: str, value: bytes) -> None:
-        now = now_ts()
         with self._db.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO secrets(k, v, created_at) VALUES (?, ?, ?)
-                ON CONFLICT(k) DO UPDATE SET v = excluded.v, rotated_at = ?
-                """,
-                (k, value, now, now),
-            )
+            put_secret(conn, k, value)
 
     def put_if_absent(self, k: str, value: bytes) -> bool:
         """Insert ``value`` when ``k`` is missing. Return whether this call inserted it."""

@@ -12,7 +12,7 @@
 >
 > **AI-native 增强开发计划见 [MiniApp AI-native 增强开发计划](./miniapp-ai-native-plan.md)。**
 >
-> **P1a/P1b/P2 已落地（2026-11-23）**：`light_app_tasks`（050）、Tier 1 `summarize_row`、Tier 2 `table_digest`（只读 `query_rows`/`aggregate` 工具循环）、`pre_review`（图文初审 + 固定列写回）与「内容审核台」系统模板、任务 API/SDK、`usage_log.app_id/task_id`（051）、每应用每日 token 上限、应用详情「AI 任务」页签、行操作「AI 任务」创建入口、4 个 Agent 任务工具（`app_run_task` / `app_get_task` / `app_list_tasks` / `app_cancel_task`）与 `GET /apps/{id}/task-types`、页面图片上传（`asset.write` + `octopApp.upload`）、行查询下推（SQLite `json_extract` / PG `jsonb->>`，2 万行约 47ms）、AI 任务完成/失败通知（`notifications` kind=`app_task`，点击进入应用任务页）。后续优先级见计划 §14.1：预算预扣/结算优先，任务 HITL 改为接入外部副作用时触发。
+> **P1a/P1b/P2 已落地（2026-11-23）**：`light_app_tasks`（050）、Tier 1 `summarize_row`、Tier 2 `table_digest`（只读 `query_rows`/`aggregate` 工具循环）、`pre_review`（图文初审 + 固定列写回）与「内容审核台」系统模板、任务 API/SDK、`usage_log.app_id/task_id`（051）、每应用每日 token 预算（执行前原子预扣）、应用详情「AI 任务」页签、行操作「AI 任务」创建入口、4 个 Agent 任务工具（`app_run_task` / `app_get_task` / `app_list_tasks` / `app_cancel_task`）与 `GET /apps/{id}/task-types`、页面图片上传（`asset.write` + `octopApp.upload`）、行查询下推（SQLite `json_extract` / PG `jsonb->>`，2 万行约 47ms）、AI 任务完成/失败通知（`notifications` kind=`app_task`，点击进入应用任务页）。后续优先级见计划 §14.1：预算预扣/结算优先，任务 HITL 改为接入外部副作用时触发。
 >
 > **外部写服务与扩展（V1-B / 2026-11-23，schema v52）**：`light_app_services` 增加 `mode` / `base_url` / `extension_id` / `secret_ref` / `read_tools_json` / `write_tools_json` / 超时与请求响应上限 / 确认声明 / `allow_private_network`；新增 `light_app_service_operations` 薄幂等账本；新增 `external.write` 能力位、`provider=extension` 与 `POST /api/apps/{id}/services/{name}/invoke`、`GET /api/apps/{id}/services/{name}/operations/{op_id}`；幂等键按 `(service, tool, actor)` 作用域，同 key 不同参数返回 409；高风险工具两阶段确认；服务 token 加密存储且不回传页面。配套落地动态 CSP（`media_paths`）、50MB 分片上传、媒体 Range/206/HEAD 代理 + 30 分钟短时 token、admin-only `allow_private_network`，以及 `video-workbench` 系统模板。详见 §2.13 与 [视频审片工作台实施计划](./video-workbench-implementation-plan.md)。
 >
@@ -228,7 +228,10 @@ orders            public_visible=false   全量内部数据
 
 **应用内只读助手**（`POST /api/apps/{id}/assistant`，SSE）：
 
-- 只读工具：`app_tables`、`app_query_rows`（可按列等值过滤 + 单列排序，`sort=-col` 倒序）、`app_chart`。
+- 只读工具：`app_tables`、`app_query_rows`（可按列等值过滤 + 单列排序，`sort=-col` 倒序）、`app_chart`、`app_members`、`app_list_tasks`、`app_get_task`。
+  - `app_members`：列出应用成员（member/guest/pending，不含 removed）；沿用 `GET /members` 门槛，只有应用 owner、管理员或所属 Agent 的 owner 可读，其他调用者得到权限错误。
+  - `app_list_tasks` / `app_get_task`：列出/读取 AI 任务（`light_app_tasks`）；任务按调用者的行级可见性过滤（owner/admin 看全部；其他角色只看 `VIEW_ROW` 通过的行对应的任务），`app_get_task` 结果中长字符串截断到 2,000 字符。
+  - 系统提示词附带当前调用者 `{user_id, role, is_owner}`，供助手回答权限类问题与按 `actor_user_id` 筛选「我的任务」。
 - 上限：8 个模型轮次、回放 12 条历史、问题 4,000 字、回答 8,000 字。
 - 图表：bar/line/pie/area/scatter/stacked_bar；后端用真实行数据聚合，禁止模型编造序列。
 - 过程展示：SSE 额外发送 `thinking` / `tool_start` / `tool_end`；思考文本、工具名/参数/结果（截断）与引用行随回答一起持久化，`/assistant/history` 原样返回，刷新后助手抽屉仍显示「深度思考 + 工具调用」折叠过程。过程元数据以内容尾部 marker 存储，无需数据库迁移；回放给模型时只保留可见问答。
@@ -348,8 +351,10 @@ owner/admin 可以让 Agent 使用两组工具：
 ### 2.9 工作台看板（Board）
 
 - 每个用户多个 Board；独立 URL `/apps/boards/{board_id}` 与全屏 `/apps/boards/{board_id}/view`。
-- 12 列网格；每个单元格 `{app_id,x,y,w,h,locked}`；最多 24 个应用。
-- 拖拽/缩放、锁定、撤销、自动排列；展示页可全屏并隐藏顶部工具栏，按 ESC 退出。
+- 12 列网格；每个单元格 `{app_id,x,y,w,h,locked,z}`；最多 24 个应用。
+- 卡片可自由重叠：拖动、缩放或点击卡片把手会把卡片提到最前；卡片「层级」菜单可上调一层/下调一层；聚焦卡片后方向键逐格移动、Shift+方向键逐格调整大小。层叠顺序写入 `z` 随布局保存；自动排列仍可一键整理成不重叠的紧凑网格。
+- 工具栏「操作提示」汇总拖动、缩放、键盘微调、层级、重叠、锁定、添加移除与自动排列等操作；画布底部保留一行精简提示。
+- 拖拽/缩放、锁定、撤销；展示页可全屏并隐藏顶部工具栏，按 ESC 退出。
 - 布局保存带 CAS 版本，冲突提示并重载。
 - 管理员可在自己的 Board 放置任意应用；普通用户只能放自己可访问的应用。
 - 被应用 ACL 阻断的用户可在权限卡片发起访问申请（`app_access_requests`）；应用所有者与专家所有者都会收到通知，各自完成自己那一半（应用所有者授予 `view` / `edit_data` / `edit_structure` 协作者权限，专家所有者共享专家）。只有申请人同时能访问专家和应用后才会标记 `approved`，否则保持 `pending` 等待另一方；批准与 ACL 写入在单事务内完成，重复/并发批准只有一个赢家。
@@ -361,7 +366,7 @@ owner/admin 可以让 Agent 使用两组工具：
 | 维度 | 现状 | 判定 |
 |---|---|---|
 | 服务端持久化 | `miniapp_boards.layout_json` + CAS 版本，冲突提示并重载 | ✅ |
-| 布局操作 | 12 列网格、拖拽、缩放、锁定、撤销（历史 20 步）、自动排列 | ✅ |
+| 布局操作 | 12 列网格、自由重叠（`z` 层叠序，上调/下调一层）、拖拽、缩放、键盘逐格微调、锁定、撤销（历史 20 步）、自动排列 | ✅ |
 | 多板 | 板列表 + 图库（预览图、创建/改名/删除）+ 切换器 | ✅ |
 | 全屏展示 | `/apps/boards/{board_id}/view`，独立路由、懒加载、ESC 退出 | ✅ |
 | 单元格内容 | 仅渲染 MiniApp（复用 `MiniAppFrame`，继承能力位与桥） | ⚠️ 不能放标题/文本/分隔线/指标卡 |
@@ -449,7 +454,7 @@ MiniApp 从「只读消费外部系统」走到「以声明式契约调用外部
 
 **媒体与上传**：
 
-- **分片上传**：页面 `service(name).upload(file, {purpose})` 走「开始会话 → 逐块 PUT → 完成」三段式，单块 4 MB，上限 50 MB；分片临时落 `{tempdir}/octop-service-uploads/{upload_id}/`，宿主流式转给扩展，不整文件进内存。
+- **分片上传**：页面 `service(name).upload(file, {purpose})` 走「开始会话 → 逐块 PUT → 完成」三段式，单块 4 MB，上限 50 MB；会话与分片存控制面 DB（`light_app_upload_sessions` / `light_app_upload_chunks`，PG 按 `upload_id` advisory lock 串行追加），任一副本可续传/完成，宿主流式转给扩展，不整文件进内存。
 - **媒体代理**：`POST .../media-token` 换 30 分钟短时同源 URL，`GET`/`HEAD .../media/{asset_id}` 代理扩展的媒体流，保留 `Range` / `206` / `Content-Range`；该路径 **JWT 豁免**（凭短时 token，`src/octop/api/deps.py` 的媒体正则），避免把平台 JWT 交给页面。
 - **动态 CSP**：`media_paths` 声明的同源 media 前缀才会被 `media-src` 放行；未声明的媒体路径被 CSP 拦截。
 
@@ -643,7 +648,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `infra/apps/dataset.py` | `builtin.dataset` 只读契约、导出/导入 |
 | `infra/apps/limits.py` | 应用 LLM 与公开面限流 |
 | `infra/apps/wiring.py` | AppService / ingress / webhook 工厂 |
-| `infra/apps/assistant.py` | 只读数据助手（SSE、工具循环、图表、历史） |
+| `infra/apps/assistant.py` | 只读数据助手（SSE、工具循环、图表、成员/任务只读查询、历史） |
 | `infra/apps/generation.py` | 一次性文本生成 |
 | `infra/apps/charts.py` | 图表请求校验与后端聚合 |
 | `infra/apps/aggregate.py` | 服务端分组聚合（PII 列不可分组/度量） |
@@ -655,7 +660,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `infra/apps/templates.py` | 系统模板注册表 + Agent 模板信息 |
 | `infra/apps/preview.py` | 封面 SVG 校验 |
 | `infra/apps/sources.py` | 连接器只读工具调用 |
-| `infra/apps/upload_sessions.py` | 扩展服务分片上传会话（临时落盘、4 MB 分片） |
+| `infra/apps/upload_sessions.py` | 扩展服务分片上传会话（DB 存储、4 MB 分片、跨副本续传） |
 | `infra/apps/tasks.py` / `task_runner.py` / `task_types.py` | AI 任务：创建与授权、后台执行器（单车道 + 租约）、任务类型注册表 |
 | `infra/apps/members.py` | 成员、邀请、加入码、guest 生命周期 |
 | `infra/apps/access.py` | 授权内核（`Action` / `Decision` / `authorize()`） |
@@ -743,7 +748,7 @@ apps/<app_id>/
 
 行数据在 DB；工作区文件是 `app.html`、`assets/`、`preview.svg` 和 schema/manifest 镜像。v2 应用不再写空的 `data.csv`；只有 `storage_version=1` 的旧应用还保留 CSV，首次读写时懒迁移到 DB，迁移后的旧 CSV 不再列出（保留为回滚副本）。**备份/恢复归档的目录形状与工作区不同**：归档里是 `tables/<key>/schema.json` + `row_ids.json` + `data.csv`（嵌套目录）。远程后端（COS/S3/OSS/OBS/docker）通过 `BackendWorkspace` 读写，Octop 不直接拼路径。
 
-扩展服务的分片上传临时文件不进工作区：`{tempdir}/octop-service-uploads/{upload_id}/{meta.json,part.bin}`（`src/octop/infra/apps/upload_sessions.py`），单实例、临时落盘。
+扩展服务的分片上传数据不进工作区：会话元数据与分片存控制面 DB 的 `light_app_upload_sessions` / `light_app_upload_chunks`（`src/octop/infra/apps/upload_sessions.py`、`src/octop/infra/db/repos/upload_sessions.py`），TTL 1 小时、按 `upload_id` 事务锁串行追加，任一副本可续传或完成；完成后分片删除。
 
 ### 3.5 关键链路
 
@@ -806,7 +811,7 @@ POST /api/apps/{id}/assistant
   → acquire_app_llm()（并发/分钟限流）
   → AppAssistant.prepare()（解析 owner agent 模型、检查额度）
   → SSE: token / tool / chart / done / error
-  → app_tables / app_query_rows / app_chart（只读，PII 脱敏）
+  → app_tables / app_query_rows / app_chart / app_members / app_list_tasks / app_get_task（只读，PII 脱敏）
 
 POST /api/apps/{id}/generate
   → require_capability(ai.generate)
@@ -1004,7 +1009,7 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | 发布 | HTML 上一版回滚 | ✅ | `previous_html` |
 | 发布 | 分享卡片（OG / 首图 / `share.png`） | ✅ | `/p/{token}` 输出 OG/Twitter 元数据 + 宿主页可见首图；`share.png` 300×300；`public_base_url` 需对外可达的 HTTPS |
 | 发布 | 公开看板 | ⛔ | R2/P3 未实现 |
-| AI | 只读数据助手 | ✅ | 工具循环 + 图表 + SSE |
+| AI | 只读数据助手 | ✅ | 工具循环 + 图表 + SSE + 成员/任务只读工具 |
 | AI | 一次性文本生成 | ✅ | `ai.generate` + owner 额度 |
 | AI | 按应用选择模型 | ⛔ | 目前用 owning agent 默认模型 |
 | AI | 实时数据刷新 `data_version` 轮询 | ✅ | 宿主 5 秒轮询；`onDataChange` / `octop:data-changed` |
@@ -1260,7 +1265,7 @@ R2/R3 的共同地基（能力清单）已经就位：`external.fetch`、`extern
 | `miniapp-identity-access-plan.md` | v3 身份/访问设计（2026-11-21） | ✅ P0/P1/P2a 已实现（v48，PR-01~12） |
 | `miniapp-identity-implementation-plan.md` | P0–P2a 实施拆解 | ✅ PR-01~PR-12 已实现；PR-01~PR-10 已部署 |
 | `miniapp-product-plan.md` | 产品定位与路线图（2026-11-15，事实数据同步至 2026-11-24） | ◐ 定位与取舍是当前准绳；§3 的规模数字已对齐 v52，其余阶段表仍是撰写时快照 |
-| `miniapp-ai-native-plan.md` | AI-native 增强开发计划（2026-11-23 重排） | ◐ P0 / P1a / P1b / P2a / P2b-* 已落地（AI 任务、任务 UI、页面上传、查询下推、任务通知、审核参考应用）；预算预扣/结算（S1）、成本可观察性（S2）待做 |
+| `miniapp-ai-native-plan.md` | AI-native 增强开发计划（2026-11-23 重排） | ◐ P0 / P1a / P1b / P2a / P2b-* 已落地（AI 任务、任务 UI、页面上传、查询下推、任务通知、审核参考应用）；预算预扣/结算（S1，每日任务预算预扣已完成）、成本可观察性（S2）待做 |
 | `video-workbench-implementation-plan.md` | V1-B 视频审片工作台设计（2026-11-23） | ✅ 已实现（schema v52）：扩展写服务 + 幂等账本 + 两阶段确认 + 分片上传 + 媒体 Range 代理 + 动态 CSP + `video-workbench` 模板 |
 | `docs/architecture-overview.md` | 仍是 2026-11-08 旧数据（35 个工具、50 张表、v29） | ⬜ 待同步；以本文为准 |
 
@@ -1515,7 +1520,7 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 | 导入解析 | `src/octop/infra/apps/importer.py` |
 | 快速模式渲染 | `src/octop/infra/apps/viewgen.py` |
 | 模板 | `src/octop/infra/apps/templates.py`、`src/octop/infra/apps/system_templates/`（7 个系统模板） |
-| 扩展上传会话 | `src/octop/infra/apps/upload_sessions.py`（分片落盘 `{tempdir}/octop-service-uploads/`） |
+| 扩展上传会话 | `src/octop/infra/apps/upload_sessions.py`、`src/octop/infra/db/repos/upload_sessions.py`（DB 存储 `light_app_upload_sessions` / `light_app_upload_chunks`） |
 | AI 任务 | `src/octop/infra/apps/tasks.py`、`task_runner.py`、`task_types.py` |
 | 成员 / 邀请 / 加入码 | `src/octop/infra/apps/members.py` |
 | 封面 | `src/octop/infra/apps/preview.py` |

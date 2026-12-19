@@ -4,7 +4,7 @@ GET  /api/experts                  → bundled expert summaries
 GET  /api/experts/{id}             → template metadata + lazy ``file_contents``
 POST /api/agents/from-expert/{id}  → create agent from bundled expert
 
-GET  /api/experts/hub              → portal market cards (``?q=&scene=``)
+GET  /api/experts/hub              → portal market cards (``?q=&scene=&skillset=``)
 GET  /api/experts/hub/{slug}       → portal market detail + quick prompts
 POST /api/experts/hub/{slug}/install → create agent from market expert
 """
@@ -16,14 +16,15 @@ import logging
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from octop.api.common.agent import apply_agent_audience, require_agent_owner_row, user_owns_agent
 from octop.api.common.agent_runtime import AgentRuntimeFields, persisted_agent_settings
 from octop.api.common.validators import assert_user_backend_root_dirs
+from octop.api.common.workspace import workspace_write_guard
 from octop.api.deps import current_user, get_server
 from octop.infra.agents.experts.avatar import (
     avatar_etag,
@@ -74,6 +75,7 @@ from octop.infra.agents.experts.published_creation import (
 from octop.infra.agents.experts.skillhub_market import (
     SkillHubMarketError,
     SkillHubMarketErrorKind,
+    skillset_slugs,
 )
 from octop.infra.agents.experts.snapshot_store import (
     materialize_snapshot,
@@ -693,19 +695,20 @@ async def publish_agent_expert(
     if workspace is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
     welcome_zh, welcome_en = _publish_welcome_fields(body.welcome_message)
-    row = await publish_owned_agent_expert(
-        services=server.services,
-        registry=server.app_runtime.agent_registry,
-        user=user,
-        source=source,
-        workspace=workspace,
-        name=body.name,
-        description=body.description,
-        slug=body.slug,
-        welcome_message_zh=welcome_zh,
-        welcome_message_en=welcome_en,
-        quick_prompts=tuple(_quick_prompt_body_dict(p) for p in (body.quick_prompts or [])),
-    )
+    async with workspace_write_guard(server, agent_id):
+        row = await publish_owned_agent_expert(
+            services=server.services,
+            registry=server.app_runtime.agent_registry,
+            user=user,
+            source=source,
+            workspace=workspace,
+            name=body.name,
+            description=body.description,
+            slug=body.slug,
+            welcome_message_zh=welcome_zh,
+            welcome_message_en=welcome_en,
+            quick_prompts=tuple(_quick_prompt_body_dict(p) for p in (body.quick_prompts or [])),
+        )
     return _published_summary_dict(row, server)
 
 
@@ -737,19 +740,20 @@ async def refresh_published_expert(
             welcome_zh, welcome_en = _publish_welcome_fields(body.welcome_message)
         if body.quick_prompts is not None:
             quick_prompts = tuple(_quick_prompt_body_dict(p) for p in body.quick_prompts)
-    updated = await refresh_owned_published_expert(
-        services=server.services,
-        registry=server.app_runtime.agent_registry,
-        user=user,
-        expert_id=expert_id,
-        source=source,
-        workspace=workspace,
-        name=body.name if body is not None else None,
-        description=body.description if body is not None else None,
-        welcome_message_zh=welcome_zh,
-        welcome_message_en=welcome_en,
-        quick_prompts=quick_prompts,
-    )
+    async with workspace_write_guard(server, row.source_agent_id):
+        updated = await refresh_owned_published_expert(
+            services=server.services,
+            registry=server.app_runtime.agent_registry,
+            user=user,
+            expert_id=expert_id,
+            source=source,
+            workspace=workspace,
+            name=body.name if body is not None else None,
+            description=body.description if body is not None else None,
+            welcome_message_zh=welcome_zh,
+            welcome_message_en=welcome_en,
+            quick_prompts=quick_prompts,
+        )
     return _published_summary_dict(updated, server)
 
 
@@ -849,6 +853,16 @@ async def list_experts(
     return [_summary_dict(s) for s in catalog.list_summaries()]
 
 
+def _load_expert_hub(
+    q: str,
+    scene: str,
+    *,
+    skillset: bool,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    only_slugs = skillset_slugs() if skillset else None
+    return list_market_experts(q, scene, only_slugs=only_slugs)
+
+
 @router.get(
     "/experts/hub",
     response_model=ExpertHubListResponse,
@@ -857,11 +871,25 @@ async def list_experts(
 async def list_expert_hub(
     q: str = "",
     scene: str = "",
+    skillset: Annotated[
+        bool,
+        Query(
+            description=(
+                "When true, keep only cards whose slug exists as a SkillHub skillset. "
+                "The skill-package market sets this so every listed card can be imported."
+            ),
+        ),
+    ] = False,
     _: Any = Depends(current_user),
 ) -> dict[str, Any]:
     """List experts published on the octop.cloud market."""
     try:
-        portal_items, portal_scenes = await asyncio.to_thread(list_market_experts, q, scene)
+        portal_items, portal_scenes = await asyncio.to_thread(
+            _load_expert_hub,
+            q,
+            scene,
+            skillset=skillset,
+        )
         featured_ids = featured_expert_template_ids()
     except PortalMarketError as exc:
         logger.warning("remote expert market unavailable: %s", exc)
@@ -873,6 +901,9 @@ async def list_expert_hub(
             "expert market failed: upstream request failed",
             details={"reason": "upstream request failed"},
         ) from exc
+    except SkillHubMarketError as exc:
+        logger.warning("skillset catalog unavailable: %s", exc)
+        raise _map_skillhub_error(exc) from exc
     return {
         "items": [
             _portal_hub_item(item, include_content=False, featured_ids=featured_ids)

@@ -90,7 +90,7 @@ await backend.aupload_files([(soul_path, text.encode("utf-8"))])
 |------|------|
 | `MEMORY.md` | 长期记忆 |
 | `daily/YYYY-MM-DD.md` | 日记忆；读已走 backend，删除暂可保留本地 `unlink` |
-| `sessions/*.jsonl` | 对话历史兜底 |
+| `sessions/*.jsonl` | 对话历史兜底（HA 下禁用本地写入/回退，见 `docs/enterprise-ha.md` §8） |
 | octop-memory / checkpoint | 绑定 `workspace_dir`，非 backend 内容文件 |
 
 ### 3.3 不在范围
@@ -323,4 +323,11 @@ Harness 侧只认调用方传入的 ``workspace_dir``；Docker 默认把它镜�
 - Admin 启用 Docker 存储后端或点「测试可用性」时会自动拉取镜像
 - storage backend 浏览 API 支持 docker kind（`previewable` 时）；探测走 test id 沙箱
 - Admin「支持类型」页的 Docker 卡片可配置沙箱镜像；打开配置抽屉后可探测本机 Docker，并提供一键安装 / 复制脚本 / 安装提示词
+
+### CubeSandbox（`kind=cubesandbox`）
+
+- `bucket`：模板 ID
+- `config_json.sandbox_scope`：`agent`（默认，每个专家一个沙箱）或 `user`（同一所有者共用，身份是用户 ID）。保存时同步写入 `octop_scope`。`fixed` 只属于 Docker，Cube 会退回 `agent`
+- 启动专家时 Octop 覆盖 `octop_user` / `octop_agent`，并丢掉配置里的 `api_url`、`api_key`、`lock_dsn`
+- 连接只来自 Octop 进程环境：`CUBE_API_URL`（或 `E2B_API_URL`）、`CUBE_API_KEY`、托管锁 `OCTOP_CUBESANDBOX_LOCK_DSN`。可选工作区备份 `OCTOP_CUBE_WORKSPACE_BACKUP`。Cube 是远程服务，抽屉不检测本机环境
 

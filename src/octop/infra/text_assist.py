@@ -8,7 +8,12 @@ from typing import Any, Literal, get_args
 
 from octop.i18n import tr
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.utils.llm_text import strip_thinking
+from octop.infra.users.llm_metering import (
+    LlmMeteringContext,
+    metered_llm_call_async,
+    record_metered_response,
+)
+from octop.infra.utils.llm_text import ainvoke_access_text_with_message, strip_thinking
 from octop.infra.utils.locale import Locale, normalize_locale
 
 logger = logging.getLogger(__name__)
@@ -89,6 +94,7 @@ async def run_text_assist(
     context: dict[str, Any] | None = None,
     locale: str | Locale = "en",
     default_model: str | None = None,
+    metering: LlmMeteringContext | None = None,
 ) -> str:
     """Polish or generate short copy for a known assist kind.
 
@@ -116,17 +122,29 @@ async def run_text_assist(
 
     access = models.get(default_model)
     system, user = _prompt_pair(kind=kind, text=draft, name=name, locale=loc)
-    model_ref = getattr(access, "model_ref", "")
-    try:
-        result = await asyncio.wait_for(
-            access.ainvoke_text(user, system=system, timeout_s=_TIMEOUT_SECONDS),
-            timeout=_TIMEOUT_SECONDS,
+    model_ref = str(getattr(access, "model_ref", "") or "")
+    async with metered_llm_call_async(metering) as reservation:
+        try:
+            result, raw_message = await asyncio.wait_for(
+                ainvoke_access_text_with_message(
+                    access,
+                    user,
+                    system=system,
+                    timeout_s=_TIMEOUT_SECONDS,
+                ),
+                timeout=_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            raise OctopError(ErrorCode.INTERNAL_ERROR, "text assist timed out") from None
+        except Exception:
+            logger.exception("text assist failed kind=%s model=%s", kind, model_ref)
+            raise OctopError(ErrorCode.INTERNAL_ERROR, "text assist failed") from None
+        record_metered_response(
+            metering,
+            raw_message,
+            model_ref=model_ref or None,
+            reservation_id=reservation.reservation_id if reservation else None,
         )
-    except TimeoutError:
-        raise OctopError(ErrorCode.INTERNAL_ERROR, "text assist timed out") from None
-    except Exception:
-        logger.exception("text assist failed kind=%s model=%s", kind, model_ref)
-        raise OctopError(ErrorCode.INTERNAL_ERROR, "text assist failed") from None
 
     polished = strip_thinking(result or "").strip()
     if not polished:
@@ -134,4 +152,48 @@ async def run_text_assist(
     return polished
 
 
-__all__ = ["ASSIST_KINDS", "AssistKind", "require_host_models", "run_text_assist"]
+def resolve_assist_model_for_user(
+    agent_manager: Any,
+    *,
+    user_id: int,
+    requested_model: str | None,
+) -> str | None:
+    """Enforce user-group grants for one-shot host text-assist calls."""
+    if agent_manager is None:
+        raise OctopError(ErrorCode.FORBIDDEN, "no authorized and available model for this user")
+    raw = (requested_model or "").strip()
+    if raw and raw.lower() != "auto":
+        assert_allowed = getattr(agent_manager, "_assert_model_ref", None)
+        if callable(assert_allowed):
+            assert_allowed(user_id, raw)
+        providers = getattr(agent_manager, "providers", None)
+        is_usable = getattr(providers, "is_model_ref_usable", None)
+        if callable(is_usable) and is_usable(raw) is False:
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                f"model {raw!r} is disabled or unavailable",
+            )
+        return raw
+    resolve_fallback = getattr(agent_manager, "resolve_fallback_model_ref", None)
+    if callable(resolve_fallback):
+        try:
+            fallback = resolve_fallback(user_id=user_id)
+        except TypeError:
+            fallback = resolve_fallback()
+        if isinstance(fallback, str) and fallback.strip():
+            return fallback.strip()
+        if fallback is None:
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "no authorized and available model for this user",
+            )
+    return None
+
+
+__all__ = [
+    "ASSIST_KINDS",
+    "AssistKind",
+    "require_host_models",
+    "resolve_assist_model_for_user",
+    "run_text_assist",
+]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import inspect
 import logging
 import random
 import uuid
@@ -17,6 +18,11 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.date import DateTrigger
 
 from octop.i18n import tr
+from octop.infra.connectors.cli_state import (
+    CliStateStore,
+    attach_cli_state,
+    binding_for_creds,
+)
 from octop.infra.connectors.crypto import decrypt_credentials
 from octop.infra.connectors.gateway.adapters.agently_cli import read_auth_status
 from octop.infra.connectors.gateway.agently_watch import AgentlyWatchManager
@@ -64,6 +70,7 @@ class CronCreateSpec:
     model: str | None = None
     task_type: str = "agent"
     mcp_servers: list[str] = field(default_factory=list)
+    knowledge_base_ids: list[str] = field(default_factory=list)
     allow_all: bool = False
     script_lang: str | None = None
     script_source: str | None = None
@@ -123,8 +130,9 @@ class CronManager:
         :meth:`schedule_system_job` are left in place.
         """
         async with self._lock:
-            await self._mail_watch.close()
             self._scheduled_spec.clear()
+            cancelled = self._mail_watch.detach_all()
+        await self._mail_watch.wait_cancelled(cancelled)
         await self.reconcile_user_jobs()
         logger.info("CronManager reloaded from DB")
 
@@ -141,7 +149,18 @@ class CronManager:
             logger.info("CronManager shut down")
 
     async def reconcile_user_jobs(self) -> None:
-        """Match local schedules to enabled rows. Execution itself still claims a lease."""
+        """Match local schedules to enabled rows. Execution itself still claims a lease.
+
+        Every registry mutation (APScheduler + mail-watch detach/subscribe) runs
+        inside ``self._lock`` so a concurrent ``create``/``resume`` can never be
+        wiped by a late ``unsubscribe``. Only the wait for already-cancelled
+        listener tasks happens after the lock is released.
+        """
+        run_repo = getattr(self._repos, "cron_run_repo", None)
+        finish_orphaned = getattr(run_repo, "finish_orphaned", None)
+        if callable(finish_orphaned):
+            finish_orphaned()
+        cancelled: list[asyncio.Task[None]] = []
         async with self._lock:
             rows = self._repos.cron_repo.list_all(include_disabled=False)
             wanted = {row.cron_id: row for row in rows}
@@ -151,18 +170,21 @@ class CronManager:
                     continue
                 if job_id not in wanted:
                     self._scheduled_spec.pop(job_id, None)
-                    await self._mail_watch.unsubscribe(job_id)
                     self._scheduler.remove_job(job_id)
+                    cancelled.extend(self._mail_watch.detach(job_id))
             for cron_id in list(self._scheduled_spec):
                 if cron_id not in wanted and cron_id not in self._system_job_ids:
-                    await self._unschedule(cron_id)
+                    self._unschedule_local(cron_id)
+                    cancelled.extend(self._mail_watch.detach(cron_id))
             for row in rows:
                 if self._scheduled_spec.get(
                     row.cron_id
                 ) == row.trigger and self._schedule_is_attached(row):
                     continue
-                await self._unschedule(row.cron_id)
+                self._unschedule_local(row.cron_id)
+                cancelled.extend(self._mail_watch.detach(row.cron_id))
                 self._schedule(row)
+        await self._mail_watch.wait_cancelled(cancelled)
 
     async def _reconcile_loop(self) -> None:
         while True:
@@ -214,6 +236,9 @@ class CronManager:
                 model=None if task.task_type == "script" else ((spec.model or "").strip() or None),
                 task_type=task.task_type,
                 mcp_servers=list(spec.mcp_servers or []) if task.task_type != "script" else [],
+                knowledge_base_ids=(
+                    list(spec.knowledge_base_ids or []) if task.task_type != "script" else []
+                ),
                 allow_all=task.allow_all,
                 script_lang=task.script_lang,
                 script_source=task.script_source,
@@ -268,12 +293,14 @@ class CronManager:
         task_type: str | None = None,
         model: str | None | object = UNSET,
         mcp_servers: list[str] | None | object = UNSET,
+        knowledge_base_ids: list[str] | None | object = UNSET,
         allow_all: bool | object = UNSET,
         script_lang: str | None | object = UNSET,
         script_source: str | None | object = UNSET,
         script_path: str | None | object = UNSET,
     ) -> CronJobRow:
         enabled_bool: bool | None = bool(enabled) if enabled is not None else None
+        cancelled: list[asyncio.Task[None]] = []
         async with self._lock:
             existing = self._repos.cron_repo.get(cron_id)
             if existing is None:
@@ -341,12 +368,20 @@ class CronManager:
                 if task.task_type == "script":
                     repo_kwargs["model"] = None
                     repo_kwargs["mcp_servers"] = []
+                    repo_kwargs["knowledge_base_ids"] = []
             if (
                 mcp_servers is not UNSET
                 and repo_kwargs.get("task_type", existing.task_type) != "script"
             ):
                 repo_kwargs["mcp_servers"] = (
                     list(mcp_servers) if isinstance(mcp_servers, list) else []
+                )
+            if (
+                knowledge_base_ids is not UNSET
+                and repo_kwargs.get("task_type", existing.task_type) != "script"
+            ):
+                repo_kwargs["knowledge_base_ids"] = (
+                    list(knowledge_base_ids) if isinstance(knowledge_base_ids, list) else []
                 )
             if model is not UNSET and repo_kwargs.get("task_type", existing.task_type) != "script":
                 raw = model if isinstance(model, str) else None
@@ -370,20 +405,27 @@ class CronManager:
             row = self._repos.cron_repo.get(cron_id)
             if row is None:
                 raise OctopError(ErrorCode.NOT_FOUND, f"cron job {cron_id!r} not found")
-            if self._schedule_needs_rebuild(
+            needs_rebuild = self._schedule_needs_rebuild(
                 existing,
                 row,
                 trigger_changed=trigger_changed,
                 enabled_changed=enabled_changed,
-            ):
-                await self._unschedule(cron_id)
+            )
+            if needs_rebuild:
+                self._unschedule_local(cron_id)
+                cancelled = self._mail_watch.detach(cron_id)
                 if row.enabled:
                     self._schedule(row)
-                    row = self._repos.cron_repo.get(cron_id)
-                    if row is None:
+                    refreshed = self._repos.cron_repo.get(cron_id)
+                    if refreshed is None:
                         raise OctopError(ErrorCode.NOT_FOUND, f"cron job {cron_id!r} not found")
-            logger.info("CronJob %s updated", cron_id)
-            return row
+                    row = refreshed
+
+        # Only the wait for already-cancelled listener tasks leaves the lock, so
+        # a cancellation here can no longer strand the job unscheduled.
+        await self._mail_watch.wait_cancelled(cancelled)
+        logger.info("CronJob %s updated", cron_id)
+        return row
 
     def _schedule_needs_rebuild(
         self,
@@ -412,10 +454,12 @@ class CronManager:
 
     async def delete(self, cron_id: str) -> None:
         async with self._lock:
-            await self._unschedule(cron_id)
+            self._unschedule_local(cron_id)
+            cancelled = self._mail_watch.detach(cron_id)
             self._repos.cron_repo.delete(cron_id)
             self._repos.audit_repo.write(actor=ACTOR_SYSTEM, action="cron.delete", target=cron_id)
-            logger.info("CronJob %s deleted", cron_id)
+        await self._mail_watch.wait_cancelled(cancelled)
+        logger.info("CronJob %s deleted", cron_id)
 
     async def run_now(self, cron_id: str, *, wait: bool = False) -> None:
         """Trigger a run; embedded callers wait for bookkeeping and receive failures."""
@@ -435,6 +479,7 @@ class CronManager:
         raise_on_error: bool = False,
         force: bool = False,
     ) -> None:
+        previous = self._repos.cron_repo.get(cron_id)
         claimed = self._repos.cron_repo.claim_run(
             cron_id,
             owner=self._instance_id,
@@ -449,16 +494,32 @@ class CronManager:
                 )
             logger.info("CronJob %s skipped; another instance holds the run lease", cron_id)
             return
+        self._record_lease_takeover(previous)
         try:
             await self._execute_claimed(claimed, raise_on_error=raise_on_error)
         finally:
             await self._finish_one_shot(cron_id)
+
+    def _record_lease_takeover(self, previous: Any | None) -> None:
+        previous_owner = getattr(previous, "run_lease_owner", None)
+        if previous_owner and previous_owner != self._instance_id:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("cron_lease_takeover_total")
 
     async def _execute_claimed(self, row: Any, *, raise_on_error: bool) -> None:
         token = str(row.run_lease_token or "")
         if not token:
             return
         stop = asyncio.Event()
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        lost = {"counted": False}
+
+        def _mark_lost() -> None:
+            if not lost["counted"]:
+                lost["counted"] = True
+                METRICS.inc("cron_lease_lost_total")
 
         async def _renew() -> None:
             while True:
@@ -466,12 +527,23 @@ class CronManager:
                     await asyncio.wait_for(stop.wait(), timeout=RENEW_SECONDS)
                     return
                 except TimeoutError:
-                    if self._repos.cron_repo.renew_run_lease(
-                        row.cron_id,
-                        token=token,
-                        lease_seconds=LEASE_SECONDS,
-                    ):
+                    try:
+                        renewed = self._repos.cron_repo.renew_run_lease(
+                            row.cron_id,
+                            token=token,
+                            lease_seconds=LEASE_SECONDS,
+                        )
+                    except Exception:
+                        METRICS.inc("lease_renewal_failures_total")
+                        logger.warning(
+                            "CronJob %s run lease renewal failed",
+                            row.cron_id,
+                            exc_info=True,
+                        )
                         continue
+                    if renewed:
+                        continue
+                    _mark_lost()
                     self._repos.cron_repo.release_run_lease(row.cron_id, token=token)
                     return
 
@@ -492,6 +564,7 @@ class CronManager:
                 run_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await run_task
+                _mark_lost()
                 logger.warning("CronJob %s lost its run lease", row.cron_id)
                 if raise_on_error:
                     raise OctopError(
@@ -500,7 +573,9 @@ class CronManager:
                     )
                 return
             stop.set()
-            await run_task
+            completed = await run_task
+            if completed is False:
+                _mark_lost()
         finally:
             # The run lives on its own task so the lease can be renewed beside it.
             # Cancelling the caller (CLI ``run-now --wait``) must cancel that run
@@ -532,6 +607,7 @@ class CronManager:
             delivery_service=self._delivery_service,
             cron_repo=self._repos.cron_repo,
             audit_repo=self._repos.audit_repo,
+            timezone=self._timezone,
         )
 
     def _on_job_missed(self, event: JobEvent) -> None:
@@ -566,6 +642,7 @@ class CronManager:
             assert source is not None
             assert source.credential_blob is not None
             creds = decrypt_credentials(self._repos.secret_repo, source.credential_blob)
+            self._attach_mail_state(source, creds)
 
             async def on_mail(message_id: str) -> None:
                 await self._run_mail_event(row.cron_id, message_id)
@@ -605,20 +682,43 @@ class CronManager:
         )
         self._scheduled_spec[row.cron_id] = row.trigger
 
-    async def _unschedule(self, cron_id: str) -> None:
+    def _unschedule_local(self, cron_id: str) -> None:
         self._scheduled_spec.pop(cron_id, None)
-        await self._mail_watch.unsubscribe(cron_id)
         if self._scheduler.get_job(cron_id):
             self._scheduler.remove_job(cron_id)
+
+    async def _unschedule(self, cron_id: str) -> None:
+        self._unschedule_local(cron_id)
+        await self._mail_watch.unsubscribe(cron_id)
+
+    def _attach_mail_state(self, source: ConnectorRow, creds: dict[str, Any]) -> None:
+        repo = getattr(self._repos, "connector_cli_state_repo", None)
+        if repo is None:
+            return
+        store = CliStateStore(repo=repo, secret_repo=self._repos.secret_repo)
+        attach_cli_state(
+            creds,
+            kind="agently-cli",
+            store=store,
+            instance_id=source.instance_id,
+            owner_user_id=source.user_id,
+        )
 
     def _mailbox_authorized(self, source: ConnectorRow) -> bool:
         if source.credential_blob is None:
             return False
         creds = decrypt_credentials(self._repos.secret_repo, source.credential_blob)
+        self._attach_mail_state(source, creds)
+        binding = binding_for_creds(creds)
+        if binding is not None:
+            binding.materialize()
         try:
             data = read_auth_status({**creds, "instance_id": source.instance_id})
         except (OSError, ValueError):
             return False
+        finally:
+            if binding is not None:
+                binding.commit()
         return data.get("logged_in") is True and data.get("token_status") != "expired"
 
     def _mail_source(self, spec: str, user_id: int) -> ConnectorRow | None:
@@ -662,6 +762,7 @@ class CronManager:
         )
         # The mailbox stream is broadcast. Claiming here keeps a single delivery
         # even when every instance is watching the same mailbox.
+        previous = self._repos.cron_repo.get(cron_id)
         claimed = self._repos.cron_repo.claim_run(
             cron_id,
             owner=self._instance_id,
@@ -670,6 +771,7 @@ class CronManager:
         if claimed is None:
             logger.info("CronJob %s mail event skipped; run lease held elsewhere", cron_id)
             return
+        self._record_lease_takeover(previous)
         event_row = replace(
             claimed,
             prompt=prompt,
@@ -680,13 +782,15 @@ class CronManager:
     async def reload_mail_watches(self) -> None:
         """Rebuild every mailbox watch after a full cron reload."""
         async with self._lock:
-            await self._mail_watch.close()
+            cancelled = self._mail_watch.detach_all()
             for row in self._repos.cron_repo.list_all(include_disabled=False):
                 if row.trigger.startswith("agently:"):
                     self._schedule(row)
+        await self._mail_watch.wait_cancelled(cancelled)
 
     async def sync_mail_watch(self, instance_id: str) -> None:
         """Start or stop watches for one mailbox without touching others."""
+        cancelled: list[asyncio.Task[None]] = []
         async with self._lock:
             source = self._repos.connector_repo.get(instance_id)
             available = (
@@ -697,16 +801,19 @@ class CronManager:
                 and self._mailbox_authorized(source)
             )
             if not available:
-                await self._mail_watch.stop_instance(instance_id)
-                return
-            for row in self._repos.cron_repo.list_all(include_disabled=False):
-                if row.trigger == f"agently:{instance_id}" and not self._mail_watch.has_job(
-                    row.cron_id
-                ):
-                    self._schedule(row)
+                cancelled = self._mail_watch.detach_instance(instance_id)
+            else:
+                for row in self._repos.cron_repo.list_all(include_disabled=False):
+                    if row.trigger == f"agently:{instance_id}" and not self._mail_watch.has_job(
+                        row.cron_id
+                    ):
+                        self._schedule(row)
+        await self._mail_watch.wait_cancelled(cancelled)
 
     async def stop_mail_watch(self, instance_id: str) -> None:
-        await self._mail_watch.stop_instance(instance_id)
+        async with self._lock:
+            cancelled = self._mail_watch.detach_instance(instance_id)
+        await self._mail_watch.wait_cancelled(cancelled)
 
     async def resume_mail_watch(self, instance_id: str) -> None:
         await self.sync_mail_watch(instance_id)
@@ -765,16 +872,72 @@ class CronManager:
             channel_chat_type=chat_type,
         )
 
+    def _system_job_period_seconds(self, trigger: Any) -> int:
+        """Best-effort period between consecutive firings for slot dedupe."""
+        try:
+            now = dt.datetime.now(ZoneInfo(self._timezone))
+            first = trigger.get_next_fire_time(None, now)
+            if first is not None:
+                second = trigger.get_next_fire_time(first, first + dt.timedelta(seconds=1))
+                if second is not None:
+                    return max(60, int((second - first).total_seconds()))
+        except Exception:
+            logger.warning("could not derive system job period; using 60s", exc_info=True)
+        return 60
+
+    def _wrap_system_job(self, job_id: str, period_seconds: int, func: Any) -> Any:
+        from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+        def claim() -> bool:
+            db = getattr(self._repos, "db", None)
+            if db is None:
+                return True
+            try:
+                return HaStateRepo(db).claim_system_job(job_id, period_seconds=period_seconds)
+            except Exception:
+                logger.exception("system job %s slot claim failed", job_id)
+                return False
+
+        if inspect.iscoroutinefunction(func):
+
+            async def _run_async(*args: Any, **kwargs: Any) -> Any:
+                if not await asyncio.to_thread(claim):
+                    logger.info("system job %s skipped: slot owned elsewhere", job_id)
+                    return None
+                return await func(*args, **kwargs)
+
+            return _run_async
+
+        def _run_sync(*args: Any, **kwargs: Any) -> Any:
+            if not claim():
+                logger.info("system job %s skipped: slot owned elsewhere", job_id)
+                return None
+            result = func(*args, **kwargs)
+            if inspect.isawaitable(result):
+
+                async def _await() -> Any:
+                    return await result
+
+                return asyncio.create_task(_await())
+            return result
+
+        return _run_sync
+
     def schedule_system_job(self, job_id: str, *, trigger: str, func: Any) -> None:
-        """Register a process-level job that is not stored in the cron DB."""
+        """Register a process-level job that is not stored in the cron DB.
+
+        Each firing claims a DB slot (``system_job_runs``) keyed by ``job_id``
+        so concurrently firing replicas run the job once per period.
+        """
         built = build_trigger(trigger, timezone=self._timezone)
         if isinstance(built, AgentlyMailTrigger):
             raise OctopError(
                 ErrorCode.CRON_TRIGGER_INVALID, "system jobs cannot use Agent Mail triggers"
             )
+        period = self._system_job_period_seconds(built)
         self._system_job_ids.add(job_id)
         self._scheduler.add_job(
-            func,
+            self._wrap_system_job(job_id, period, func),
             trigger=built,
             id=job_id,
             replace_existing=True,

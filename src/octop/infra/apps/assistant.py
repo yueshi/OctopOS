@@ -20,27 +20,40 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
-from typing import Annotated, Any
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Annotated, Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from pydantic import Field
 
 from octop.i18n import tr
+from octop.infra.apps.access import ROLE_OWNER
 from octop.infra.apps.charts import build_chart_spec
 from octop.infra.apps.model_access import AppModelSource, resolve_app_model
 from octop.infra.apps.models import MAIN_TABLE_KEY, MAX_ROW_READ
 from octop.infra.apps.service import AppRecord, AppService
+from octop.infra.apps.task_types import get_task_type
 from octop.infra.db.repos.apps import (
     ASSISTANT_ROLE_ASSISTANT,
     ASSISTANT_ROLE_USER,
     LightAppRepo,
 )
+from octop.infra.db.repos.token_quota import TokenQuotaRepo
 from octop.infra.errors import OctopError
 from octop.infra.users.resource_policy import assert_token_quota_available
+from octop.infra.users.token_quota import (
+    release_token_quota,
+    reservation_heartbeat,
+    reserve_token_quota,
+)
 from octop.infra.utils.llm_text import llm_text_and_thinking
 from octop.infra.utils.locale import Locale
+
+if TYPE_CHECKING:
+    from octop.infra.apps.members import AppMemberService
+    from octop.infra.apps.tasks import AppTaskService
+    from octop.infra.db.repos.app_tasks import AppTaskRow
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +69,10 @@ MAX_THINKING_CHARS = 8000
 MAX_TOOL_RESULT_CHARS = 4000
 MAX_PROCESS_STEPS = 40
 """Persisted process caps: a runaway loop must not bloat one history row."""
+
+MAX_TASK_LIST_LIMIT = 50
+MAX_TASK_ERROR_CHARS = 500
+MAX_TASK_RESULT_STRING_CHARS = 2000
 
 # Chart specs are render-only metadata. They ride in the answer text behind an
 # HTML comment so old databases need no schema migration; history strips them
@@ -153,6 +170,38 @@ def _tool_status(result: str) -> str:
     return "ok"
 
 
+def _clip_value(value: Any, limit: int = MAX_TASK_RESULT_STRING_CHARS) -> Any:
+    """Clip long strings inside task input/result payloads before showing them."""
+    if isinstance(value, str):
+        return _clip_text(value, limit)
+    if isinstance(value, list):
+        return [_clip_value(item, limit) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _clip_value(item, limit) for key, item in value.items()}
+    return value
+
+
+def _task_view(task: AppTaskRow, *, detail: bool) -> dict[str, Any]:
+    spec = get_task_type(task.task_type)
+    view: dict[str, Any] = {
+        "task_id": task.task_id,
+        "task_type": task.task_type,
+        "label": spec.label if spec is not None else task.task_type,
+        "table": task.table_key,
+        "row_id": task.row_id,
+        "status": task.status,
+        "actor_user_id": task.actor_user_id,
+        "error": _clip_text(task.error, MAX_TASK_ERROR_CHARS) if task.error else "",
+        "created_at": task.created_at,
+        "started_at": task.started_at,
+        "finished_at": task.finished_at,
+    }
+    if detail:
+        view["input"] = _clip_value(task.input)
+        view["result"] = _clip_value(task.result) if task.result is not None else None
+    return view
+
+
 def _thinking_step(text: str) -> dict[str, Any]:
     return {"kind": "thinking", "text": _clip_text(text.strip(), MAX_THINKING_CHARS)}
 
@@ -210,12 +259,18 @@ class AppAssistant:
         agents: AppModelSource,
         usage_repo: Any | None = None,
         policy_repo: Any | None = None,
+        token_quota_repo: TokenQuotaRepo | None = None,
+        member_service: AppMemberService | None = None,
+        task_service: AppTaskService | None = None,
     ) -> None:
         self._service = service
         self._app_repo = app_repo
         self._agents = agents
         self._usage_repo = usage_repo
         self._policy_repo = policy_repo
+        self._token_quota_repo = token_quota_repo
+        self._member_service = member_service
+        self._task_service = task_service
 
     def _check_owner_quota(self, row: AppRecord) -> None:
         """助手同样按创建者计费与限额（会话历史仍按调用者分区）。"""
@@ -272,161 +327,178 @@ class AppAssistant:
     async def stream(self, prepared: PreparedAsk) -> AsyncIterator[dict[str, Any]]:
         """Yield thinking / tool_start / tool_end / token / chart / done / error."""
         row, user_id, question = prepared.row, prepared.user_id, prepared.question
+        reservation = None
         try:
             self._check_owner_quota(row)
-            messages = await self._messages_for(row, user_id, question, prepared.locale)
-            charts: list[dict[str, Any]] = []
-            process: list[dict[str, Any]] = []
-            bound = prepared.llm.bind_tools(
-                self._build_tools(row, user_id, charts, prepared.locale)
+            reservation = await reserve_token_quota(
+                self._token_quota_repo,
+                user_id=row.owner_user_id,
+                source="app_assistant",
             )
+            async with reservation_heartbeat(
+                self._token_quota_repo,
+                reservation.reservation_id if reservation else None,
+            ):
+                messages = await self._messages_for(row, user_id, question, prepared.locale)
+                charts: list[dict[str, Any]] = []
+                process: list[dict[str, Any]] = []
+                bound = prepared.llm.bind_tools(
+                    self._build_tools(row, user_id, charts, prepared.locale)
+                )
 
-            def add_process(step: dict[str, Any]) -> dict[str, Any] | None:
-                if len(process) >= MAX_PROCESS_STEPS:
-                    return None
-                process.append(step)
-                return step
+                def add_process(step: dict[str, Any]) -> dict[str, Any] | None:
+                    if len(process) >= MAX_PROCESS_STEPS:
+                        return None
+                    process.append(step)
+                    return step
 
-            usage_in = usage_out = 0
-            answer = ""
-            citations: list[dict[str, str]] = []
-            for rounds in range(1, MAX_ASSISTANT_ROUNDS + 1):
-                # Buffer the whole model turn: tool-call rounds often carry a
-                # short preamble that must not leak into the answer or history.
-                result = await bound.ainvoke(messages)
-                usage = getattr(result, "usage_metadata", None) or {}
-                usage_in += int(usage.get("input_tokens") or 0)
-                usage_out += int(usage.get("output_tokens") or 0)
-                text, thinking = llm_text_and_thinking(result)
-                text = text[:MAX_ANSWER_LEN]
-                if thinking:
-                    thinking_step = add_process(_thinking_step(thinking))
-                    if thinking_step is not None:
-                        yield {"type": "thinking", "text": thinking_step["text"]}
-                tool_calls = list(getattr(result, "tool_calls", None) or [])
-                if not tool_calls:
-                    answer = text
-                    for piece in _slices(text):
-                        yield {"type": "token", "text": piece}
-                    yield {
-                        "type": "done",
-                        "rounds": rounds,
-                        "input_tokens": usage_in,
-                        "output_tokens": usage_out,
-                        "citations": citations,
-                        "charts": charts,
-                    }
-                    break
-                if text:
-                    yield {"type": "token", "text": text}
-                messages.append(result)
-                for call in tool_calls:
-                    call_id = str(call.get("id") or "")
-                    tool_name = str(call.get("name") or "")
-                    raw_args = call.get("args")
-                    arguments = dict(raw_args) if isinstance(raw_args, dict) else {}
-                    yield {
-                        "type": "tool_start",
-                        "call_id": call_id,
-                        "name": tool_name,
-                        "arguments": arguments,
-                    }
-                    chart_start = len(charts)
-                    tool_result = await self._run_tool(row, user_id, call, charts, prepared.locale)
-                    status = _tool_status(tool_result)
-                    tool_step = add_process(
-                        _tool_step(
-                            call_id=call_id,
-                            name=tool_name,
-                            arguments=arguments,
-                            result=tool_result,
-                            status=status,
+                usage_in = usage_out = 0
+                answer = ""
+                citations: list[dict[str, str]] = []
+                for rounds in range(1, MAX_ASSISTANT_ROUNDS + 1):
+                    # Buffer the whole model turn: tool-call rounds often carry a
+                    # short preamble that must not leak into the answer or history.
+                    result = await bound.ainvoke(messages)
+                    usage = getattr(result, "usage_metadata", None) or {}
+                    usage_in += int(usage.get("input_tokens") or 0)
+                    usage_out += int(usage.get("output_tokens") or 0)
+                    text, thinking = llm_text_and_thinking(result)
+                    text = text[:MAX_ANSWER_LEN]
+                    if thinking:
+                        thinking_step = add_process(_thinking_step(thinking))
+                        if thinking_step is not None:
+                            yield {"type": "thinking", "text": thinking_step["text"]}
+                    tool_calls = list(getattr(result, "tool_calls", None) or [])
+                    if not tool_calls:
+                        answer = text
+                        for piece in _slices(text):
+                            yield {"type": "token", "text": piece}
+                        yield {
+                            "type": "done",
+                            "rounds": rounds,
+                            "input_tokens": usage_in,
+                            "output_tokens": usage_out,
+                            "citations": citations,
+                            "charts": charts,
+                        }
+                        break
+                    if text:
+                        yield {"type": "token", "text": text}
+                    messages.append(result)
+                    for call in tool_calls:
+                        call_id = str(call.get("id") or "")
+                        tool_name = str(call.get("name") or "")
+                        raw_args = call.get("args")
+                        arguments = dict(raw_args) if isinstance(raw_args, dict) else {}
+                        yield {
+                            "type": "tool_start",
+                            "call_id": call_id,
+                            "name": tool_name,
+                            "arguments": arguments,
+                        }
+                        chart_start = len(charts)
+                        tool_result = await self._run_tool(
+                            row, user_id, call, charts, prepared.locale
                         )
-                    )
-                    yield {
-                        "type": "tool_end",
-                        "call_id": call_id,
-                        "name": tool_name,
-                        "result": (
-                            tool_step["result"]
-                            if tool_step is not None
-                            else _clip_text(tool_result, MAX_TOOL_RESULT_CHARS)
-                        ),
-                        "status": status,
-                    }
-                    # Emit each new chart as soon as its tool call completes.
-                    for chart in charts[chart_start:]:
-                        yield {"type": "chart", "chart": chart}
-                    if tool_name == "app_query_rows":
-                        try:
-                            payload = json.loads(tool_result)
-                        except ValueError:
-                            payload = {}
-                        if isinstance(payload, dict):
-                            table = str(payload.get("table") or MAIN_TABLE_KEY)
-                            for meta in payload.get("row_meta") or []:
-                                if not isinstance(meta, dict):
-                                    continue
-                                row_id = str(meta.get("row_id") or "")
-                                if row_id and all(item["row_id"] != row_id for item in citations):
-                                    citations.append({"table": table, "row_id": row_id})
-                    messages.append(ToolMessage(content=tool_result, tool_call_id=call_id))
-            else:
-                # Tool budget exhausted. Ask for a final answer with tools
-                # unbound instead of discarding the data/charts already
-                # gathered; a hard error was the old, unhelpful behavior.
-                answer, final_thinking, final_in, final_out = await self._finalize_answer(
-                    prepared.llm, messages, prepared.locale
-                )
-                usage_in += final_in
-                usage_out += final_out
-                if final_thinking:
-                    thinking_step = add_process(_thinking_step(final_thinking))
-                    if thinking_step is not None:
-                        yield {"type": "thinking", "text": thinking_step["text"]}
-                if not answer and charts:
-                    answer = tr(
-                        "light_apps.assistant_round_limit_partial",
-                        prepared.locale,
-                    )
-                if answer:
-                    for piece in _slices(answer):
-                        yield {"type": "token", "text": piece}
-                    yield {
-                        "type": "done",
-                        "rounds": MAX_ASSISTANT_ROUNDS,
-                        "input_tokens": usage_in,
-                        "output_tokens": usage_out,
-                        "citations": citations,
-                        "charts": charts,
-                    }
+                        status = _tool_status(tool_result)
+                        tool_step = add_process(
+                            _tool_step(
+                                call_id=call_id,
+                                name=tool_name,
+                                arguments=arguments,
+                                result=tool_result,
+                                status=status,
+                            )
+                        )
+                        yield {
+                            "type": "tool_end",
+                            "call_id": call_id,
+                            "name": tool_name,
+                            "result": (
+                                tool_step["result"]
+                                if tool_step is not None
+                                else _clip_text(tool_result, MAX_TOOL_RESULT_CHARS)
+                            ),
+                            "status": status,
+                        }
+                        # Emit each new chart as soon as its tool call completes.
+                        for chart in charts[chart_start:]:
+                            yield {"type": "chart", "chart": chart}
+                        if tool_name == "app_query_rows":
+                            try:
+                                payload = json.loads(tool_result)
+                            except ValueError:
+                                payload = {}
+                            if isinstance(payload, dict):
+                                table = str(payload.get("table") or MAIN_TABLE_KEY)
+                                for meta in payload.get("row_meta") or []:
+                                    if not isinstance(meta, dict):
+                                        continue
+                                    row_id = str(meta.get("row_id") or "")
+                                    if row_id and all(
+                                        item["row_id"] != row_id for item in citations
+                                    ):
+                                        citations.append({"table": table, "row_id": row_id})
+                        messages.append(ToolMessage(content=tool_result, tool_call_id=call_id))
                 else:
-                    yield {
-                        "type": "error",
-                        "message": tr(
-                            "light_apps.assistant_round_limit",
+                    # Tool budget exhausted. Ask for a final answer with tools
+                    # unbound instead of discarding the data/charts already
+                    # gathered; a hard error was the old, unhelpful behavior.
+                    answer, final_thinking, final_in, final_out = await self._finalize_answer(
+                        prepared.llm, messages, prepared.locale
+                    )
+                    usage_in += final_in
+                    usage_out += final_out
+                    if final_thinking:
+                        thinking_step = add_process(_thinking_step(final_thinking))
+                        if thinking_step is not None:
+                            yield {"type": "thinking", "text": thinking_step["text"]}
+                    if not answer and charts:
+                        answer = tr(
+                            "light_apps.assistant_round_limit_partial",
                             prepared.locale,
-                        ),
-                    }
-                    return
-            if answer or charts:
-                self._record(
-                    row,
-                    user_id,
-                    question,
-                    answer,
-                    prepared.model_ref,
-                    input_tokens=usage_in,
-                    output_tokens=usage_out,
-                    charts=charts,
-                    process=process,
-                    citations=citations,
-                )
+                        )
+                    if answer:
+                        for piece in _slices(answer):
+                            yield {"type": "token", "text": piece}
+                        yield {
+                            "type": "done",
+                            "rounds": MAX_ASSISTANT_ROUNDS,
+                            "input_tokens": usage_in,
+                            "output_tokens": usage_out,
+                            "citations": citations,
+                            "charts": charts,
+                        }
+                    else:
+                        yield {
+                            "type": "error",
+                            "message": tr(
+                                "light_apps.assistant_round_limit",
+                                prepared.locale,
+                            ),
+                        }
+                        return
+                if answer or charts:
+                    self._record(
+                        row,
+                        user_id,
+                        question,
+                        answer,
+                        prepared.model_ref,
+                        input_tokens=usage_in,
+                        output_tokens=usage_out,
+                        charts=charts,
+                        process=process,
+                        citations=citations,
+                        reservation_id=reservation.reservation_id if reservation else None,
+                    )
         except OctopError as exc:
             yield {"type": "error", "message": exc.localized_message(prepared.locale)}
         except Exception:
             logger.exception("app assistant failed app=%s", row.app_id)
             yield {"type": "error", "message": tr("light_apps.assistant_failed", prepared.locale)}
+        finally:
+            await release_token_quota(self._token_quota_repo, reservation)
 
     async def _finalize_answer(
         self,
@@ -464,7 +536,14 @@ class AppAssistant:
         locale: Locale,
     ) -> list[Any]:
         tables_view = await self._tables_view(row)
-        messages: list[Any] = [SystemMessage(content=self._system_prompt(row, tables_view, locale))]
+        role = (
+            self._service.access_role(row, user_id, is_admin=self._service.is_admin(user_id))
+            or "none"
+        )
+        caller = {"user_id": user_id, "role": role, "is_owner": role == ROLE_OWNER}
+        messages: list[Any] = [
+            SystemMessage(content=self._system_prompt(row, tables_view, locale, caller))
+        ]
         for item in self.history(row, user_id, limit=ASSISTANT_CONTEXT_MESSAGES):
             if item.role == ASSISTANT_ROLE_USER:
                 messages.append(HumanMessage(content=item.content))
@@ -502,12 +581,19 @@ class AppAssistant:
             )
         return view
 
-    def _system_prompt(self, row: AppRecord, tables: list[dict[str, Any]], locale: Locale) -> str:
+    def _system_prompt(
+        self,
+        row: AppRecord,
+        tables: list[dict[str, Any]],
+        locale: Locale,
+        caller: dict[str, Any],
+    ) -> str:
         return tr(
             "light_apps.assistant_system_prompt",
             locale,
             app_name=row.name,
             tables=json.dumps(tables, ensure_ascii=False, indent=1),
+            caller=json.dumps(caller, ensure_ascii=False),
         )
 
     def _build_tools(
@@ -649,6 +735,72 @@ class AppAssistant:
                 ensure_ascii=False,
             )
 
+        async def app_members() -> str:
+            member_service = self._member_service
+            if member_service is None:
+                return json.dumps({"error": "member service unavailable"}, ensure_ascii=False)
+            role = service.access_role(row, user_id, is_admin=service.is_admin(user_id))
+            if role != ROLE_OWNER and not service.is_agent_owner(row.agent_id, user_id):
+                return json.dumps(
+                    {
+                        "error": (
+                            "permission denied: only the app owner, admin or agent owner "
+                            "can list app members"
+                        )
+                    },
+                    ensure_ascii=False,
+                )
+            members = [asdict(item) for item in member_service.list_members(row)]
+            return json.dumps(
+                {
+                    "owner_user_id": row.owner_user_id,
+                    "members": members,
+                    "total": len(members),
+                },
+                ensure_ascii=False,
+            )
+
+        async def app_list_tasks(
+            status: Annotated[
+                str | None,
+                Field(
+                    description=(
+                        "Optional status filter: queued, running, succeeded, failed or cancelled."
+                    )
+                ),
+            ] = None,
+            limit: Annotated[int, Field(description="Tasks to return (1-50).")] = 20,
+            offset: Annotated[int, Field(description="Tasks to skip, for paging.")] = 0,
+        ) -> str:
+            task_service = self._task_service
+            if task_service is None:
+                return json.dumps({"error": "task service unavailable"}, ensure_ascii=False)
+            capped = max(1, min(int(limit), MAX_TASK_LIST_LIMIT))
+            tasks = task_service.list(
+                row,
+                user_id=user_id,
+                status=status,
+                limit=capped,
+                offset=offset,
+            )
+            return json.dumps(
+                {
+                    "tasks": [_task_view(task, detail=False) for task in tasks],
+                    "limit": capped,
+                    "offset": max(0, int(offset)),
+                },
+                ensure_ascii=False,
+            )
+
+        async def app_get_task(
+            task_id: Annotated[str, Field(description="Task id from app_list_tasks.")],
+        ) -> str:
+            task_service = self._task_service
+            if task_service is None:
+                return json.dumps({"error": "task service unavailable"}, ensure_ascii=False)
+            task = task_service.get(row, task_id, user_id=user_id)
+            return json.dumps(_task_view(task, detail=True), ensure_ascii=False)
+
         return [
             StructuredTool.from_function(
                 coroutine=app_tables,
@@ -676,6 +828,33 @@ class AppAssistant:
                     "line, pie, area, scatter (x + exactly one numeric y), stacked_bar "
                     "(2-3 numeric y columns). After the chart is shown, give a one-sentence "
                     "takeaway instead of repeating the raw numbers."
+                ),
+            ),
+            StructuredTool.from_function(
+                coroutine=app_members,
+                name="app_members",
+                description=(
+                    "List the members of this app (owner, collaborators and guests) with "
+                    "their roles and status. Only the app owner, admin or agent owner can "
+                    "read it; other callers get a permission error. Use only when the user "
+                    "asks about members, roles, permissions or access."
+                ),
+            ),
+            StructuredTool.from_function(
+                coroutine=app_list_tasks,
+                name="app_list_tasks",
+                description=(
+                    "List recent AI tasks of this app (status, task type, target row and "
+                    "error summary; newest first). Use only when the user asks about AI "
+                    "tasks. Call app_get_task for a task's result."
+                ),
+            ),
+            StructuredTool.from_function(
+                coroutine=app_get_task,
+                name="app_get_task",
+                description=(
+                    "Read one AI task's input, result and error. Pass a task_id returned by "
+                    "app_list_tasks."
                 ),
             ),
         ]
@@ -709,9 +888,11 @@ class AppAssistant:
         *,
         input_tokens: int = 0,
         output_tokens: int = 0,
+        model_calls: int = 1,
         charts: list[dict[str, Any]] | None = None,
         process: list[dict[str, Any]] | None = None,
         citations: list[dict[str, str]] | None = None,
+        reservation_id: str | None = None,
     ) -> None:
         self._app_repo.add_assistant_message(
             row.app_id, user_id, role=ASSISTANT_ROLE_USER, content=question
@@ -728,18 +909,24 @@ class AppAssistant:
         )
         if self._usage_repo is None:
             return
-        try:
-            self._usage_repo.record(
-                agent_id=row.agent_id,
-                # 归属创建者（对话历史仍按调用者分区）
-                user_id=row.owner_user_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                model=model_ref,
-                source="app_assistant",
-            )
-        except Exception:
-            logger.warning("failed to record app assistant usage", exc_info=True)
+        from octop.infra.gateway.process.usage_record import record_turn_usage  # noqa: PLC0415
+
+        record_turn_usage(
+            self._usage_repo,
+            agent_id=row.agent_id,
+            # 归属创建者（对话历史仍按调用者分区）
+            user_id=row.owner_user_id,
+            thread_id="",
+            usage={
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "model_calls": max(1, int(model_calls)),
+                "model": model_ref,
+            },
+            source="app_assistant",
+            model_ref=model_ref,
+            reservation_id=reservation_id,
+        )
 
 
 def _slices(text: str, size: int = 80) -> list[str]:

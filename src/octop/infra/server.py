@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import json
 import logging
 import os
 import re
@@ -37,6 +38,12 @@ from octop.infra.db.factory import open_database, should_defer_control_plane_db
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.services import SharedServices, build_shared_services
 from octop.infra.gateway.gateway import Gateway
+from octop.infra.instance import (
+    BRIDGE_RESUME_INTERVAL_SECONDS,
+    PRESENCE_HEARTBEAT_SECONDS,
+    PROACTIVE_RECONCILE_SECONDS,
+    set_instance_id,
+)
 from octop.infra.proactive.scheduler import ProactiveCareScheduler
 from octop.infra.proactive.service import ProactiveCareService
 from octop.infra.setup import password_file as _wizard_pw
@@ -50,9 +57,13 @@ if TYPE_CHECKING:
     from octop.infra.auth.ldap.throttle import LdapBindThrottle
     from octop.infra.auth.sso.service import SsoService
     from octop.infra.db.services import SharedServices
+    from octop.infra.ha import HAConfigChecker
     from octop.infra.history.trajectory.service import TrajectoryService
+    from octop.infra.metrics_cluster import MetricsReporter
 
 logger = logging.getLogger(__name__)
+
+QUOTA_CLEANUP_SECONDS = 60.0
 
 # Default 100 MiB per active log file before size-triggered rollover (in addition to daily).
 DEFAULT_LOG_MAX_BYTES = 100 * 1024 * 1024
@@ -224,18 +235,16 @@ def _parse_log_max_bytes() -> int:
 
 
 class _OctopLogFormatter(logging.Formatter):
-    """Process log line, with the active harness agent id when one is in scope."""
+    """Process log line with trace/instance/agent/thread context and redaction."""
 
     def format(self, record: logging.LogRecord) -> str:
-        text = super().format(record)
-        agent = getattr(record, "agent", None)
-        if not agent:
-            from octop_harness.observability.logging import current_log_agent_id
+        from octop.infra.log_context import (
+            format_log_context_suffix,
+            redact_log_text,
+        )
 
-            agent = current_log_agent_id()
-        if not agent:
-            return text
-        return f"{text} [agent={agent}]"
+        text = super().format(record)
+        return redact_log_text(f"{text}{format_log_context_suffix(record)}")
 
 
 def _build_log_handler(
@@ -406,6 +415,23 @@ class OctopServer:
         self._started = False
         self._started_at: int | None = None
         self.instance_id = uuid.uuid4().hex
+        set_instance_id(self.instance_id)
+        from octop.infra.log_context import set_log_instance_id
+
+        set_log_instance_id(self.instance_id)
+        self._presence_task: asyncio.Task[None] | None = None
+        self._proactive_reconcile_task: asyncio.Task[None] | None = None
+        self._bridge_resume_task: asyncio.Task[None] | None = None
+        self._runtime_reconcile_task: asyncio.Task[None] | None = None
+        self._hitl_reap_task: asyncio.Task[None] | None = None
+        self._command_loop_task: asyncio.Task[None] | None = None
+        self._quota_cleanup_task: asyncio.Task[None] | None = None
+        self.runtime_reconciler: Any = None
+        self.command_bus: Any = None
+        self.metrics_reporter: MetricsReporter | None = None
+        self.ha_checker: HAConfigChecker | None = None
+        self._draining = False
+        self._draining_reason = ""
         self._serve_background = True
         self._started_extensions: tuple[str, ...] = ()
         self._sso_service: SsoService | None = None
@@ -417,6 +443,30 @@ class OctopServer:
     @property
     def user_manager(self) -> UserManager | None:
         return self.app_runtime.user_manager if self.app_runtime else None
+
+    @property
+    def _maintenance_marker(self) -> Path:
+        return self.paths.root / ".maintenance"
+
+    @property
+    def is_draining(self) -> bool:
+        return bool(self._draining) or self._maintenance_marker.exists()
+
+    def set_draining(self, enabled: bool, *, reason: str = "") -> None:
+        """Toggle maintenance (drain) mode; readiness returns 503 while draining."""
+        self._draining = bool(enabled)
+        self._draining_reason = reason.strip() if enabled else ""
+        if not enabled:
+            try:
+                self._maintenance_marker.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("failed to remove maintenance marker", exc_info=True)
+        logger.info(
+            "maintenance mode enabled=%s instance=%s reason=%s",
+            self._draining,
+            self.instance_id,
+            self._draining_reason,
+        )
 
     @property
     def sso_service(self) -> SsoService:
@@ -496,6 +546,17 @@ class OctopServer:
         install_shell_output_decoding()
         config = ensure_mobile_capabilities_probed(self.paths.config)
         self.config = config
+        from octop.infra.ha import assert_ha_database_supported, ha_enabled  # noqa: PLC0415
+
+        # Checked before the deferred-SQLite early return so a misconfigured HA
+        # profile fails at startup instead of silently serving as SQLite.
+        assert_ha_database_supported(config.database)
+        logger.info(
+            "Octop startup instance_id=%s mode=%s database=%s",
+            self.instance_id,
+            "ha" if ha_enabled() else "single",
+            config.database.driver,
+        )
 
         self.expert_catalog = ExpertCatalog(
             default_library_root(),
@@ -577,7 +638,27 @@ class OctopServer:
             boot_from_services(self.services.settings_repo, self.services.secret_repo)
             sync_search_settings_env(self.services.settings_repo)
             self._ensure_jwt_secret()
+            from octop import __version__  # noqa: PLC0415
+            from octop.infra.ha import (  # noqa: PLC0415
+                HAConfigChecker,
+                ha_enabled,
+                validate_ha_startup,
+            )
+
+            self.ha_checker = None
+            if ha_enabled():
+                checker = HAConfigChecker(
+                    config=config,
+                    services=self.services,
+                    paths=self.paths,
+                    instance_id=self.instance_id,
+                    version=__version__,
+                )
+                validate_ha_startup(checker)
+                self.ha_checker = checker
+            self._touch_presence()
             await self._boot_runtime(config)
+            self._start_ha_loops()
         except Exception:
             if self.services is None:
                 db.close()
@@ -634,6 +715,7 @@ class OctopServer:
             config=config,
             expert_catalog=self.expert_catalog,
             plugin_manager=self.plugin_manager,
+            instance_id=self.instance_id,
         )
 
         from octop.infra.history.retire_v2 import migrate_history_v2  # noqa: PLC0415
@@ -698,6 +780,7 @@ class OctopServer:
             install_auto_backup_job(cron_mgr, server=self)
 
         registry.set_cron_manager(cron_mgr)
+        registry.set_on_agent_started(gateway.retry_install_welcomes)
         registry.set_team_processor(gateway.processor.teams)
         hitl_session_store = gateway.processor.hitl_coordinator.session_policies
         hitl_session_store.replace_repo(self.services.repos.thread_repo)
@@ -716,6 +799,7 @@ class OctopServer:
             agent_manager=registry,
             thread_message_repo=self.services.repos.thread_message_repo,
             usage_repo=self.services.repos.usage_repo,
+            token_quota_repo=self.services.repos.token_quota_repo,
             timezone=config.default_timezone,
         )
         proactive_scheduler = ProactiveCareScheduler(
@@ -879,13 +963,6 @@ class OctopServer:
         resume_pending_index_jobs(self.services)
         resume_pending_graph_jobs(self.services)
 
-        # Resume Bridge links that opted into auto-reconnect (best-effort).
-        async def _resume_bridges() -> None:
-            with suppress(Exception):
-                await bridge_mgr.resume_auto_connections()
-
-        asyncio.create_task(_resume_bridges(), name="bridge-auto-resume")
-
         from octop.infra.setup.completion import seal_setup_wizard_if_installed  # noqa: PLC0415
 
         seal_setup_wizard_if_installed(self)
@@ -980,6 +1057,350 @@ class OctopServer:
                 file_path,
             )
 
+    def _touch_presence(self) -> None:
+        if self.services is None:
+            return
+        try:
+            from octop import __version__  # noqa: PLC0415
+            from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+            timezone = str(getattr(self.config, "default_timezone", "") or "")
+            HaStateRepo(self.services.db).touch_presence(
+                self.instance_id,
+                version=__version__,
+                timezone=timezone,
+            )
+        except Exception:
+            logger.warning("instance presence touch failed", exc_info=True)
+
+    def _refresh_agent_active_gauge(self) -> None:
+        rt = self.app_runtime
+        if rt is None:
+            return
+        try:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.set("agent_active", len(rt.agent_registry.list_rows()))
+        except Exception:
+            logger.debug("failed refreshing agent_active metric", exc_info=True)
+
+    def _start_ha_loops(self) -> None:
+        if self._presence_task is None or self._presence_task.done():
+            self._presence_task = asyncio.create_task(
+                self._presence_loop(), name="instance-presence"
+            )
+        if self.services is not None and (
+            self._quota_cleanup_task is None or self._quota_cleanup_task.done()
+        ):
+            self._quota_cleanup_task = asyncio.create_task(
+                self._quota_cleanup_loop(), name="quota-reservation-cleanup"
+            )
+        if self.app_runtime is not None and (
+            self._proactive_reconcile_task is None or self._proactive_reconcile_task.done()
+        ):
+            self._proactive_reconcile_task = asyncio.create_task(
+                self._proactive_reconcile_loop(), name="proactive-reconcile"
+            )
+        if self._bridge_resume_task is None or self._bridge_resume_task.done():
+            self._bridge_resume_task = asyncio.create_task(
+                self._bridge_resume_loop(), name="bridge-auto-resume"
+            )
+        if self.app_runtime is not None and self.services is not None:
+            from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+            if ha_enabled():
+                if self.runtime_reconciler is None:
+                    from octop.infra.agents.runtime_sync import (
+                        RuntimeConfigReconciler,  # noqa: PLC0415
+                    )
+
+                    self.runtime_reconciler = RuntimeConfigReconciler(
+                        manager=self.app_runtime.agent_registry,
+                        db=self.services.db,
+                        plugin_manager=self.plugin_manager,
+                        refresh_plugin_channels=self.refresh_plugin_channels,
+                    )
+                if self._runtime_reconcile_task is None or self._runtime_reconcile_task.done():
+                    self._runtime_reconcile_task = asyncio.create_task(
+                        self.runtime_reconciler.run_forever(),
+                        name="runtime-config-reconcile",
+                    )
+                if self._hitl_reap_task is None or self._hitl_reap_task.done():
+                    self._hitl_reap_task = asyncio.create_task(
+                        self._hitl_reap_loop(),
+                        name="hitl-orphan-reap",
+                    )
+                if self.command_bus is None:
+                    from octop.infra.db.repos.replica_commands import (  # noqa: PLC0415
+                        ReplicaCommandRepo,
+                    )
+                    from octop.infra.gateway.replica_command_bus import (  # noqa: PLC0415
+                        CMD_CANCEL_TURN,
+                        CMD_HITL_RESUME,
+                        ReplicaCommandBus,
+                    )
+
+                    bus = ReplicaCommandBus(
+                        repo=ReplicaCommandRepo(self.services.db),
+                        db=self.services.db,
+                        instance_id=self.instance_id,
+                    )
+                    bus.register(CMD_CANCEL_TURN, self._handle_cancel_turn_command)
+                    bus.register(CMD_HITL_RESUME, self._handle_hitl_resume_command)
+                    self.command_bus = bus
+                if self._command_loop_task is None or self._command_loop_task.done():
+                    self._command_loop_task = asyncio.create_task(
+                        self.command_bus.run_forever(),
+                        name="replica-commands",
+                    )
+        if (
+            self.services is not None
+            and self.services.db.dialect == "postgresql"
+            and self.metrics_reporter is None
+        ):
+            from octop import __version__  # noqa: PLC0415
+            from octop.infra.db.repos.metrics import MetricsRepo  # noqa: PLC0415
+            from octop.infra.ha import ha_enabled  # noqa: PLC0415
+            from octop.infra.metrics_cluster import MetricsReporter  # noqa: PLC0415
+
+            self._refresh_agent_active_gauge()
+            self.metrics_reporter = MetricsReporter(
+                repo=MetricsRepo(self.services.db),
+                instance_id=self.instance_id,
+                role="ha" if ha_enabled() else "single",
+                version=__version__,
+                started_at=self._started_at or int(time.time()),
+            )
+            self.metrics_reporter.start()
+
+    async def _stop_ha_loops(self) -> None:
+        tasks = [
+            self._presence_task,
+            self._proactive_reconcile_task,
+            self._bridge_resume_task,
+            self._runtime_reconcile_task,
+            self._hitl_reap_task,
+            self._command_loop_task,
+            self._quota_cleanup_task,
+        ]
+        self._presence_task = None
+        self._proactive_reconcile_task = None
+        self._bridge_resume_task = None
+        self._runtime_reconcile_task = None
+        self._hitl_reap_task = None
+        self._command_loop_task = None
+        self._quota_cleanup_task = None
+        for task in tasks:
+            if task is not None:
+                task.cancel()
+        for task in tasks:
+            if task is not None:
+                with suppress(asyncio.CancelledError):
+                    await task
+        reporter, self.metrics_reporter = self.metrics_reporter, None
+        if reporter is not None:
+            await reporter.stop()
+        self.runtime_reconciler = None
+        self.command_bus = None
+        self.ha_checker = None
+        if self.services is not None:
+            try:
+                from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+                await asyncio.to_thread(
+                    HaStateRepo(self.services.db).remove_presence, self.instance_id
+                )
+            except Exception:
+                logger.warning("instance presence removal failed", exc_info=True)
+
+    async def _quota_cleanup_loop(self) -> None:
+        """Periodically reclaim expired token/app-budget reservations."""
+        while True:
+            await asyncio.sleep(QUOTA_CLEANUP_SECONDS)
+            try:
+                services = self.services
+                if services is not None:
+                    await asyncio.to_thread(services.token_quota_repo.cleanup_expired)
+                    await asyncio.to_thread(services.app_budget_repo.cleanup_expired)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("quota reservation cleanup failed", exc_info=True)
+
+    async def _presence_loop(self) -> None:
+        while True:
+            await asyncio.sleep(PRESENCE_HEARTBEAT_SECONDS)
+            try:
+                if self.metrics_reporter is not None:
+                    await asyncio.to_thread(self._refresh_agent_active_gauge)
+                if self.services is not None:
+                    await asyncio.to_thread(self._touch_presence)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("instance presence heartbeat failed", exc_info=True)
+
+    async def _proactive_reconcile_loop(self) -> None:
+        while True:
+            await asyncio.sleep(PROACTIVE_RECONCILE_SECONDS)
+            try:
+                rt = self.app_runtime
+                if rt is not None:
+                    await asyncio.to_thread(rt.proactive_scheduler.reconcile)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("proactive reconcile failed", exc_info=True)
+
+    async def _hitl_reap_loop(self) -> None:
+        from octop.infra.gateway.hitl.failover import (  # noqa: PLC0415
+            HITL_REAP_INTERVAL_SECONDS,
+            reap_orphaned_hitl,
+        )
+
+        while True:
+            try:
+                rt = self.app_runtime
+                if rt is not None and self.services is not None:
+                    await reap_orphaned_hitl(rt.gateway, self.services.repos)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("HITL orphan reap failed", exc_info=True)
+            await asyncio.sleep(HITL_REAP_INTERVAL_SECONDS)
+
+    def _cancel_thread_turn_local(self, agent_id: str, thread_id: str) -> None:
+        rt = self.app_runtime
+        if rt is None:
+            return
+        gateway = rt.gateway
+        steer = getattr(gateway, "steer", None)
+        if steer is not None:
+            with suppress(Exception):
+                steer.mark_cancelling(thread_id)
+            with suppress(Exception):
+                steer.discard(thread_id, reason="turn_cancelled")
+        with suppress(Exception):
+            rt.agent_registry.cancel_stream(agent_id, thread_id)
+        executions = getattr(gateway, "session_executions", None)
+        cancel = getattr(executions, "cancel", None)
+        if callable(cancel):
+            with suppress(Exception):
+                cancel(thread_id)
+
+    async def cancel_thread_turn(self, agent_id: str, thread_id: str) -> None:
+        """Cancel locally and route to the owning replica when a turn lease is remote."""
+        self._cancel_thread_turn_local(agent_id, thread_id)
+        rt = self.app_runtime
+        manager = getattr(rt.gateway, "thread_turn_leases", None) if rt is not None else None
+        if manager is None or not hasattr(manager, "live_owner_instance"):
+            return
+        try:
+            owner = await asyncio.to_thread(manager.live_owner_instance, thread_id)
+        except Exception:
+            owner = None
+        if not owner or owner == self.instance_id or self.command_bus is None:
+            return
+        try:
+            await self.command_bus.enqueue(
+                "cancel_turn",
+                owner,
+                {"agent_id": agent_id, "thread_id": thread_id},
+                ttl_seconds=30,
+            )
+        except Exception:
+            logger.warning(
+                "failed routing cancel command thread=%s owner=%s",
+                thread_id,
+                owner,
+                exc_info=True,
+            )
+
+    async def _handle_cancel_turn_command(self, row: Any) -> None:
+        payload = json.loads(row.payload_json)
+        agent_id = str(payload.get("agent_id") or "")
+        thread_id = str(payload.get("thread_id") or "")
+        if thread_id:
+            self._cancel_thread_turn_local(agent_id, thread_id)
+
+    async def _handle_hitl_resume_command(self, row: Any) -> None:
+        from octop.i18n.domains.slash import tr as slash_tr  # noqa: PLC0415
+        from octop.infra.gateway.hitl.dashboard_resume import (  # noqa: PLC0415
+            iter_dashboard_hitl_resume_chunks,
+        )
+        from octop.infra.utils.locale import normalize_locale  # noqa: PLC0415
+
+        rt = self.app_runtime
+        bus = self.command_bus
+        if rt is None or bus is None:
+            return
+        payload = json.loads(row.payload_json)
+        processor = rt.gateway.processor
+        coordinator = processor.hitl_coordinator
+        agent_id = str(payload.get("agent_id") or "")
+        thread_id = str(payload.get("thread_id") or "")
+        user_id = int(payload.get("user_id") or 0)
+        pending_id = str(payload.get("pending_id") or "")
+        decisions = payload.get("decisions")
+        if not isinstance(decisions, list):
+            decisions = []
+        session_key = str(payload.get("session_key") or "")
+        channel_type = str(payload.get("channel_type") or "dashboard")
+        locale = str(payload.get("locale") or "en")
+        policy = payload.get("policy")
+        if not isinstance(policy, dict):
+            policy = None
+        contributed = bool(payload.get("contributed"))
+        pending = coordinator.store.resolve_pending_for_thread(
+            thread_id,
+            agent_id=agent_id,
+            user_id=None if contributed else user_id,
+            pending_id=pending_id or None,
+        )
+        if pending is None:
+            await bus.append_event(
+                row.command_id,
+                "chunk",
+                {
+                    "type": "error",
+                    "message": slash_tr("hitl.expired", normalize_locale(locale)),
+                },
+            )
+            return
+
+        async def _never_disconnected() -> bool:
+            return False
+
+        async for chunk in iter_dashboard_hitl_resume_chunks(
+            server=self,
+            processor=processor,
+            hitl_coordinator=coordinator,
+            agent_id=agent_id,
+            thread_id=thread_id,
+            user_id=user_id,
+            decisions=decisions,
+            pending=pending,
+            session_key=session_key,
+            channel_type=channel_type,
+            locale=locale,
+            is_disconnected=_never_disconnected,
+            policy=policy,
+        ):
+            await bus.append_event(row.command_id, "chunk", chunk)
+
+    async def _bridge_resume_loop(self) -> None:
+        while True:
+            try:
+                rt = self.app_runtime
+                mgr = getattr(rt, "bridge_manager", None) if rt is not None else None
+                if mgr is not None:
+                    await mgr.resume_auto_connections()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("bridge auto-resume failed", exc_info=True)
+            await asyncio.sleep(BRIDGE_RESUME_INTERVAL_SECONDS)
+
     async def stop(self) -> None:
         if not self._started:
             return
@@ -992,6 +1413,7 @@ class OctopServer:
     async def _teardown_runtime(self) -> None:
         """Stop extensions and the runtime, close the DB, and clear both handles."""
         try:
+            await self._stop_ha_loops()
             started, self._started_extensions = self._started_extensions, ()
             if started:
                 from octop.infra.extensions import run_shutdown_hooks  # noqa: PLC0415

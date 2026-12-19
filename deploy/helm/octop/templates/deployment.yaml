@@ -1,3 +1,4 @@
+{{- include "octop.validateProduction" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,7 +21,26 @@ spec:
       labels:
         {{- include "octop.selectorLabels" . | nindent 8 }}
     spec:
-      terminationGracePeriodSeconds: 60
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 60 }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints:
+        {{- if .Values.topologySpreadConstraints }}
+        {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+        {{- else }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "octop.selectorLabels" . | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "octop.selectorLabels" . | nindent 14 }}
+        {{- end }}
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -42,6 +62,8 @@ spec:
         - name: octop
           image: {{ include "octop.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
@@ -56,6 +78,8 @@ spec:
               value: {{ .Values.service.port | quote }}
             - name: OCTOP_DATABASE_DRIVER
               value: postgresql
+            - name: OCTOP_HA
+              value: "1"
             - name: OCTOP_DATABASE_HOST
               value: {{ include "octop.database.host" . | quote }}
             - name: OCTOP_DATABASE_PORT
@@ -75,6 +99,40 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.database }}
                   key: password
+            - name: OCTOP_DATABASE_POOL_MIN_SIZE
+              value: {{ .Values.database.pool.minSize | quote }}
+            - name: OCTOP_DATABASE_POOL_MAX_SIZE
+              value: {{ .Values.database.pool.maxSize | quote }}
+            - name: OCTOP_DATABASE_CONNECT_TIMEOUT
+              value: {{ .Values.database.connectTimeoutSeconds | quote }}
+            - name: OCTOP_DATABASE_STATEMENT_TIMEOUT_MS
+              value: {{ .Values.database.statementTimeoutMs | quote }}
+            - name: OCTOP_DATABASE_LOCK_TIMEOUT_MS
+              value: {{ .Values.database.lockTimeoutMs | quote }}
+            - name: OCTOP_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS
+              value: {{ .Values.database.idleInTransactionTimeoutMs | quote }}
+            - name: OCTOP_DATABASE_POOLING_MODE
+              value: {{ .Values.database.poolingMode | default "session" | quote }}
+            {{- with .Values.database.sslmode }}
+            - name: OCTOP_DATABASE_SSLMODE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- $caPath := .Values.database.sslrootcert | default "" }}
+            {{- if .Values.database.caSecret }}
+            {{- $caPath = printf "/etc/octop/db-ca/%s" (.Values.database.caSecretKey | default "ca.crt") }}
+            {{- end }}
+            {{- with $caPath }}
+            - name: OCTOP_DATABASE_SSLROOTCERT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if eq (.Values.database.poolingMode | default "session") "transaction" }}
+            {{- $directSecret := required "database.directUrlSecret is required when database.poolingMode is transaction" .Values.database.directUrlSecret }}
+            - name: OCTOP_DATABASE_DIRECT_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $directSecret | quote }}
+                  key: {{ .Values.database.directUrlSecretKey | default "url" | quote }}
+            {{- end }}
             - name: OCTOP_DEFAULT_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -89,6 +147,23 @@ spec:
               value: {{ .Values.config.timezone | quote }}
             - name: OCTOP_CORS_ORIGINS
               value: {{ include "octop.corsOrigins" . | quote }}
+            - name: OCTOP_TRUSTED_PROXIES
+              value: {{ .Values.config.trustedProxies | quote }}
+            - name: OCTOP_HA_STRICT_WORKSPACE
+              value: {{ .Values.config.strictWorkspace | quote }}
+            {{- if .Values.backup.remoteEnabled }}
+            - name: OCTOP_BACKUP_REMOTE_ENABLED
+              value: "true"
+            - name: OCTOP_BACKUP_REMOTE_BACKEND_ID
+              value: {{ required "backup.remoteBackendId is required when backup.remoteEnabled is true" .Values.backup.remoteBackendId | quote }}
+            {{- end }}
+            {{- with .Values.metrics.tokenSecret }}
+            - name: OCTOP_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $.Values.metrics.tokenSecretKey | default "token" | quote }}
+            {{- end }}
             {{- if .Values.cubeSandbox.enabled }}
             {{- $secret := required "cubeSandbox.existingSecret is required when CubeSandbox is enabled" .Values.cubeSandbox.existingSecret }}
             - name: CUBE_API_URL
@@ -119,22 +194,29 @@ spec:
                   key: workspace-backup
                   optional: true
             {{- end }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - "touch /data/.octop/.maintenance 2>/dev/null || true; sleep {{ .Values.preStopSleepSeconds | default 10 }}"
           startupProbe:
             httpGet:
-              path: /api/health
+              path: /api/health/ready
               port: http
             periodSeconds: 5
-            failureThreshold: 36
+            failureThreshold: 60
             timeoutSeconds: 5
           readinessProbe:
             httpGet:
-              path: /api/health
+              path: /api/health/ready
               port: http
             periodSeconds: 10
             timeoutSeconds: 5
           livenessProbe:
             httpGet:
-              path: /api/health
+              path: /api/health/live
               port: http
             periodSeconds: 30
             timeoutSeconds: 5
@@ -143,7 +225,14 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - name: home
-              mountPath: /data/.octop
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.database.caSecret }}
+            - name: db-ca
+              mountPath: /etc/octop/db-ca
+              readOnly: true
+            {{- end }}
             {{- if .Values.shm.enabled }}
             - name: shm
               mountPath: /dev/shm
@@ -151,6 +240,16 @@ spec:
       volumes:
         - name: home
           emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.database.caSecret }}
+        - name: db-ca
+          secret:
+            secretName: {{ .Values.database.caSecret | quote }}
+            items:
+              - key: {{ .Values.database.caSecretKey | default "ca.crt" | quote }}
+                path: {{ .Values.database.caSecretKey | default "ca.crt" | quote }}
+        {{- end }}
         {{- if .Values.shm.enabled }}
         - name: shm
           emptyDir:

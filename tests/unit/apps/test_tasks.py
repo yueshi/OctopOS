@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,12 +15,14 @@ from langchain_core.messages import AIMessage
 from octop.infra.apps.task_runner import AppTaskRunner
 from octop.infra.apps.task_types import TASK_TYPES, get_task_type, parse_output
 from octop.infra.apps.tasks import AppTaskService
+from octop.infra.db.repos.app_budget import AppBudgetRepo
 from octop.infra.db.repos.app_tasks import (
     TASK_CANCELLED,
     TASK_FAILED,
     TASK_QUEUED,
     TASK_SUCCEEDED,
     AppTaskRepo,
+    AppTaskRow,
 )
 from octop.infra.db.repos.notifications import NotificationRepo
 from octop.infra.db.repos.usage import UsageRepo
@@ -28,13 +32,16 @@ from tests.unit.apps.test_service import World, _create, world  # noqa: F401
 
 
 class _FakeModel:
-    def __init__(self, text: str, *, delay: float = 0.0) -> None:
+    def __init__(self, text: str, *, delay: float = 0.0, on_call: Any = None) -> None:
         self.text = text
         self.delay = delay
+        self.on_call = on_call
         self.calls: list[object] = []
 
     async def ainvoke(self, messages: object) -> AIMessage:
         self.calls.append(messages)
+        if self.on_call is not None:
+            self.on_call()
         if self.delay:
             await asyncio.sleep(self.delay)
         return AIMessage(
@@ -93,6 +100,7 @@ def _task_service(
     *,
     task_repo: AppTaskRepo | None = None,
     usage_repo: UsageRepo | None = None,
+    app_budget_repo: AppBudgetRepo | None = None,
 ) -> tuple[AppTaskService, AppTaskRepo]:
     repo = task_repo or AppTaskRepo(w.db)
     service = AppTaskService(
@@ -103,6 +111,7 @@ def _task_service(
         usage_repo=usage_repo,
         policy_repo=UserPolicyRepo(w.db),
         audit_repo=w.audit_repo,
+        app_budget_repo=app_budget_repo or AppBudgetRepo(w.db),
         clock=lambda: 1000,
     )
     return service, repo
@@ -394,6 +403,88 @@ async def test_daily_app_budget_blocks_new_tasks(
     assert exc.value.code is ErrorCode.APP_BUSY
 
 
+async def test_task_execution_reserves_and_settles_daily_budget(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row, data_row = await _app_with_row(world)
+    monkeypatch.setattr("octop.infra.apps.tasks.MAX_APP_TASK_TOKENS_PER_DAY", 1000)
+    budget = AppBudgetRepo(world.db)
+    observed: dict[str, int] = {}
+    model = _FakeModel(
+        '{"summary": "x"}',
+        on_call=lambda: observed.setdefault("reserved", budget.reserved_tokens(row.app_id)),
+    )
+    service, _task_repo = _task_service(world, model, usage_repo=UsageRepo(world.db))
+    task = await service.create(
+        row,  # type: ignore[arg-type]
+        user_id=world.alice_id,
+        task_type="summarize_row",
+        row_id=data_row.row_id,  # type: ignore[attr-defined]
+    )
+    result = await service.execute(task)
+    assert result.result == {"summary": "x"}
+    assert observed["reserved"] == 800
+    assert budget.reserved_tokens(row.app_id) == 0
+    usage = UsageRepo(world.db)
+    now = int(time.time())
+    assert usage.tokens_for_app_since(row.app_id, now - 86_400) == 18
+
+
+async def test_task_execution_rejects_when_remaining_budget_below_hold(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row, data_row = await _app_with_row(world)
+    monkeypatch.setattr("octop.infra.apps.tasks.MAX_APP_TASK_TOKENS_PER_DAY", 1000)
+    UsageRepo(world.db).record(
+        agent_id=world.agent_id,
+        user_id=world.alice_id,
+        app_id=row.app_id,
+        input_tokens=300,
+        output_tokens=0,
+        source="app_task",
+    )
+    model = _FakeModel('{"summary": "x"}')
+    service, _task_repo = _task_service(world, model)
+    task = await service.create(
+        row,  # type: ignore[arg-type]
+        user_id=world.alice_id,
+        task_type="summarize_row",
+        row_id=data_row.row_id,  # type: ignore[attr-defined]
+    )
+    with pytest.raises(OctopError) as exc:
+        await service.execute(task)
+    assert exc.value.code is ErrorCode.APP_BUSY
+    assert exc.value.details == {"used": 300, "budget": 1000, "reserved": 0}
+    assert model.calls == []
+    assert AppBudgetRepo(world.db).reserved_tokens(row.app_id) == 0
+
+
+async def test_task_execution_releases_daily_budget_on_failure(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row, data_row = await _app_with_row(world)
+    monkeypatch.setattr("octop.infra.apps.tasks.MAX_APP_TASK_TOKENS_PER_DAY", 1000)
+
+    class _FailingModel:
+        async def ainvoke(self, messages: object) -> AIMessage:
+            raise RuntimeError("model failed")
+
+    service, _task_repo = _task_service(world, _FailingModel())  # type: ignore[arg-type]
+    task = await service.create(
+        row,  # type: ignore[arg-type]
+        user_id=world.alice_id,
+        task_type="summarize_row",
+        row_id=data_row.row_id,  # type: ignore[attr-defined]
+    )
+    with pytest.raises(RuntimeError):
+        await service.execute(task)
+    assert AppBudgetRepo(world.db).reserved_tokens(row.app_id) == 0
+    assert UsageRepo(world.db).tokens_for_app_since(row.app_id, 0) == 0
+
+
 async def test_task_rejects_free_form_input(world: World) -> None:  # noqa: F811
     row, data_row = await _app_with_row(world)
     service, _task_repo = _task_service(world, _FakeModel('{"summary": "x"}'))
@@ -486,6 +577,65 @@ async def test_repo_claim_finish_and_recover(world: World) -> None:  # noqa: F81
     assert repo.recover_expired(now=1031) == 1
     recovered = repo.get(crashed.task_id)
     assert recovered is not None and recovered.status == TASK_QUEUED
+
+
+async def test_list_filters_tasks_to_viewable_rows(world: World) -> None:  # noqa: F811
+    row = await world.service.create(
+        agent_id=world.agent_id,
+        owner_user_id=world.alice_id,
+        name="Scoped",
+        columns=[{"name": "title", "type": "string"}],
+        capabilities={"data.read", "data.write", "ai.agent_task"},
+    )
+    await world.service.set_table_row_scope(row, table="main", row_scope="user")
+    row = world.service.get(row.app_id)
+    _, alice_row = await world.service.append_row_record(
+        row, {"title": "Alice"}, created_by=world.alice_id
+    )
+    _, bob_row = await world.service.append_row_record(
+        row, {"title": "Bob"}, created_by=world.bob_id
+    )
+    _, bob_extra = await world.service.append_row_record(
+        row, {"title": "Bob 2"}, created_by=world.bob_id
+    )
+    world.service.set_collaborators(row, [(world.bob_id, "view")])
+    service, repo = _task_service(world, _FakeModel("{}"))
+
+    def _seed(data_row: Any, actor: int) -> AppTaskRow:
+        return repo.create(
+            app_id=row.app_id,
+            table_key="main",
+            row_id=data_row.row_id,
+            task_type="summarize_row",
+            actor_user_id=actor,
+            agent_id=world.agent_id,
+        )
+
+    alice_task = _seed(alice_row, world.alice_id)
+    bob_first = _seed(bob_row, world.bob_id)
+    bob_second = _seed(bob_extra, world.bob_id)
+
+    # The owner sees every task, newest first, with normal paging.
+    assert [t.task_id for t in service.list(row, user_id=world.alice_id)] == [
+        bob_second.task_id,
+        bob_first.task_id,
+        alice_task.task_id,
+    ]
+    owner_page = service.list(row, user_id=world.alice_id, limit=1, offset=1)
+    assert [t.task_id for t in owner_page] == [bob_first.task_id]
+
+    # A view collaborator only sees tasks on rows they can view; paging skips hidden ones.
+    assert [t.task_id for t in service.list(row, user_id=world.bob_id)] == [
+        bob_second.task_id,
+        bob_first.task_id,
+    ]
+    bob_page = service.list(row, user_id=world.bob_id, limit=1, offset=1)
+    assert [t.task_id for t in bob_page] == [bob_first.task_id]
+    assert service.list(row, user_id=world.bob_id, limit=1, offset=2) == []
+
+    with pytest.raises(OctopError) as exc:
+        service.get(row, alice_task.task_id, user_id=world.bob_id)
+    assert exc.value.code is ErrorCode.APP_FORBIDDEN
 
 
 def test_parse_output_accepts_fences_and_rejects_empty_fields() -> None:

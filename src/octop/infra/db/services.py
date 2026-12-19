@@ -16,6 +16,7 @@ from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.app_access import AppAccessRequestRepo
 from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo
 from octop.infra.db.repos.app_bindings import LightAppBindingRepo
+from octop.infra.db.repos.app_budget import AppBudgetRepo
 from octop.infra.db.repos.app_events import AppEventRepo
 from octop.infra.db.repos.app_ingress import LightAppIngressRepo
 from octop.infra.db.repos.app_join_codes import AppJoinCodeRepo
@@ -41,15 +42,18 @@ from octop.infra.db.repos.channel_identities import (
 )
 from octop.infra.db.repos.channel_link_codes import ChannelLinkCodeRepo
 from octop.infra.db.repos.channels import ChannelRepo
+from octop.infra.db.repos.connector_cli_state import ConnectorCliStateRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.control_files import ControlFileRepo
 from octop.infra.db.repos.cron import CronJobRepo
+from octop.infra.db.repos.cron_runs import CronRunRepo
 from octop.infra.db.repos.external_deliveries import ExternalDeliveryRepo
 from octop.infra.db.repos.external_events import ExternalEventRepo
 from octop.infra.db.repos.external_sources import ExternalSourceRepo
 from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRepo
 from octop.infra.db.repos.goal_deliverables import GoalDeliverableRepo
-from octop.infra.db.repos.hitl import HitlPendingRepo
+from octop.infra.db.repos.hitl import HitlPendingRepo as TeamHitlPendingRepo
+from octop.infra.db.repos.hitl_pending import HitlPendingRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
 from octop.infra.db.repos.notifications import NotificationRepo
@@ -57,6 +61,8 @@ from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
 from octop.infra.db.repos.profile_avatars import ProfileAvatarRepo
 from octop.infra.db.repos.providers import ProviderRepo
 from octop.infra.db.repos.published_experts import PublishedExpertRepo
+from octop.infra.db.repos.quotas import QuotaRepo
+from octop.infra.db.repos.realtime import RealtimeFrameRepo
 from octop.infra.db.repos.resource_group_grants import ResourceGroupGrantRepo
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.sessions import SessionRepo
@@ -74,7 +80,9 @@ from octop.infra.db.repos.team_waits import TeamWaitRepo
 from octop.infra.db.repos.thread_messages import ThreadMessageRepo
 from octop.infra.db.repos.thread_shares import ThreadShareRepo
 from octop.infra.db.repos.threads import ThreadRepo
+from octop.infra.db.repos.token_quota import TokenQuotaRepo
 from octop.infra.db.repos.trajectory_events import TrajectoryEventRepo
+from octop.infra.db.repos.upload_sessions import UploadSessionRepo
 from octop.infra.db.repos.usage import UsageRepo
 from octop.infra.db.repos.user_group_members import UserGroupMemberRepo
 from octop.infra.db.repos.user_groups import UserGroupRepo
@@ -101,6 +109,8 @@ class RepoBundle:
     channel_bind_code_repo: ChannelBindCodeRepo
     channel_link_code_repo: ChannelLinkCodeRepo
     cron_repo: CronJobRepo
+    cron_run_repo: CronRunRepo
+    hitl_pending_repo: HitlPendingRepo
     session_repo: SessionRepo
     thread_repo: ThreadRepo
     thread_message_repo: ThreadMessageRepo
@@ -113,6 +123,7 @@ class RepoBundle:
     storage_backend_repo: SealedBackendRepo
     bridge_connection_repo: BridgeConnectionRepo
     connector_repo: ConnectorRepo
+    connector_cli_state_repo: ConnectorCliStateRepo
     skill_package_repo: SkillPackageRepo
     published_expert_repo: PublishedExpertRepo
     knowledge_repo: KnowledgeRepo
@@ -147,7 +158,7 @@ class RepoBundle:
     team_wait_repo: TeamWaitRepo
     team_task_deps_repo: TeamTaskDepsRepo
     team_task_review_repo: TeamTaskReviewRepo
-    hitl_repo: HitlPendingRepo
+    hitl_repo: TeamHitlPendingRepo
     external_source_repo: ExternalSourceRepo
     external_subscription_repo: ExternalSubscriptionRepo
     external_event_repo: ExternalEventRepo
@@ -161,6 +172,11 @@ class RepoBundle:
     auth_challenge_repo: AuthChallengeRepo
     profile_avatar_repo: ProfileAvatarRepo
     control_file_repo: ControlFileRepo
+    quota_repo: QuotaRepo
+    realtime_frame_repo: RealtimeFrameRepo
+    token_quota_repo: TokenQuotaRepo
+    app_budget_repo: AppBudgetRepo
+    upload_session_repo: UploadSessionRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -177,6 +193,8 @@ class RepoBundle:
             channel_bind_code_repo=ChannelBindCodeRepo(db),
             channel_link_code_repo=ChannelLinkCodeRepo(db),
             cron_repo=CronJobRepo(db),
+            cron_run_repo=CronRunRepo(db),
+            hitl_pending_repo=HitlPendingRepo(db),
             session_repo=SessionRepo(db),
             thread_repo=ThreadRepo(db),
             thread_message_repo=ThreadMessageRepo(db),
@@ -189,6 +207,7 @@ class RepoBundle:
             storage_backend_repo=SealedBackendRepo(BackendRepo(db), secret_repo),
             bridge_connection_repo=BridgeConnectionRepo(db),
             connector_repo=ConnectorRepo(db),
+            connector_cli_state_repo=ConnectorCliStateRepo(db),
             skill_package_repo=SkillPackageRepo(db),
             published_expert_repo=PublishedExpertRepo(db),
             knowledge_repo=KnowledgeRepo(db),
@@ -223,7 +242,7 @@ class RepoBundle:
             team_wait_repo=TeamWaitRepo(db),
             team_task_deps_repo=TeamTaskDepsRepo(db),
             team_task_review_repo=TeamTaskReviewRepo(db),
-            hitl_repo=HitlPendingRepo(db),
+            hitl_repo=TeamHitlPendingRepo(db),
             external_source_repo=ExternalSourceRepo(db),
             external_subscription_repo=ExternalSubscriptionRepo(db),
             external_event_repo=ExternalEventRepo(db),
@@ -237,6 +256,11 @@ class RepoBundle:
             auth_challenge_repo=AuthChallengeRepo(db),
             profile_avatar_repo=ProfileAvatarRepo(db),
             control_file_repo=ControlFileRepo(db),
+            quota_repo=QuotaRepo(db),
+            realtime_frame_repo=RealtimeFrameRepo(db),
+            token_quota_repo=TokenQuotaRepo(db),
+            app_budget_repo=AppBudgetRepo(db),
+            upload_session_repo=UploadSessionRepo(db),
         )
 
 
@@ -291,6 +315,14 @@ class SharedServices:
         return self.repos.cron_repo
 
     @property
+    def cron_run_repo(self) -> CronRunRepo:
+        return self.repos.cron_run_repo
+
+    @property
+    def hitl_pending_repo(self) -> HitlPendingRepo:
+        return self.repos.hitl_pending_repo
+
+    @property
     def session_repo(self) -> SessionRepo:
         return self.repos.session_repo
 
@@ -337,6 +369,10 @@ class SharedServices:
     @property
     def connector_repo(self) -> ConnectorRepo:
         return self.repos.connector_repo
+
+    @property
+    def connector_cli_state_repo(self) -> ConnectorCliStateRepo:
+        return self.repos.connector_cli_state_repo
 
     @property
     def skill_package_repo(self) -> SkillPackageRepo:
@@ -467,7 +503,7 @@ class SharedServices:
         return self.repos.team_task_review_repo
 
     @property
-    def hitl_repo(self) -> HitlPendingRepo:
+    def hitl_repo(self) -> TeamHitlPendingRepo:
         return self.repos.hitl_repo
 
     @property
@@ -509,6 +545,26 @@ class SharedServices:
     @property
     def control_file_repo(self) -> ControlFileRepo:
         return self.repos.control_file_repo
+
+    @property
+    def quota_repo(self) -> QuotaRepo:
+        return self.repos.quota_repo
+
+    @property
+    def realtime_frame_repo(self) -> RealtimeFrameRepo:
+        return self.repos.realtime_frame_repo
+
+    @property
+    def token_quota_repo(self) -> TokenQuotaRepo:
+        return self.repos.token_quota_repo
+
+    @property
+    def app_budget_repo(self) -> AppBudgetRepo:
+        return self.repos.app_budget_repo
+
+    @property
+    def upload_session_repo(self) -> UploadSessionRepo:
+        return self.repos.upload_session_repo
 
     def avatars(self, kind: str) -> Any:
         from octop.infra.users.profile_avatar import AvatarNamespace

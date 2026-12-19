@@ -63,6 +63,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     test -x node_modules/.bin/vite
 
 COPY dashboard/ ./
+COPY src/octop/infra/gateway/channels/catalog.json /build/src/octop/infra/gateway/channels/catalog.json
 
 RUN mkdir -p ../src/octop/dashboard
 
@@ -195,7 +196,7 @@ RUN mkdir -p /data/.octop
 EXPOSE 8088
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
-    CMD ["sh", "-c", "curl -f http://localhost:${OCTOP_PORT:-8088}/api/health || exit 1"]
+    CMD ["sh", "-c", "curl -f http://localhost:${OCTOP_PORT:-8088}/api/health/ready || exit 1"]
 
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD []

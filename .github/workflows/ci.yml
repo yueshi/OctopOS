@@ -17,6 +17,20 @@ jobs:
     # Post-release main → develop sync PRs carry main's already-tested tree and
     # are auto-merged by the bot before checks finish. See sync-main-to-develop.
     if: ${{ !startsWith(github.head_ref, 'chore/sync-develop-after-') }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: octop_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d octop_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     strategy:
       fail-fast: false
       matrix:
@@ -38,8 +52,20 @@ jobs:
       - name: Type check
         run: make typecheck
 
+      - name: Migration compatibility check
+        run: uv run pytest tests/unit/db/test_migration_compat.py -q
+
       - name: Test
         run: make test PYTEST_JOBS=logical
+
+      # Parallel `make test` has no OCTOP_TEST_DATABASE_URL (PG tests skip).
+      # The PostgreSQL suite needs a shared database and is run serially here so
+      # schema-resetting tests cannot race each other across xdist workers.
+      - name: Test (PostgreSQL)
+        env:
+          OCTOP_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/octop_test
+          CI_PG_REQUIRED: "1"
+        run: uv run pytest -m "not live and postgresql" -q -rs
 
   dashboard:
     name: Frontend checks
@@ -179,6 +205,49 @@ jobs:
             echo "expected a missing database.host to fail"
             exit 1
           fi
+          helm template octop deploy/helm/octop -n octop \
+            -f deploy/helm/octop/values.production.yaml >/tmp/octop-prod.yaml
+          if grep -q 'kind: StatefulSet' /tmp/octop-prod.yaml; then
+            echo "production profile must not render the bundled trial PostgreSQL"
+            exit 1
+          fi
+          for needle in 'kind: NetworkPolicy' 'readOnlyRootFilesystem: true' \
+            'runAsNonRoot: true' 'topologySpreadConstraints:' 'OCTOP_BACKUP_REMOTE_ENABLED' \
+            'OCTOP_METRICS_TOKEN'; do
+            grep -q "$needle" /tmp/octop-prod.yaml || {
+              echo "production render missing: $needle"
+              exit 1
+            }
+          done
+          if helm template octop deploy/helm/octop -n octop \
+            -f deploy/helm/octop/values.production.yaml \
+            --set postgresql.enabled=true >/dev/null 2>/tmp/helm-err; then
+            echo "expected production profile with bundled PostgreSQL to fail"
+            exit 1
+          fi
+          if helm template octop deploy/helm/octop -n octop \
+            -f deploy/helm/octop/values.production.yaml \
+            --set config.strictWorkspace=false >/dev/null 2>/tmp/helm-err; then
+            echo "expected production profile without strictWorkspace to fail"
+            exit 1
+          fi
+          if helm template octop deploy/helm/octop -n octop \
+            -f deploy/helm/octop/values.production.yaml \
+            --set backup.remoteEnabled=false >/dev/null 2>/tmp/helm-err; then
+            echo "expected production profile without remote backup to fail"
+            exit 1
+          fi
+          helm template octop deploy/helm/octop -n octop \
+            --set replicaCount=1 >/tmp/octop-single.yaml
+          if grep -q 'kind: PodDisruptionBudget' /tmp/octop-single.yaml; then
+            echo "replicaCount=1 must not render a misleading PodDisruptionBudget"
+            exit 1
+          fi
+          if helm template octop deploy/helm/octop -n octop \
+            --set backup.remoteEnabled=true >/dev/null 2>/tmp/helm-err; then
+            echo "expected backup.remoteEnabled without remoteBackendId to fail"
+            exit 1
+          fi
 
   test-windows:
     name: Backend checks (Windows)
@@ -203,6 +272,14 @@ jobs:
 
       - name: Test
         run: make test PYTEST_JOBS=logical
+
+      # PYTHONUTF8 is read only at interpreter startup. cp1252 (this runner)
+      # can decode UTF-8 bytes without raising, so the job runs the encoding
+      # regressions with UTF-8 mode off; those tests assert the characters.
+      - name: Legacy default encoding
+        env:
+          PYTHONUTF8: "0"
+        run: uv run pytest -q --tb=short tests/unit/infra/setup/test_self_update_encoding.py tests/unit/db/test_migration_sql_encoding.py
 
   live-tests:
     name: "Live tests (real credentials)"

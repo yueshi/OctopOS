@@ -6,6 +6,9 @@ import asyncio
 import logging
 from typing import Any
 
+from octop.infra.db.lease import RENEW_SECONDS
+from octop.infra.db.repos.ha_state import ha_state_for_services
+from octop.infra.instance import get_instance_id
 from octop.infra.knowledge.blobs import KnowledgeBlobs
 from octop.infra.knowledge.chunk import chunk_text
 from octop.infra.knowledge.embed import embed_knowledge_texts
@@ -15,12 +18,18 @@ from octop.infra.knowledge.ocr import optional_ocr_extractor
 from octop.infra.knowledge.params import get_advanced_settings
 from octop.infra.knowledge.parse import parse_document
 from octop.infra.knowledge.plane import open_knowledge_index
+from octop.infra.users.llm_metering import llm_metering_scope, metering_context_for_services
 
 logger = logging.getLogger(__name__)
 
 # Parsing/OCR also consumes memory; only one document should be in flight.
 INDEX_CONCURRENCY = 1
+INDEX_JOB_LEASE_SECONDS = 600
 _index_semaphore: asyncio.Semaphore | None = None
+
+
+def _index_job_key(doc_id: str) -> str:
+    return f"knowledge_index:{doc_id}"
 
 
 def reset_index_semaphore_for_tests() -> None:
@@ -50,7 +59,14 @@ def process_document(services: Any, kb_id: str, doc_id: str) -> None:
     repo.update_document(doc_id, status="processing", error_message="")
     try:
         path = KnowledgeBlobs.from_services(services).ensure_local(kb_id, doc_id, document.filename)
-        text = parse_document(path, ocr=optional_ocr_extractor(services))
+        meter = metering_context_for_services(
+            services,
+            source="knowledge_ocr",
+            user_id=int(getattr(base, "owner_user_id", 0) or 0),
+            thread_id=doc_id,
+        )
+        with llm_metering_scope(meter):
+            text = parse_document(path, ocr=optional_ocr_extractor(services))
         knobs = get_advanced_settings(services.settings_repo.get)
         chunks = chunk_text(text, size=knobs["chunk_size"], overlap=knobs["chunk_overlap"])
         if not (text or "").strip() or not chunks:
@@ -67,13 +83,48 @@ def process_document(services: Any, kb_id: str, doc_id: str) -> None:
 
 
 def enqueue_index_document(services: Any, kb_id: str, doc_id: str) -> asyncio.Task[None]:
-    """Schedule CPU- and I/O-bound indexing outside the event loop."""
+    """Schedule CPU- and I/O-bound indexing outside the event loop.
+
+    A DB job claim (``job_claims``, owner = instance id) keeps other replicas
+    from indexing the same document while this one is queued or running.
+    """
     loop = asyncio.get_running_loop()
     sem = _get_index_semaphore()
+    ha = ha_state_for_services(services)
+    owner = get_instance_id()
+    job_key = _index_job_key(doc_id)
+    if ha is not None and not ha.claim_job(
+        job_key, owner, lease_seconds=INDEX_JOB_LEASE_SECONDS, allow_same_owner=True
+    ):
+
+        async def _skip() -> None:
+            return None
+
+        return asyncio.create_task(_skip())
 
     async def _run() -> None:
         async with sem:
-            await loop.run_in_executor(None, process_document, services, kb_id, doc_id)
+            if ha is not None and not ha.claim_job(
+                job_key, owner, lease_seconds=INDEX_JOB_LEASE_SECONDS, allow_same_owner=True
+            ):
+                return
+            future = loop.run_in_executor(None, process_document, services, kb_id, doc_id)
+            try:
+                while True:
+                    done, _pending = await asyncio.wait({future}, timeout=RENEW_SECONDS)
+                    if done:
+                        future.result()
+                        break
+                    if ha is not None:
+                        await asyncio.to_thread(
+                            ha.renew_job,
+                            job_key,
+                            owner,
+                            lease_seconds=INDEX_JOB_LEASE_SECONDS,
+                        )
+            finally:
+                if ha is not None:
+                    await asyncio.to_thread(ha.release_job, job_key, owner)
         # The document is searchable now; its graph is refreshed outside the index slot.
         try:
             stale = await loop.run_in_executor(

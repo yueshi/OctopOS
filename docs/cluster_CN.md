@@ -17,6 +17,7 @@
    2. [启动两台 Octop](#52-启动两台-octop)
    3. [前面的代理](#53-前面的代理)
    4. [检查两台是否共用一个库](#54-检查两台是否共用一个库)
+   5. [连接池、TLS 和 PgBouncer](#55-连接池tls-和-pgbouncer)
 6. [在 Kubernetes 上安装](#6-在-kubernetes-上安装)
    1. [要准备的配置](#61-要准备的配置)
    2. [安装](#62-安装)
@@ -28,12 +29,13 @@
    1. [一台停止之后](#71-一台停止之后)
    2. [备份](#72-备份)
    3. [当前限制](#73-当前限制)
+   4. [切换目标与前提](#74-切换目标与前提)
 
 ## 1. 一台和多台
 
 一台 Octop 配一个 SQLite，个人或者一个小组用着很合适。用户、专家、模型、通道和知识库都在这台机器的 `~/.octop` 里。再加一台机器时，这个目录不能直接拷过去用。两台会各有一份配置，在这边改了模型，另一边看不到。原来那台停了，服务也跟着停。
 
-多台一起跑时，这些配置改存到同一台 PostgreSQL。每台 Octop 启动后都从这个库读取用户、模型和专家。前面放一个入口，用 cookie 把同一个浏览器固定到其中一台，这样一次对话的后续请求还会回到这台机器。定时任务和即时通讯通道在数据库里各占一行租约，同一时刻只有拿到租约的那台在执行。再增加一台 Octop，让它连上这个库即可。
+多台一起跑时，这些配置改存到同一台 PostgreSQL。每台 Octop 启动后都从这个库读取用户、模型和专家。前面放一个入口，用 cookie 把同一个浏览器固定到其中一台，这样一次对话的后续请求还会回到这台机器。定时任务、即时通讯通道和连接器凭证刷新在数据库里各占一行租约，同一时刻只有拿到租约的那台在执行。再增加一台 Octop，让它连上这个库即可。
 
 PostgreSQL 在这里仍然只有一台。数据库停了，所有 Octop 都不可用。Octop 进程可以加机器。数据库的故障转移要另外准备，例如使用托管的 PostgreSQL，或者自己做复制，然后让所有 Octop 连那个地址。
 
@@ -47,13 +49,13 @@ PostgreSQL 在这里仍然只有一台。数据库停了，所有 Octop 都不�
 
 升级时可以先启动新进程，确认它已经连上数据库，再停掉旧进程。旧进程退出时会释放自己持有的通道和任务。新进程在下一轮检查时接手。已经打开的页面会断开一次，刷新后进入还在运行的那台，对话记录仍在数据库里。
 
-定时任务和通道不会因为开了两台就执行两次。任务开始前要先拿到这一行的租约，通道也一样。租约大约保持 90 秒，持有它的那台大约每 30 秒续一次，进程退出时会释放。租约过期以后，其他台大约每 25 秒检查一次，先拿到的那台继续执行。所以可以同时开着两三台，同一条飞书连接、同一次定时任务仍然只在一台上面进行。
+定时任务、通道和连接器凭证刷新不会因为开了两台就各做一次。任务开始前要先拿到这一行的租约，通道连接和一次凭证刷新也一样：同一行、数据库自己的时钟、凭 token 才能续期或释放。租约大约保持 90 秒。通道和定时任务持有它的那台大约每 30 秒续一次，进程退出时会释放。凭证刷新只在调用提供方的这一小段时间里占着租约，写回数据库后立刻释放，不会把 HTTP 请求包在数据库事务里。没抢到租约的那台改读库里已经写好的凭证，不再去刷新。租约过期以后，其他台大约每 25 秒检查一次通道和定时任务，先拿到的那台继续执行。所以可以同时开着两三台，同一条飞书连接、同一次定时任务、同一次令牌刷新仍然只在一台上面进行。
 
 备份对着这一个库来做。`pg_dump` 会包含控制面、技能包源、知识库和专家记忆。
 
 【插图 2】数据库里的内容和每台自己的磁盘
 
-提示词：一张分层架构图，白底，细线框，扁平。画面中央是一个大矩形，标题「PostgreSQL」。矩形内用小标签列出五行：用户和模型、技能包源、知识库、专家记忆 agent_id、通道和任务租约。大矩形左右各有一个方框「Octop」，各自用箭头连向中央数据库。每个 Octop 旁边另画一块磁盘，磁盘上写两行：「本机工作区」「feishu-dedup.sqlite」。磁盘不要连到另一台 Octop。所有文字用简体中文，布局左右对称，不要卡通风格。
+提示词：一张分层架构图，白底，细线框，扁平。画面中央是一个大矩形，标题「PostgreSQL」。矩形内用小标签列出五行：用户和模型、技能包源、知识库、专家记忆 agent_id、通道任务和凭证租约。大矩形左右各有一个方框「Octop」，各自用箭头连向中央数据库。每个 Octop 旁边另画一块磁盘，磁盘上写两行：「本机工作区」「feishu-dedup.sqlite（缓存）」。磁盘不要连到另一台 Octop。所有文字用简体中文，布局左右对称，不要卡通风格。
 
 ## 3. 什么时候用多台
 
@@ -67,19 +69,21 @@ PostgreSQL 在这里仍然只有一台。数据库停了，所有 Octop 都不�
 
 ### 3.2 已有的 SQLite
 
-已经在用的 SQLite 数据不会自动迁过来。现在没有这个迁移工具。多台部署从一个新的 PostgreSQL 开始。
+已经在用的 SQLite 数据不会自动迁过来。现在没有这个迁移工具。多台部署从一个新的 PostgreSQL 开始。本地工作区文件也不会自动复制到可迁移的 workspace backend（如 PostgreSQL/S3/COS/OpenSandbox）：存量专家需要先手工把文件复制到目标 backend 或重新创建，再开启 `OCTOP_HA_STRICT_WORKSPACE=1`。
 
 ## 4. 一次请求会到哪一台
 
-每台 Octop 启动时，都会把已启用的专家加载到自己的内存里。租约只限制通道和定时任务，规则见 [第 2 节](#2-存在数据库里的内容)。两个用户如果被分到不同的机器，就会各自使用那台机器上的专家。工作区如果是共享的对象存储，这两台可能同时写同一批文件。入口用 cookie 把同一个浏览器固定在一台，是为了让同一次对话的请求都到这台机器。
+每台 Octop 启动时，都会把已启用的专家加载到自己的内存里。租约限制通道、定时任务和连接器凭证刷新，规则见 [第 2 节](#2-存在数据库里的内容)。两个用户如果被分到不同的机器，就会各自使用那台机器上的专家。工作区如果是共享的对象存储，这两台可能同时写同一批文件。入口用 cookie 把同一个浏览器固定在一台，是为了让同一次对话的请求都到这台机器。对话里的内部 MCP 地址指向正在跑这一轮的那台本机回环，换到另一台就对不上。
 
 页面上的实时消息和轨迹由处理这次请求的进程推送，其他进程没有这份连接。请求如果换到另一台，页面上的输出会中断。刷新之后，入口会把浏览器送到还在运行的机器。
 
-飞书用来判断消息是否重复的文件，是持有这条通道的那台机器上的 `feishu-dedup.sqlite`。这台机器换掉以后，短时间内可能会把飞书重新发来的消息再处理一次。
+飞书 adapter 会在本机保留 `feishu-dedup.sqlite` 作为单节点快速去重缓存；跨副本的重复消息由 Octop 控制面的 `channel_inbound_dedup` 幂等账本统一兜底。其他 IM 渠道的进程内去重也经过同一入口。
 
 ### 4.1 每台自己的数据目录
 
-每台机器使用自己的数据目录。容器里这个目录是 `/data/.octop`。同一目录不要用 NFS 挂给多台同时写。飞书去重和默认工作区都是本机文件。各台共用的是数据库。
+每台机器使用自己的数据目录。容器里这个目录是 `/data/.octop`。同一目录不要用 NFS 挂给多台同时写。飞书去重与默认工作区仍是本机文件/缓存。`connector-cli` 里的飞书、企微、钉钉、Agently 登录状态会加密写入数据库的 `connector_cli_state`，本机目录只作缓存：每台在调用 CLI 前按数据库版本恢复，登录、刷新或注销后写回。企微也可以从数据库里的机器人密钥重新写出本机文件。各台共用的是数据库。
+
+HA 下本地 `config.json` / `env` 的写入接口返回 409，共享配置用 Helm/部署环境变量；节点本地 `sessions/*.jsonl` 写入和本地读取兜底关闭，历史以 PostgreSQL/可迁移 workspace 为准；`.maintenance` 只排空当前副本。完整本地状态清单见 [enterprise-ha.md](./enterprise-ha.md) 第 8 节。
 
 ### 4.2 入口和管理员密码
 
@@ -191,13 +195,16 @@ frontend octop
 backend octop
     balance roundrobin
     cookie OCTOP_AFFINITY insert indirect nocache
+    option httpchk GET /api/health/ready
+    http-check expect status 200
+    timeout check 5s
     timeout server 1h
     timeout tunnel 1h
-    server a 10.0.0.11:8088 check cookie a
-    server b 10.0.0.12:8088 check cookie b
+    server a 10.0.0.11:8088 check inter 5s fall 3 rise 2 cookie a
+    server b 10.0.0.12:8088 check inter 5s fall 3 rise 2 cookie b
 ```
 
-`timeout tunnel` 设得长一些，不然对话的 WebSocket 会被代理断开。上传大小和 `OCTOP_MAX_UPLOAD_MB` 保持一致，默认是 100MB。代理如果只能按来源 IP 分流，同一个网络出口后面的用户会进入同一台。用户少的时候可以先这样，用户多了以后改成按 cookie 分流。
+健康检查必须打 `/api/health/ready` 并期望 200，不能用默认 TCP `check`，否则未就绪副本仍可能接到流量。`timeout tunnel` 设得长一些，不然对话的 WebSocket 会被代理断开。上传大小和 `OCTOP_MAX_UPLOAD_MB` 保持一致，默认是 100MB。代理如果只能按来源 IP 分流，同一个网络出口后面的用户会进入同一台。用户少的时候可以先这样，用户多了以后改成按 cookie 分流。
 
 ### 5.4 检查两台是否共用一个库
 
@@ -208,9 +215,23 @@ curl -fsS http://127.0.0.1:8088/api/health
 curl -fsS http://127.0.0.1:8089/api/health
 ```
 
-两边返回里的 `ok` 和 `db` 都是 true，`users_loaded` 的数字也相同。在一台创建一个用户或模型，另一台刷新后能看到。日志里，拿到租约的那台会执行通道和定时任务，其他台会记下自己跳过了。
+两边返回里的 `ok` 和 `db` 都是 true。在一台创建一个用户或模型，另一台刷新后能看到。日志里，拿到租约的那台会执行通道和定时任务，其他台会记下自己跳过了。
 
 增加第三台时，使用同一组数据库变量和新的数据目录，再把这台加到代理的后端列表里。
+
+### 5.5 连接池、TLS 和 PgBouncer
+
+每台 Octop 控制面默认 `pool_min_size=1`、`pool_max_size=8`，可通过 `OCTOP_DATABASE_POOL_MIN_SIZE` / `OCTOP_DATABASE_POOL_MAX_SIZE` 调整；`OCTOP_DATABASE_CONNECT_TIMEOUT`（默认 5s）限制建连，`OCTOP_DATABASE_STATEMENT_TIMEOUT_MS` / `OCTOP_DATABASE_LOCK_TIMEOUT_MS` / `OCTOP_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`（默认 0 表示用数据库默认）限制工作连接超时。Helm 对应 `database.pool.minSize`、`database.pool.maxSize` 与 `database.*Timeout*`。
+
+连接预算按每副本 `pool_max_size + 1（LISTEN）+ 会话锁并发（默认按 4）+ 裸连接并发（默认按 2）+ 1（启动迁移锁）` 计算，再乘副本数并加管理预留 20。例如 3 副本、pool max 8 建议 PostgreSQL `max_connections >= 3*16+20=68`。聚合 SQLite/内容/记忆等瞬时连接并发很高时按实际值上调；后台任务的 workspace/记忆连接不都来自控制面池。完整公式和默认值见 [enterprise-ha.md](./enterprise-ha.md) 第 10 节。
+
+TLS 统一用 `OCTOP_DATABASE_SSLMODE`（`require`/`verify-ca`/`verify-full` 等）与 `OCTOP_DATABASE_SSLROOTCERT`；显式值会覆盖 `OCTOP_DATABASE_URL` 里的 `sslmode`，并同步到知识库/技能包 PostgreSQL 内容后端（此前 hardcode `prefer`）。CA 文件需挂进容器路径；使用 PostgreSQL workspace backend 时如要自定义 CA，需安装到系统信任或设置 libpq 的 `PGSSLROOTCERT`。
+
+PgBouncer / RDS Proxy：
+- **session pooling** 可直接用，保持默认 `OCTOP_DATABASE_POOLING_MODE=session`。
+- **transaction pooling** 与 session 级 `pg_advisory_lock`、`LISTEN/NOTIFY`、prepared statements 不兼容，必须再提供绕过代理的直连 DSN：`OCTOP_DATABASE_POOLING_MODE=transaction` + `OCTOP_DATABASE_DIRECT_URL=postgresql://...@主库:5432/...`。缺少直连 URL 或直连 URL 与池化 URL 相同会启动/readiness 报错；配置后普通事务走池化 DSN，LISTEN、迁移、会话锁和 legacy 内容表迁移走直连 DSN，控制面池禁用服务端 prepared statements、超时改为每事务 `SET LOCAL`。Helm 用 `database.poolingMode=transaction` 和 `database.directUrlSecret`（Secret 的 `url` key）。
+
+主备切换由 DBA/托管服务负责：同步复制 RPO=0，异步复制 RPO 取决于复制；旧主必须被 fencing，不能继续写入。切换后 Octop 会丢弃坏连接并重连、重新订阅 LISTEN、依赖 PostgreSQL 释放失联连接的 session advisory lock，并按 DB 时钟在租期到期后接管任务；`realtime_frames` 还检测 identity 序列回退并重放/去重最近窗口，避免跳过新帧。演练步骤和自动化测试见 [enterprise-ha.md](./enterprise-ha.md) 第 10 节；容器化主备提升演练可运行 `OCTOP_TEST_DOCKER_PG=1 uv run pytest tests/integration/test_pg_failover_container.py -q`（需要 Docker 与 `pgvector/pgvector:pg16`，默认跳过）。
 
 ## 6. 在 Kubernetes 上安装
 
@@ -340,11 +361,34 @@ helm upgrade octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 
 备份使用 `pg_dump`。每台本地目录里主要是这台自己的运行文件。如果还有专家使用默认的本机工作区，那台机器的数据目录要单独备份。原来的 SQLite 备份不能直接还原到这套 PostgreSQL。
 
+HA 下必须使用外部高可用 PostgreSQL（Helm 自带单副本 PG 仅作试用），生产推荐 WAL/PITR + 定期 `pg_dump`。Octop 的 `backups/` 在每个 Pod 内是 emptyDir：HA 下管理台拒绝本地备份配置，禁用进程内自动备份；只有配置了共享远端目标（`OCTOP_BACKUP_REMOTE_ENABLED` + `OCTOP_BACKUP_REMOTE_BACKEND_ID`，Helm `backup.*`）才允许创建/上传/手动触发备份，并由外部调度执行；在线恢复接口返回 409。`secrets` 表不随业务 dump 导出，跨实例恢复需用 `octop backup secrets export/import/verify` 加密 escrow 单独托管并验证加密凭据可解密。恢复前必须停止/排空全部副本并阻止写入，再离线 `octop backup restore`；完整 Runbook 见 [enterprise-ha.md](./enterprise-ha.md) 第 11 节。
+
 ### 7.3 当前限制
 
 - chart 自带的数据库没有自动故障转移，也没有定时备份。
 - 实时对话不会自动换到另一台。入口如果没有按 cookie 固定，一次会话可能被分到两台，页面输出会中断。
-- 专家没有单独的租约，每台都会加载已启用的专家。
-- 飞书去重文件在持有通道的那台本地。
+- 专家没有单独的租约，每台都会加载已启用的专家；同一专家的不同 thread 在 HA 下通过 `agent_turn:{agent_id}` 租约串行执行，不会同时写同一 workspace。
+- 飞书去重文件在持有通道的那台本地，跨副本重复由控制面 `channel_inbound_dedup` 兜底；readiness 会提示该本地缓存。`connector-cli` 登录态已加密存入控制面并在故障切换时于新副本恢复，本机目录仅作缓存。
+- 非 turn 的 workspace 写入（启动初始化、技能/头像编辑、团队配置、checkpoint 回滚、发布快照）与对话共用同一个 `agent_turn:{agent_id}` 租约；冲突时接口返回 409 `AGENT_BUSY`，避免多台同时改同一专家的文件。
+- `obsidian-cli` 连接器依赖本机 Obsidian 桌面应用与 vault，HA 下禁用并返回明确错误 `HA_CAPABILITY_UNSUPPORTED`；browser、desktop、终端等仍是节点本地能力，故障切换后需重新连接。完整能力矩阵见 [enterprise-ha.md](./enterprise-ha.md) 第 9 节。
+- HITL 审批卡片在 owner 副本失联或租约到期后会收敛为 `interrupted`/`expired`，对应定时任务等待记录标为失败；非 owner 副本审批返回冲突/过期提示。
+- 维护模式可通过 `POST /api/admin/maintenance`（或 `octop admin drain`、Helm preStop 的 `.maintenance` 标记）让本副本 readiness 返回 503 并拒绝新聊天 turn；HA 下管理台写入本副本 `config.json`/自动备份配置会被拒绝，进程内自动备份不调度。
 - 已有的 SQLite 数据不会自动迁入 PostgreSQL。
 - Chart 不提供 HorizontalPodAutoscaler，副本数在 values 里手写。
+
+### 7.4 切换目标与前提
+
+这套多副本形态的边界见 [ADR 004](./adr/004-high-availability.md)。对外承诺前先确认下面几条前提：
+
+- 控制面使用 PostgreSQL，副本数至少 2，所有副本版本相同；入口按健康检查摘除不可用副本，并按 cookie 固定浏览器（见 [第 5.3 节](#53-前面的代理)、[第 6.3 节](#63-更换域名)）。
+- 专家使用可迁移的工作区后端（PostgreSQL、OpenSandbox、S3、COS 等），不要依赖本机目录或 Pod 的 emptyDir；可用用户策略 `allowed_backend_types` 限制新专家不使用本地文件系统（见 [第 3.1 节](#31-专家的文件)）。
+- PostgreSQL 的高可用与备份由部署方负责：使用托管数据库或自建流复制，并定期做 `pg_dump` 恢复演练。Octop 不提供数据库故障转移；同步复制 RPO 为 0，异步复制 RPO 取决于复制与切换方式；旧主 fencing/防 split-brain 由部署方负责。切换后 Octop 连接池、LISTEN、session lock、DB 时钟租约与 realtime 游标按 [enterprise-ha.md](./enterprise-ha.md) 第 10 节恢复；事务池需 session pooling 或直连 DSN。
+
+切换目标：
+
+- **HTTP**：入口健康检查摘除停止的副本后，新请求转到存活副本；已固定的浏览器刷新后进入存活副本。线程历史、专家记忆与 checkpoint 都在 PostgreSQL 中，刷新后可以继续对话。
+- **正在生成的回答**：会中断一次，不保证跨副本接续；需要用户重新发送或刷新后继续。
+- **定时任务与通道**：持有租约的副本停止后，约 90 秒内由其他副本接手（见 [第 2 节](#2-存在数据库里的内容)）。定时任务为至少执行一次语义；通道会重连一次。飞书通道在切换后短时间内可能重复处理消息（见 [第 7.3 节](#73-当前限制)）。
+- **数据丢失**：只取决于 PostgreSQL 的复制与备份策略，与 Octop 副本数无关。
+
+运维细节（探针 `/api/health/live` 与 `/api/health/ready`、`OCTOP_HA=1` 校验、HA 下内置 ACME 与 setup wizard 禁用、system job/proactive/knowledge/bridge 的 DB 槽位与 owner 租约、滚动升级 expand/contract 语义、备份/密钥/恢复 Runbook、Prometheus 指标/告警/Runbook、`deploy/docker/ha-drill.sh` 断言型演练与 CI 夜间/发版门禁）见 [enterprise-ha.md](./enterprise-ha.md)。

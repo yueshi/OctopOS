@@ -46,7 +46,6 @@ _SLIDING_RENEW_REMAINING_FRACTION = 2 / 3
 # Paths that bypass JWT middleware (setup wizard, health, login).
 _JWT_EXEMPT_PREFIXES = (
     "/api/setup/",
-    "/api/health/",
     "/api/i18n/",
     "/api/connectors/oauth/callback",
     "/api/internal/mcp/",
@@ -69,6 +68,11 @@ _JWT_EXEMPT_PREFIXES = (
 _JWT_EXEMPT_PATTERNS = (re.compile(r"^/api/apps/[^/]+/services/[^/]+/media/[^/]+$"),)
 _JWT_EXEMPT_EXACT = (
     "/api/health",
+    "/api/health/",
+    "/api/health/live",
+    "/api/health/live/",
+    "/api/health/ready",
+    "/api/health/ready/",
     "/api/memory-mcp/codex-review",  # Checks live Memory credential and per-token model grant.
     "/api/memory-mcp/codex-config",  # Authenticated through the live Memory space token.
     "/api/auth/login",
@@ -529,6 +533,37 @@ def require_any_permission(*keys: str) -> Callable[..., Awaitable[User]]:
         return user
 
     return _dep
+
+
+async def require_metrics_access(
+    request: Request,
+    server: OctopServer = Depends(get_server),
+    authorization: str | None = Header(None),
+    access_token: str | None = Query(None),
+) -> User | None:
+    """Allow the read-only metrics token or an admin JWT with admin_console."""
+    if getattr(request.state, "octop_metrics_token", False):
+        return None
+    cached = getattr(request.state, "octop_user", None)
+    if cached is not None:
+        user = cast("User", cached)
+    else:
+        raw = extract_raw_token(authorization=authorization, access_token=access_token)
+        if not raw:
+            raise OctopError(ErrorCode.MISSING_CREDENTIALS, "missing credentials")
+        user = resolve_user_from_token(
+            server,
+            raw,
+            method=request.method,
+            path=request.url.path,
+        )
+    if getattr(user, "kind", "member") == "guest" or not user_has_permission(user, "admin_console"):
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "permission required",
+            details={"permission": "admin_console"},
+        )
+    return user
 
 
 def require_admin() -> Callable[..., Awaitable[User]]:

@@ -22,7 +22,10 @@ from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRow
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.services import RepoBundle
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.events.connector_poll import parse_poll_config
+from octop.infra.events.connector_poll import (
+    CREATION_MIN_INTERVAL_SECONDS,
+    parse_poll_config,
+)
 from octop.infra.events.rate_limit import DEFAULT_LIMIT_PER_MINUTE, SlidingWindowLimiter
 from octop.infra.events.security import REPLAY_WINDOW_SECONDS, verify_signature
 
@@ -135,7 +138,7 @@ class ExternalEventService:
     ) -> None:
         self._repos = repos
         self._secret_repo = secret_repo
-        self._limiter = limiter or SlidingWindowLimiter()
+        self._limiter = limiter or SlidingWindowLimiter(quota_repo=repos.quota_repo)
         self._connector_runner = connector_runner
 
     # ----- sources -----------------------------------------------------------
@@ -267,7 +270,7 @@ class ExternalEventService:
     def _validate_poll_config(
         self, *, owner_user_id: int, config: dict[str, Any], is_admin: bool
     ) -> None:
-        parsed = parse_poll_config(config)
+        parsed = parse_poll_config(config, min_interval_seconds=CREATION_MIN_INTERVAL_SECONDS)
         self._validate_connector_instance(
             owner_user_id=owner_user_id,
             instance_id=parsed.instance_id,
@@ -520,6 +523,7 @@ class ExternalEventService:
             source_id,
             now=now,
             limit=DEFAULT_LIMIT_PER_MINUTE,
+            scope="webhook",
         )
 
     def verify_webhook(
@@ -588,7 +592,9 @@ class ExternalEventService:
             if not matches_filter(item, clean_type, payload):
                 continue
             if item.max_per_minute and not self._limiter.allow(
-                f"subscription:{item.subscription_id}", limit=item.max_per_minute
+                f"subscription:{item.subscription_id}",
+                limit=item.max_per_minute,
+                scope="subscription",
             ):
                 rate_limited += 1
                 continue

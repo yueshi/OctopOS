@@ -44,6 +44,8 @@ def build_app_service(
         external_source_repo=repos.external_source_repo,
         external_subscription_repo=repos.external_subscription_repo,
         setup_plan_repo=repos.app_setup_plan_repo,
+        quota_repo=repos.quota_repo,
+        upload_session_repo=repos.upload_session_repo,
         external_tool_runner=external_tool_runner,
     )
 
@@ -59,6 +61,7 @@ def build_webhook_service(
         source_repo=repos.external_source_repo,
         subscription_repo=repos.external_subscription_repo,
         secret_repo=repos.secret_repo,
+        quota_repo=repos.quota_repo,
     )
 
 

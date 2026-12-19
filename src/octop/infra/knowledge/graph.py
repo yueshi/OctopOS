@@ -11,11 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from octop.infra.db.lease import RENEW_SECONDS
+from octop.infra.db.repos.ha_state import ha_state_for_services
+from octop.infra.instance import get_instance_id
 from octop.infra.knowledge.graph_extract import GraphExtractor, get_graph_capability
 from octop.infra.knowledge.graph_store import (
     STATUS_FAILED,
@@ -23,20 +26,26 @@ from octop.infra.knowledge.graph_store import (
     STATUS_PROCESSING,
     STATUS_READY,
     ChunkGraph,
+    GraphDocumentState,
     GraphRelation,
     KnowledgeGraphStore,
     PgKnowledgeGraphStore,
     SqliteKnowledgeGraphStore,
     entity_key,
+    passage_digest,
 )
-from octop.infra.knowledge.plane import open_knowledge_index, postgres_database
+from octop.infra.knowledge.plane import open_knowledge_index, postgres_database, postgres_pool
+from octop.infra.users.llm_metering import llm_metering_scope, metering_context_for_services
 
 logger = logging.getLogger(__name__)
 
 # One document at a time; its chunks are extracted by a few parallel model calls.
 GRAPH_CONCURRENCY = 1
+GRAPH_JOB_LEASE_SECONDS = 600
 _CHUNK_WORKERS = 4
 _graph_semaphore: asyncio.Semaphore | None = None
+# Documents queued in this process, so a second build click does not queue them twice.
+_queued: set[tuple[str, str]] = set()
 
 _MAX_SEEDS = 8
 _MAX_NEIGHBORS = 20
@@ -52,6 +61,7 @@ ChunkExtractor = Callable[..., ChunkGraph]
 def reset_graph_semaphore_for_tests() -> None:
     global _graph_semaphore
     _graph_semaphore = None
+    _queued.clear()
 
 
 def _get_graph_semaphore() -> asyncio.Semaphore:
@@ -66,7 +76,7 @@ def open_knowledge_graph(services: Any, kb_id: str) -> KnowledgeGraphStore:
     database = postgres_database(services)
     if database is None:
         return SqliteKnowledgeGraphStore(kb_id)
-    return PgKnowledgeGraphStore(kb_id, database)
+    return PgKnowledgeGraphStore(kb_id, database, db=postgres_pool(services))
 
 
 def graph_enabled(services: Any) -> bool:
@@ -83,7 +93,13 @@ def build_document_graph(
     *,
     extractor: ChunkExtractor | None = None,
 ) -> None:
-    """Extract one indexed document's chunks and replace its part of the graph."""
+    """Extract one indexed document's chunks and replace its part of the graph.
+
+    A chunk whose text was extracted before (an interrupted build, an earlier
+    attempt, a reindex that kept the text, or a copy in another document) is
+    taken from the store instead of the model. Each new extraction is stored
+    as soon as it arrives, so an interruption loses at most the calls in flight.
+    """
     store = open_knowledge_graph(services, kb_id)
     document = services.knowledge_repo.get_document(doc_id)
     if document is None or document.kb_id != kb_id or document.is_dir:
@@ -94,24 +110,51 @@ def build_document_graph(
         if document.status != "ready":
             raise RuntimeError("knowledge document is not indexed yet")
         chunks = open_knowledge_index(services, kb_id).list_doc_chunks(doc_id)
-        extract = extractor or GraphExtractor(services)
+        digests = {ordinal: passage_digest(text) for ordinal, text in chunks}
+        cached = store.cached_chunks(list(digests.values()))
+        results: dict[int, ChunkGraph | None] = {}
+        missing: list[tuple[int, str]] = []
+        for ordinal, text in chunks:
+            hit = cached.get(digests[ordinal])
+            if hit is not None:
+                results[ordinal] = replace(hit, ordinal=ordinal)
+            else:
+                missing.append((ordinal, text))
 
-        def run(item: tuple[int, str]) -> ChunkGraph | None:
-            ordinal, text = item
+        if missing:
+            extract = extractor or GraphExtractor(services)
             try:
-                return extract(filename=document.filename, ordinal=ordinal, text=text)
+                base = services.knowledge_repo.get_base(kb_id)
             except Exception:
-                logger.warning(
-                    "knowledge graph extraction failed for %s chunk %s",
-                    doc_id,
-                    ordinal,
-                    exc_info=True,
-                )
-                return None
+                base = None
+            meter = metering_context_for_services(
+                services,
+                source="knowledge_graph",
+                user_id=int(getattr(base, "owner_user_id", 0) or 0),
+                thread_id=doc_id,
+            )
 
-        with ThreadPoolExecutor(max_workers=_CHUNK_WORKERS) as pool:
-            results = list(pool.map(run, chunks))
-        extracted = [result for result in results if result is not None]
+            def run(item: tuple[int, str]) -> ChunkGraph | None:
+                ordinal, text = item
+                try:
+                    with llm_metering_scope(meter):
+                        found = extract(filename=document.filename, ordinal=ordinal, text=text)
+                except Exception:
+                    logger.warning(
+                        "knowledge graph extraction failed for %s chunk %s",
+                        doc_id,
+                        ordinal,
+                        exc_info=True,
+                    )
+                    return None
+                found = replace(found, ordinal=ordinal, digest=digests[ordinal])
+                store.save_chunk(doc_id, found)
+                return found
+
+            with ThreadPoolExecutor(max_workers=_CHUNK_WORKERS) as pool:
+                for (ordinal, _text), result in zip(missing, pool.map(run, missing), strict=True):
+                    results[ordinal] = result
+        extracted = [result for _ordinal, result in sorted(results.items()) if result is not None]
         failed = len(results) - len(extracted)
         if chunks and not extracted:
             raise RuntimeError("knowledge graph extraction failed for every passage")
@@ -123,16 +166,57 @@ def build_document_graph(
 
 
 def enqueue_document_graph(services: Any, kb_id: str, doc_id: str) -> asyncio.Task[None]:
-    """Schedule one document's extraction outside the event loop."""
+    """Schedule one document's extraction outside the event loop.
+
+    A DB job claim (``job_claims``) prevents other replicas from extracting the
+    same document concurrently.
+    """
     loop = asyncio.get_running_loop()
     sem = _get_graph_semaphore()
+    job = (kb_id, doc_id)
+    ha = ha_state_for_services(services)
+    owner = get_instance_id()
+    job_key = f"knowledge_graph:{kb_id}:{doc_id}"
+    if ha is not None and not ha.claim_job(
+        job_key, owner, lease_seconds=GRAPH_JOB_LEASE_SECONDS, allow_same_owner=True
+    ):
+
+        async def _skip() -> None:
+            return None
+
+        return asyncio.create_task(_skip())
+    _queued.add(job)
 
     async def _run() -> None:
         async with sem:
+            if ha is not None and not ha.claim_job(
+                job_key, owner, lease_seconds=GRAPH_JOB_LEASE_SECONDS, allow_same_owner=True
+            ):
+                return
+            # Leaving the queue before the build starts lets a reindex during it queue a rerun.
+            _queued.discard(job)
+            future = loop.run_in_executor(None, build_document_graph, services, kb_id, doc_id)
             try:
-                await loop.run_in_executor(None, build_document_graph, services, kb_id, doc_id)
-            except Exception:
-                logger.warning("knowledge graph build failed for %s", doc_id, exc_info=True)
+                while True:
+                    done, _pending = await asyncio.wait({future}, timeout=RENEW_SECONDS)
+                    if done:
+                        try:
+                            future.result()
+                        except Exception:
+                            logger.warning(
+                                "knowledge graph build failed for %s", doc_id, exc_info=True
+                            )
+                        break
+                    if ha is not None:
+                        await asyncio.to_thread(
+                            ha.renew_job,
+                            job_key,
+                            owner,
+                            lease_seconds=GRAPH_JOB_LEASE_SECONDS,
+                        )
+            finally:
+                if ha is not None:
+                    await asyncio.to_thread(ha.release_job, job_key, owner)
 
     return asyncio.create_task(_run())
 
@@ -155,16 +239,33 @@ def mark_document_reindexed(services: Any, kb_id: str, doc_id: str) -> bool:
     return bool(capability["usable"])
 
 
+def needs_extraction(state: GraphDocumentState | None) -> bool:
+    """True unless the document is fully in the graph."""
+    return state is None or state.status != STATUS_READY or bool(state.error)
+
+
 def enqueue_base_graph(services: Any, kb_id: str, doc_ids: Sequence[str]) -> int:
-    """Queue extraction for *doc_ids* and forget documents that no longer exist."""
+    """Queue extraction for what is not in the graph yet; forget deleted documents.
+
+    Documents already fully extracted are left alone, and documents that are
+    partial, failed or were interrupted only send the passages that have no
+    stored extraction. Building again therefore continues where the last
+    build stopped; deleting the graph first starts over.
+    """
     store = open_knowledge_graph(services, kb_id)
-    wanted = set(doc_ids)
-    for stale in set(store.document_states()) - wanted:
+    states = store.document_states()
+    for stale in set(states) - set(doc_ids):
         store.delete_document(stale)
+    queued = 0
     for doc_id in doc_ids:
+        if not needs_extraction(states.get(doc_id)):
+            continue
+        queued += 1
+        if (kb_id, doc_id) in _queued:
+            continue
         store.mark_document(doc_id, STATUS_PENDING)
         enqueue_document_graph(services, kb_id, doc_id)
-    return len(doc_ids)
+    return queued
 
 
 def resume_pending_graph_jobs(services: Any) -> None:
@@ -178,7 +279,9 @@ def resume_pending_graph_jobs(services: Any) -> None:
         for base in services.knowledge_repo.list_all():
             states = open_knowledge_graph(services, base.id).document_states()
             for doc_id, state in states.items():
-                if state.status in (STATUS_PENDING, STATUS_PROCESSING):
+                if state.status in (STATUS_PENDING, STATUS_PROCESSING) and (
+                    (base.id, doc_id) not in _queued
+                ):
                     enqueue_document_graph(services, base.id, doc_id)
     except Exception:
         # The graph is optional; trouble reading it must not stop the server from starting.
@@ -264,14 +367,24 @@ def expand_query(
 # -- views -------------------------------------------------------------------
 
 
-def graph_stats(store: KnowledgeGraphStore, doc_ids: Sequence[str]) -> dict[str, Any]:
-    """Counts for the dashboard: graph size and how many documents are in it."""
+def graph_stats(store: KnowledgeGraphStore, documents: Mapping[str, int]) -> dict[str, Any]:
+    """Counts for the dashboard: graph size and how much of the base is in it.
+
+    *documents* maps each indexed document to its number of passages.
+    """
     states = store.document_states()
+    cached = store.cached_counts()
     entities, relations = store.counts()
     tally = {STATUS_PENDING: 0, STATUS_PROCESSING: 0, STATUS_READY: 0, STATUS_FAILED: 0}
     partial = 0
-    for doc_id in doc_ids:
+    extracted = 0
+    for doc_id, passages in documents.items():
         state = states.get(doc_id)
+        if not needs_extraction(state):
+            # Documents built before passages were cached have no cached rows.
+            extracted += passages
+        else:
+            extracted += min(cached.get(doc_id, 0), passages)
         if state is None:
             continue
         tally[state.status] = tally.get(state.status, 0) + 1
@@ -281,11 +394,13 @@ def graph_stats(store: KnowledgeGraphStore, doc_ids: Sequence[str]) -> dict[str,
         "built": bool(states),
         "entities": entities,
         "relations": relations,
-        "documents_total": len(doc_ids),
+        "documents_total": len(documents),
         "documents_ready": tally[STATUS_READY],
         "documents_partial": partial,
         "documents_pending": tally[STATUS_PENDING] + tally[STATUS_PROCESSING],
         "documents_failed": tally[STATUS_FAILED],
+        "passages_total": sum(documents.values()),
+        "passages_extracted": extracted,
     }
 
 
