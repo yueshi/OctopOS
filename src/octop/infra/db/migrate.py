@@ -2309,6 +2309,14 @@ def _ensure_invite_redemptions_schema(db: DatabasePool) -> None:
                 conn.execute(f"ALTER TABLE user_invites DROP COLUMN {column}")
 
 
+def _ensure_invite_expert_template_schema(db: DatabasePool) -> None:
+    """Ensure user_invites has default-expert template columns (v29)."""
+    if not _table_exists(db, "user_invites"):
+        return
+    _ensure_column(db, "user_invites", "create_default_expert", "INTEGER NOT NULL DEFAULT 1")
+    _ensure_column(db, "user_invites", "expert_template_id", "TEXT")
+
+
 def _ensure_user_mfa_schema(db: DatabasePool) -> None:
     """MFA tables + users.mfa_* / password_version columns (v25). Idempotent."""
     if not _table_exists(db, "users"):
@@ -4405,6 +4413,8 @@ def _reconcile_pre_squash_schema_version(db: DatabasePool) -> None:
                 _ensure_instance_lease_schema(db)
             if max_version >= 26:
                 _ensure_invite_redemptions_schema(db)
+            if max_version >= 29:
+                _ensure_invite_expert_template_schema(db)
             with db.connect() as conn:
                 conn.execute("UPDATE _schema_version SET version = %s", (max_version,))
             return
@@ -4458,6 +4468,7 @@ def _reconcile_pre_squash_schema_version(db: DatabasePool) -> None:
         _ensure_instance_lease_schema(db)
     if max_version >= 26:
         _ensure_invite_redemptions_schema(db)
+    _ensure_invite_expert_template_schema(db)
     with db.connect() as conn:
         conn.execute("UPDATE _schema_version SET version = ?", (max_version,))
 
@@ -4936,6 +4947,11 @@ def _run_migrations_locked(db: DatabasePool) -> None:
             with db.connect() as conn:
                 conn.execute("UPDATE _schema_version SET version = ?", (version,))
             continue
+        if version == 29:
+            _ensure_invite_expert_template_schema(db)
+            with db.connect() as conn:
+                conn.execute("UPDATE _schema_version SET version = ?", (version,))
+            continue
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
             with db.connect() as conn, conn.transaction():
@@ -5024,6 +5040,7 @@ def _run_migrations_locked(db: DatabasePool) -> None:
     _ensure_thread_contributed_schema(db)
     _ensure_care_push_reply_schema(db)
     _ensure_invite_redemptions_schema(db)
+    _ensure_invite_expert_template_schema(db)
     _ensure_usage_log_preserve_history_schema(db)
     _grant_default_nav_permissions(db)
     _grant_personalization_tab_permissions(db)

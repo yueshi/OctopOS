@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from octop.infra.cron.manager import CronManager
     from octop.infra.db.repos.agents import AgentRepo, AgentRow
     from octop.infra.db.repos.connectors import ConnectorRepo
+    from octop.infra.db.repos.thread_messages import ThreadMessageRepo
     from octop.infra.db.repos.usage import UsageRepo
     from octop.infra.db.repos.users import UserRepo
     from octop.infra.db.services import RepoBundle
@@ -31,6 +32,7 @@ class SlashCtx:
     agent_repo: AgentRepo | None = None
     connector_repo: ConnectorRepo | None = None
     usage_repo: UsageRepo | None = None
+    message_repo: ThreadMessageRepo | None = None
     user_repo: UserRepo | None = None
     channel_identity_repo: Any | None = None
     channel_bind_code_repo: Any | None = None
@@ -105,6 +107,7 @@ def build_slash_ctx(
     user_repo: Any | None = None,
     agent_manager: AgentManager | None = None,
     usage_repo: Any | None = None,
+    message_repo: Any | None = None,
     cron_manager: CronManager | None = None,
     paths: Any | None = None,
     agent_id: str,
@@ -141,6 +144,7 @@ def build_slash_ctx(
         agent_repo = agent_repo or repos.agent_repo
         connector_repo = connector_repo or repos.connector_repo
         usage_repo = usage_repo or repos.usage_repo
+        message_repo = message_repo or repos.thread_message_repo
         channel_identity_repo = channel_identity_repo or repos.channel_identity_repo
         channel_bind_code_repo = channel_bind_code_repo or repos.channel_bind_code_repo
         channel_link_code_repo = channel_link_code_repo or repos.channel_link_code_repo
@@ -182,6 +186,7 @@ def build_slash_ctx(
         agent_repo=agent_repo,
         connector_repo=connector_repo,
         usage_repo=usage_repo,
+        message_repo=message_repo,
         user_repo=user_repo,
         channel_identity_repo=channel_identity_repo,
         channel_bind_code_repo=channel_bind_code_repo,
