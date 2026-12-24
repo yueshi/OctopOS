@@ -198,6 +198,10 @@ async def iter_dashboard_hitl_resume_sse(
                     if isinstance(content, str) and content:
                         answer_parts.append(content)
                 elif ctype == "hitl_required":
+                    if followup_pause:
+                        # LangGraph astream v2 emits the same interrupt on both
+                        # updates and values frames; register and forward once.
+                        continue
                     followup_pause = True
                     request_payload = chunk.get("request")
                     if isinstance(request_payload, dict):

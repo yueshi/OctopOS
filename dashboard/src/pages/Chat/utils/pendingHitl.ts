@@ -24,6 +24,12 @@ export function isResumableHitl(
 
 /** Unanswered ``ask_user_question`` is a pause, not a running tool. */
 export function isPausedAskTool(message: ChatMessage): boolean {
+  if (
+    message.hitlData &&
+    (message.hitlData.status ?? "pending") !== "pending"
+  ) {
+    return false;
+  }
   return (
     message.toolData?.name === ASK_USER_TOOL_NAME &&
     message.toolData.output === undefined
@@ -131,9 +137,7 @@ export function findPendingAsk(messages: ChatMessage[]): PendingAsk | null {
       messageId: message.id,
       actions: hitl.action_requests,
       questions,
-      ...(questions.length > 0 && hitl.pending_id
-        ? { pendingId: hitl.pending_id }
-        : {}),
+      ...(hitl.pending_id ? { pendingId: hitl.pending_id } : {}),
     };
   }
   return null;
