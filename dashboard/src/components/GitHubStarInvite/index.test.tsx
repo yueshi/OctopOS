@@ -32,7 +32,7 @@ it("opens the fixed repository without claiming that a star was successful", () 
   render(<GitHubStarInvite probe={{ kind: "web" }} onAction={action} />);
   const link = screen.getByRole("link");
   expect(link.getAttribute("href")).toBe(
-    "https://github.com/TencentCloud/Octop",
+    "https://github.com/yueshi/OctopOS",
   );
   expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   expect(link.getAttribute("target")).toBe("_blank");

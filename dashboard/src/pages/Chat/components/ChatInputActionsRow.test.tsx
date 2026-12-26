@@ -779,6 +779,7 @@ describe("ChatInputActionsRow reasoning menu", () => {
           <ChatInputActionsRow
             {...baseProps}
             availableModels={[alwaysOnModel]}
+            selectedModel="Provider/MiniMax-M3.1-Flash"
             reasoningMode="enabled"
             reasoningEffort="medium"
             onReasoningChange={onReasoningChange}

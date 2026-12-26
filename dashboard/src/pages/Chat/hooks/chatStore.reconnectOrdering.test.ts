@@ -78,6 +78,7 @@ it.each([
         undefined,
         undefined,
         null,
+        undefined,
         "mine",
       );
       await Promise.resolve();

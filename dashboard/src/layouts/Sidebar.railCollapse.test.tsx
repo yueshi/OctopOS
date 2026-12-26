@@ -123,13 +123,10 @@ describe("nav rail fold control", () => {
     ).toBeTruthy();
   });
 
-  it("uses the OctopOS app mark when collapsed", () => {
+  it("uses the app mark when collapsed", () => {
     renderSidebar({ collapsed: true });
-    const mark = screen.getByAltText("OctopOS") as HTMLImageElement;
-    expect(mark.getAttribute("src")).toMatch(
-      /logo_vertical_(dark|white)\.svg$/,
-    );
-    expect(mark.getAttribute("src")).not.toContain("logo_mark.svg");
+    const mark = screen.getByAltText("Octop") as HTMLImageElement;
+    expect(mark.getAttribute("src")).toBe("/logo_mark.svg");
   });
 
   it("keeps the mobile close control in its drawer header", async () => {

@@ -843,10 +843,6 @@ export default function MinimalAgentSessionNav({
           onClick={() => void refreshSessions()}
         />
         <ExpertSortMenu mode={sortMode} onChange={setSortMode} />
-        <SessionRefreshButton
-          busy={refreshingSessions}
-          onClick={() => void refreshSessions()}
-        />
       </div>
       <ChatNavDrawerHost scope={navCreate.scope} onClose={navCreate.close} />
       {visibleAgents.length === 0 &&

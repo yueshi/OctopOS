@@ -778,35 +778,36 @@ export default function ChatInputActionsRow({
           )}
         </>
       )}
-      {reasoningModelCapability.adapter !== "status_only" &&
-        reasoningModelCapability.efforts.length > 0 && (
-          <>
-            <div className={styles.reasoningMenuDivider} />
-            <div className={styles.reasoningMenuSectionLabel}>
-              {t("chat.reasoningEffort", "思考强度")}
-            </div>
-            {reasoningModelCapability.efforts.map((effort) => (
-              <button
-                key={effort}
-                type="button"
-                className={`${styles.reasoningMenuChoice} ${
-                  reasoningEffort === effort
-                    ? styles.reasoningMenuChoiceActive
-                    : ""
-                }`}
-                onClick={() =>
-                  onReasoningChange?.(
-                    reasoningMode === "disabled" ? "enabled" : reasoningMode,
-                    effort,
-                  )
-                }
-              >
-                <span>{effort}</span>
-                {reasoningEffort === effort && <Check size={16} />}
-              </button>
-            ))}
-          </>
-        )}
+      {alwaysOnReasoning && reasoningModelCapability.efforts.length > 0 && (
+        <>
+          <div className={styles.reasoningMenuDivider} />
+          <div className={styles.reasoningMenuSectionLabel}>
+            {t("chat.reasoningEffort", "思考强度")}
+          </div>
+          {reasoningModelCapability.efforts.map((effort) => (
+            <button
+              key={effort}
+              type="button"
+              className={cx(
+                styles.reasoningMenuChoice,
+                activeReasoningEffort === effort &&
+                  styles.reasoningMenuChoiceActive,
+              )}
+              onClick={() =>
+                applyModelReasoningChange(
+                  activeReasoningMode === "disabled"
+                    ? "enabled"
+                    : activeReasoningMode,
+                  effort,
+                )
+              }
+            >
+              <span>{effort}</span>
+              {activeReasoningEffort === effort && <Check size={16} />}
+            </button>
+          ))}
+        </>
+      )}
     </div>
   ) : null;
 
