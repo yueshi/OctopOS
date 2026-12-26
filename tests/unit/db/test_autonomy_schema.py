@@ -1,9 +1,9 @@
 """Digital-employee autonomy columns (docs/digital-employee-plan.md S1.1).
 
-The columns ship inside the unreleased v25 pair: SQLite has no
-``ALTER TABLE ... ADD COLUMN IF NOT EXISTS``, so the bare ALTERs in
-``025_light_apps.sql`` are applied by ``migrate._ensure_autonomy_schema``
-instead. These tests pin the three cases that helper exists for.
+The columns ship inside the OctopOS extension baseline (055): SQLite has no
+``ALTER TABLE ... ADD COLUMN IF NOT EXISTS``, so they are applied by
+``migrate._ensure_autonomy_schema``. These tests pin the three cases that
+helper exists for.
 """
 
 from __future__ import annotations

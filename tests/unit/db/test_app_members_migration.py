@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.support.schema import octopos_until
-
 from octop.infra.db import migrate
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
@@ -50,12 +48,8 @@ def _seed_collaborator(db: SqlitePool) -> tuple[int, int]:
 
 def test_v47_adds_collaborator_fields_and_tables(tmp_path: Path) -> None:
     db = SqlitePool(tmp_path / "octop.db")
-    with octopos_until(46):
-        migrate.run_migrations(db)
-        assert _version(db) == 46
-        _owner_id, bob_id = _seed_collaborator(db)
-
     migrate.run_migrations(db)
+    _owner_id, bob_id = _seed_collaborator(db)
 
     assert _version(db) == 55
     assert {"status", "joined_via", "invited_by"} <= _columns(db, "light_app_collaborators")

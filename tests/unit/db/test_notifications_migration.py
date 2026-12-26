@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.support.schema import octopos_until
-
 from octop.infra.db import migrate
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.users import UserRepo
@@ -25,14 +23,10 @@ def _columns(db: SqlitePool) -> set[str]:
         return {row["name"] for row in conn.execute("PRAGMA table_info(notifications)")}
 
 
-def test_v39_creates_notifications_table(tmp_path: Path) -> None:
+def test_baseline_creates_notifications_table(tmp_path: Path) -> None:
     db = SqlitePool(tmp_path / "octop.db")
-    with octopos_until(38):
-        migrate.run_migrations(db)
-        assert _version(db) == 38
-        UserRepo(db).create(username="alice", password_hash="h", role="user")
-
     migrate.run_migrations(db)
+    UserRepo(db).create(username="alice", password_hash="h", role="user")
 
     assert _version(db) == 55
     assert {

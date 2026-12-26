@@ -1,14 +1,14 @@
 """OctopOS-owned migrations, kept outside Octop's core migration numbering.
 
-Our feature branch added schema 025-052 on top of upstream v1.0.2. Upstream
-v1.0.3b8 introduced 022-026 with overlapping numbers, so the fork's files now
-run as an extension namespace (``octopos``) with their own watermark in
-``_extension_schema``. Core migrations keep upstream's numbering.
+The fork's schema runs as an extension namespace (``octopos``) with its own
+watermark in ``_extension_schema``; core migrations keep upstream's numbering
+and files untouched.
 
-Legacy fork databases recorded 025-052 in ``_schema_version`` while upstream
-022-026 were never applied. :func:`adopt_legacy_layout` rewinds the core
-watermark to the fork base (21) and moves the recorded value to the extension
-watermark; the core runner then applies upstream's idempotent 022-026 helpers.
+Since the ``octopos-v1.0.3.1`` release baseline the extension stream is
+frozen to a single baseline migration (version 55, implemented by
+``migrate.ensure_octopos_schema``). Pre-baseline development databases are not
+supported for upgrade; new fork migrations continue at version 56 and are
+append-only.
 """
 
 from __future__ import annotations
@@ -25,18 +25,6 @@ logger = logging.getLogger(__name__)
 
 NAMESPACE = "octopos"
 MIGRATIONS_DIR = Path(__file__).with_name("octopos_migrations")
-
-# Highest core migration in upstream v1.0.2, the commit our fork branched from.
-FORK_CORE_BASE = 21
-
-# Extension 025 is the first fork migration; lower values are not our layout.
-MIN_FORK_VERSION = 25
-
-_CREATE_TABLE = (
-    "CREATE TABLE IF NOT EXISTS _extension_schema ("
-    "namespace TEXT PRIMARY KEY, version INTEGER NOT NULL)"
-)
-_PG_ADOPT_LOCK_KEY = 0x6F63746F5F61646F  # "octop_ado"
 
 
 def _placeholder(db: Any) -> str:
@@ -99,45 +87,6 @@ def max_supported_version(dialect: str) -> int:
     from octop.infra.db.migrate import _max_discovered_version
 
     return max(_max_discovered_version(dialect), max_discovered_version(dialect))
-
-
-def adopt_legacy_layout(db: Any) -> None:
-    """One-time conversion of a pre-split OctopOS database.
-
-    Only acts when ``light_apps`` exists and ``_schema_version`` still carries
-    a fork migration number (>= 25) while ``_extension_schema`` has no
-    ``octopos`` row. Runs before the core migration loop so upstream 022-026
-    are not skipped by the old high watermark.
-    """
-    if not _table_exists(db, "light_apps"):
-        return
-
-    with db.transaction() as conn:
-        if db.dialect == "postgresql":
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (_PG_ADOPT_LOCK_KEY,))
-        conn.execute(_CREATE_TABLE)
-        existing = _read_int(
-            conn,
-            f"SELECT version FROM _extension_schema WHERE namespace = {_placeholder(db)}",
-            (NAMESPACE,),
-        )
-        if existing is not None:
-            return
-        core = _read_int(conn, "SELECT version FROM _schema_version", ())
-        if core is None or core < MIN_FORK_VERSION:
-            return
-        p = _placeholder(db)
-        conn.execute(f"UPDATE _schema_version SET version = {p}", (FORK_CORE_BASE,))
-        conn.execute(
-            f"INSERT INTO _extension_schema (namespace, version) VALUES ({p}, {p})",
-            (NAMESPACE, core),
-        )
-    logger.info(
-        "octopos migrations: adopted legacy layout (core=%s, %s=%s)",
-        FORK_CORE_BASE,
-        NAMESPACE,
-        core,
-    )
 
 
 class _PinnedPostgresDatabase:

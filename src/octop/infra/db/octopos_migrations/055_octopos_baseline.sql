@@ -1,0 +1,8 @@
+-- Schema v55 (frozen baseline): OctopOS extension tables.
+--
+-- The OctopOS extension stream was compressed into this single baseline when
+-- the fork froze its schema at upstream Octop v1.0.3 (octopos-v1.0.3.1).
+-- The DDL lives in Python (`migrate.ensure_octopos_schema`) so SQLite and
+-- PostgreSQL share one idempotent definition; this file only carries the
+-- version number for `extension_migrations.discover` and is intentionally
+-- empty. New fork migrations continue at 056.

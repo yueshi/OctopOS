@@ -725,9 +725,9 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `users.kind` | 主体类型 | `member` / `guest` 已参与登录、Principal 解析与运行时授权 |
 | `goal_deliverables` | 团队交付物 | `artifact_type` 支持 `app`，`artifact_ref=app_id` |
 
-迁移编号：025（应用/协作者/多表/助手/数据源）→ 026（交付物）→ 027（外部事件）→ 028（行入库）→ 029（公开链接）→ 030（表可见性/能力清单/HTML 回滚/看板）→ 031（访问申请）→ 032（服务绑定）→ 033（行级范围）→ 034（表规则）→ 035（访问申请双 owner / pending 唯一索引）→ 036（外部服务声明/缓存）→ 037（应用事件收件箱）→ 038（应用级调度）→ 039（通知收件箱）→ 040（行级变更历史）→ 041（事件幂等作用域 / delivery 结果）→ 042（出站 Webhook）→ 043（app-owned 入站入口）→ 044（服务请求头）→ 045（setup plans / channel identity / app access codes）→ 046（MiniApp identity primitives）→ 047（collaborator status / invites / join codes / app_sessions / host policy）→ 048（IM identity v2 / access-code sender fields / channel link codes）→ 049（调度加固：去重 + `snapshot_publication` 唯一索引）→ 050（AI 任务表）→ 051（用量归因 `app_id`/`task_id`）→ 052（外部写服务 + 幂等账本）。当前 `_schema_version = 52`，`tests/unit/db/test_db_pool.py` 断言为 52。
+迁移编号（历史 025–055 已合并进扩展基线 055）：025（应用/协作者/多表/助手/数据源）→ 026（交付物）→ 027（外部事件）→ 028（行入库）→ 029（公开链接）→ 030（表可见性/能力清单/HTML 回滚/看板）→ 031（访问申请）→ 032（服务绑定）→ 033（行级范围）→ 034（表规则）→ 035（访问申请双 owner / pending 唯一索引）→ 036（外部服务声明/缓存）→ 037（应用事件收件箱）→ 038（应用级调度）→ 039（通知收件箱）→ 040（行级变更历史）→ 041（事件幂等作用域 / delivery 结果）→ 042（出站 Webhook）→ 043（app-owned 入站入口）→ 044（服务请求头）→ 045（setup plans / channel identity / app access codes）→ 046（MiniApp identity primitives）→ 047（collaborator status / invites / join codes / app_sessions / host policy）→ 048（IM identity v2 / access-code sender fields / channel link codes）→ 049（调度加固：去重 + `snapshot_publication` 唯一索引）→ 050（AI 任务表）→ 051（用量归因 `app_id`/`task_id`）→ 052（外部写服务 + 幂等账本）→ 053（HA 租约）→ 054（OAuth 服务）→ 055（清理索引）。自 v1.0.3 基线（`octopos-v1.0.3.1`）起这 31 个扩展迁移折叠为单一基线 `octopos_migrations/055_octopos_baseline.{sql,pg.sql}`，由 `migrate.ensure_octopos_schema` 幂等实现（水位在 `_extension_schema('octopos')`，核心 `_schema_version` 跟随上游 v1.0.3 = 32）；后续扩展迁移从 `056` 起追加。
 
-每条迁移除 SQL 文件（`.sql` / `.pg.sql` 成对）外，都有 `src/octop/infra/db/migrate.py` 里的幂等修复辅助函数（如 `_ensure_light_app_external_write_schema`），启动时对「记录版本跳过了文件」的库自愈；两份实现必须保持等价。
+每次启动由 `ensure_octopos_schema`（调用各表/列的幂等 helper，如 `_ensure_light_app_external_write_schema`）无条件自愈「水位已到但物理 schema 缺失」的库；055 之后的新迁移需 `.sql` / `.pg.sql` 成对并注册幂等 handler（非 replay-safe 时）。
 
 ### 3.4 存储布局
 
@@ -1541,7 +1541,7 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 | 访问申请 / 认证链接 / IM 绑定 | `src/octop/api/routers/app_access.py`、`app_access_link.py`、`channel_bindings.py` |
 | 应用仓储 | `src/octop/infra/db/repos/apps.py` |
 | 服务仓储 / 幂等账本 | `src/octop/infra/db/repos/app_services.py`、`app_service_operations.py` |
-| 迁移 | `src/octop/infra/db/migrations/025–052_*`、`migrate.py` |
+| 迁移 | `src/octop/infra/db/octopos_migrations/055_octopos_baseline.{sql,pg.sql}`、`migrate.py`（`ensure_octopos_schema`） |
 | 专家手册 | `src/octop/infra/agents/experts/library/light-apps/AGENTS.md` |
 | 前端工作台 | `dashboard/src/pages/Apps/` |
 | 前端宿主 | `dashboard/src/components/MiniAppFrame/` |

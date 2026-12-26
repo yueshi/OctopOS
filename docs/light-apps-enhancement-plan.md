@@ -406,7 +406,8 @@ P2 覆盖 Case 6/7/8；P3 覆盖后置项。
   （v22–v26）靠 `migrate.py` 的幂等 helper 升级；同时新增
   `_ensure_user_groups_schema` / `_ensure_upstream_column_bridge`，为跳过上游
   022–024 的库补建 `user_group*`、`resource_group_grant`、`skill_packages.shared`
-  及 `knowledge_bases` / `bridge_connections` 的 `icon_url`、`shared` 列。
+  及 `knowledge_bases` / `bridge_connections` 的 `icon_url`、`shared` 列
+  （2026-12-26 扩展基线冻结后这些过渡 helper 已删除，见 design/schema-baseline-freeze-v1.0.3.md）。
 - 升级验证：旧分支 v24 实库副本（13 个应用）与「上游 022–024 已应用」的模拟
   v24 库均升级到 v29，应用数据保留，`user_group` / `skill_packages.shared` /
   `knowledge_bases.icon_url` 均补齐。

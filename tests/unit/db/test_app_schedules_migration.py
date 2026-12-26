@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.support.schema import octopos_until
-
 from octop.infra.db import migrate
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
@@ -45,11 +43,12 @@ def _seed_source(db: SqlitePool) -> None:
 
 def test_v38_migrates_source_intervals(tmp_path: Path) -> None:
     db = SqlitePool(tmp_path / "octop.db")
-    with octopos_until(37):
-        migrate.run_migrations(db)
-        assert _version(db) == 37
-        _seed_source(db)
-
+    migrate.run_migrations(db)
+    _seed_source(db)
+    # Simulate a database whose schedule table was lost; the repair path
+    # recreates it and backfills one schedule per legacy source row.
+    with db.connect() as conn:
+        conn.execute("DROP TABLE light_app_schedules")
     migrate.run_migrations(db)
     assert _version(db) == 55
     with db.connect() as conn:

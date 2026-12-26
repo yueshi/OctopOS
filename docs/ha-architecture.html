@@ -330,7 +330,7 @@
         </div>
         <div class="mini">
           <h4>HA-4 · 迁移与代码边界</h4>
-          <p>新表/列一律走 <code>octopos_migrations/053+</code>（成对 <code>.sql</code>/<code>.pg.sql</code>），不改核心迁移编号；新能力优先走 <code>octop.extensions</code>，减少改 <code>server.py</code>/<code>launch.py</code>/<code>migrate.py</code> 等上游合并热点。复用 <code>lease.py</code> / <code>is_unique_violation</code>，不造第二套并发原语。</p>
+          <p>新表/列一律走 <code>octopos_migrations/056+</code>（成对 <code>.sql</code>/<code>.pg.sql</code>），不改核心迁移编号；新能力优先走 <code>octop.extensions</code>，减少改 <code>server.py</code>/<code>launch.py</code>/<code>migrate.py</code> 等上游合并热点。复用 <code>lease.py</code> / <code>is_unique_violation</code>，不造第二套并发原语。</p>
         </div>
       </div>
       <div class="callout">
@@ -397,14 +397,14 @@
             <td><span class="status done">已完成</span> <code>_postgres_migration_lock</code>（<code>migrate.py:4920-4944</code>）：用独立 autocommit 连接执行 <code>pg_advisory_lock</code>（会话级锁），包住 <code>_run_migrations_locked</code>；锁内循环每次重新判断 <code>version &lt;= _current_version(db)</code>。SQLite 由 <code>BEGIN IMMEDIATE</code> 保证。提交 <code>c9a87bb9</code>，测试 <code>tests/unit/db/test_migrate_lock.py</code></td>
           </tr>
           <tr>
-            <td>fork 扩展迁移（025–052）</td>
+            <td>fork 扩展迁移（单一基线 055 冻结，后续 056+ 追加）</td>
             <td><code>src/octop/infra/db/octopos_migrations/</code>，水位在 <code>_extension_schema('octopos')</code></td>
-            <td><code>extension_migrations.py</code>：每个迁移事务内 <code>pg_advisory_xact_lock(_PG_LOCK_KEY)</code>，锁内重读水位再执行；<code>adopt_legacy_layout</code> 负责把旧库全局水位校准到命名空间</td>
+            <td><code>extension_migrations.py</code>：每个迁移事务内 <code>pg_advisory_xact_lock(_PG_LOCK_KEY)</code>，锁内重读水位再执行；<code>055_octopos_baseline</code> 由 <code>migrate.ensure_octopos_schema</code> 幂等实现（全新库/旧库同一路径，无旧布局校准）</td>
           </tr>
         </tbody>
       </table>
       <div class="callout">
-        <strong>规则：</strong>新表/新列一律 <code>octopos_migrations/053_*.sql</code> + <code>.pg.sql</code> 成对文件（最新截至 052）；不改核心迁移编号。fork 数据库与上游核心迁移并存时，靠旧布局校准让上游编号继续推进。
+        <strong>规则：</strong>扩展流基线 <code>055</code> 冻结（由 <code>ensure_octopos_schema</code> 建全部 fork 表/列，启动时无条件幂等执行）；新表/新列从 <code>octopos_migrations/056_*.sql</code> + <code>.pg.sql</code> 成对追加，只增不改。不改核心迁移编号（核心流跟随上游 v1.0.3 的 <code>001–032</code>）。
       </div>
     </section>
 

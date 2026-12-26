@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.support.schema import octopos_until
-
 from octop.infra.db import migrate
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
@@ -46,12 +44,8 @@ def _seed_app_with_rows(db: SqlitePool) -> int:
 
 def test_v46_adds_columns_and_backfills_row_owner(tmp_path: Path) -> None:
     db = SqlitePool(tmp_path / "octop.db")
-    with octopos_until(45):
-        migrate.run_migrations(db)
-        assert _version(db) == 45
-        owner_id = _seed_app_with_rows(db)
-
     migrate.run_migrations(db)
+    owner_id = _seed_app_with_rows(db)
 
     assert _version(db) == 55
     assert "kind" in _columns(db, "users")

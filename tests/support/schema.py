@@ -2,26 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-
 from octop.infra.db.octopos_migrations import current_version as octopos_version
 from octop.infra.db.pool import DatabasePool
-
-
-@contextmanager
-def octopos_until(version: int) -> Iterator[None]:
-    """Run only fork migrations <= ``version`` (seed a pre-migration DB)."""
-    from octop.infra.db import extension_migrations as em
-
-    real = em.discover
-    em.discover = lambda directory, dialect: [
-        (v, p) for v, p in real(directory, dialect) if v <= version
-    ]
-    try:
-        yield
-    finally:
-        em.discover = real
 
 
 def core_version(db: DatabasePool) -> int:
@@ -74,5 +56,4 @@ __all__ = [
     "set_octopos_version",
     "has_table",
     "octopos_version",
-    "octopos_until",
 ]
