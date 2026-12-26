@@ -195,6 +195,7 @@ function ServerUpdateConfig() {
     setChecking(true);
     try {
       const result = await updateApi.checkForUpdates();
+      storeUpdateStatus(result);
       setStatus(result);
     } catch {
       // network error – keep existing status
@@ -212,7 +213,7 @@ function ServerUpdateConfig() {
         pollTimerRef.current = setTimeout(() => pollProgress(taskId), 800);
       } else {
         setUpgrading(false);
-        if (prog.status === "complete") {
+        if (prog.status === "complete" || prog.status === "error") {
           clearStoredUpdateStatus();
           updateApi
             .getUpdateStatus()
@@ -288,6 +289,14 @@ function ServerUpdateConfig() {
         error: msg,
         mirror_errors: null,
       });
+      clearStoredUpdateStatus();
+      updateApi
+        .getUpdateStatus()
+        .then((next) => {
+          storeUpdateStatus(next);
+          setStatus(next);
+        })
+        .catch(() => {});
     }
   }, [pollProgress, status?.latest_version]);
 

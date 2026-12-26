@@ -28,7 +28,7 @@ import { useThreadExecution } from "./hooks/useThreadExecution";
 import ScheduledRunBanner from "./components/ScheduledRunBanner";
 import { useSessions, fetchAndSyncSessionArtifacts } from "./hooks/useSessions";
 import * as chatStore from "./hooks/chatStore";
-import { formatRunUsage, assistantTurnsFromEnd } from "./utils/chatMessages";
+import { assistantTurnsFromEnd } from "./utils/chatMessages";
 import { useChatSidebarState } from "./hooks/useChatSidebarState";
 import { useChatHistoryRail } from "./hooks/useChatHistoryRail";
 import { useChatDockPanel } from "./hooks/useChatDockPanel";
@@ -114,7 +114,6 @@ import { publicShareAvailable } from "./utils/publicShareHost";
 import SessionShareMark from "./components/SessionShareMark";
 import TeamChatBadge from "./components/TeamChatBadge";
 import RemoteExpertHint from "./components/RemoteExpertHint";
-import ChatComposerChrome from "./components/ChatComposerChrome";
 import AskQuestionCard from "./components/AskQuestionCard";
 import {
   findAutoResumableApproval,
@@ -871,13 +870,6 @@ function ChatPageInner() {
   const decisionSaved =
     (sessionUsage?.decision_saved ?? 0) +
     (isStreaming ? runUsage?.decision_saved ?? 0 : 0);
-  const sessionUsageLabel = formatRunUsage(sessionUsage, {
-    input: t("chatUsage.input"),
-    output: t("chatUsage.output"),
-    total: t("chatUsage.total"),
-    cacheHit: t("chatUsage.cacheHit"),
-    decisionSaved: t("chatUsage.decisionSaved"),
-  });
 
   const { resetNavForAgentSwitch, markInitialNavDone } = useChatNavigation({
     routeAgentId,
@@ -2169,7 +2161,6 @@ function ChatPageInner() {
                 </div>
               </div>
             ) : null}
-            <ChatComposerChrome sessionUsageLabel={sessionUsageLabel} />
             {!showWelcome &&
             !isManagedChat &&
             modelsReady &&
