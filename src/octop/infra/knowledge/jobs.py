@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
+from contextlib import ExitStack, suppress
+from contextvars import copy_context
 from typing import Any
+from weakref import WeakValueDictionary
 
 from octop.infra.db.lease import RENEW_SECONDS
 from octop.infra.db.repos.ha_state import ha_state_for_services
@@ -24,7 +28,12 @@ logger = logging.getLogger(__name__)
 # Parsing/OCR also consumes memory; only one document should be in flight.
 INDEX_CONCURRENCY = 1
 INDEX_JOB_LEASE_SECONDS = 600
-_index_semaphore: asyncio.Semaphore | None = None
+_index_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    WeakValueDictionary()
+)
+_document_locks: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str, str], asyncio.Lock] = (
+    WeakValueDictionary()
+)
 
 
 def _index_job_key(doc_id: str) -> str:
@@ -33,15 +42,36 @@ def _index_job_key(doc_id: str) -> str:
 
 def reset_index_semaphore_for_tests() -> None:
     """Drop the cached semaphore so tests can change INDEX_CONCURRENCY."""
-    global _index_semaphore
-    _index_semaphore = None
+    _index_slots.clear()
+    _document_locks.clear()
 
 
-def _get_index_semaphore() -> asyncio.Semaphore:
-    global _index_semaphore
-    if _index_semaphore is None:
-        _index_semaphore = asyncio.Semaphore(INDEX_CONCURRENCY)
-    return _index_semaphore
+def index_slot() -> asyncio.Semaphore:
+    return _index_slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(INDEX_CONCURRENCY))
+
+
+async def run_index_job[T](kb_id: str, doc_id: str, work: Callable[[], T]) -> T:
+    """Serialize writes to one document without reserving a slot for waiting duplicates."""
+    loop = asyncio.get_running_loop()
+    lock = _document_locks.setdefault((loop, kb_id, doc_id), asyncio.Lock())
+    with ExitStack() as stack:
+        await lock.acquire()
+        stack.callback(lock.release)
+        slot = index_slot()
+        await slot.acquire()
+        stack.callback(slot.release)
+        future = loop.run_in_executor(None, copy_context().run, work)
+        # Before submission, cancellation or a failed submit unwinds the stack.
+        # Once submitted, only the actual worker's completion may release it.
+        held = stack.pop_all()
+
+    def finished(done: asyncio.Future[T]) -> None:
+        held.close()
+        if not done.cancelled():
+            done.exception()  # Observe errors even if the caller stopped waiting.
+
+    future.add_done_callback(finished)
+    return await asyncio.shield(future)
 
 
 def process_document(services: Any, kb_id: str, doc_id: str) -> None:
@@ -81,7 +111,6 @@ def enqueue_index_document(services: Any, kb_id: str, doc_id: str) -> asyncio.Ta
     from indexing the same document while this one is queued or running.
     """
     loop = asyncio.get_running_loop()
-    sem = _get_index_semaphore()
     ha = ha_state_for_services(services)
     owner = get_instance_id()
     job_key = _index_job_key(doc_id)
@@ -94,29 +123,37 @@ def enqueue_index_document(services: Any, kb_id: str, doc_id: str) -> asyncio.Ta
 
         return asyncio.create_task(_skip())
 
+    def _process_with_claim() -> None:
+        if ha is not None and not ha.claim_job(
+            job_key, owner, lease_seconds=INDEX_JOB_LEASE_SECONDS, allow_same_owner=True
+        ):
+            return
+        process_document(services, kb_id, doc_id)
+
     async def _run() -> None:
-        async with sem:
-            if ha is not None and not ha.claim_job(
-                job_key, owner, lease_seconds=INDEX_JOB_LEASE_SECONDS, allow_same_owner=True
-            ):
-                return
-            future = loop.run_in_executor(None, process_document, services, kb_id, doc_id)
-            try:
+        renew_task: asyncio.Task[None] | None = None
+        if ha is not None:
+
+            async def _renew() -> None:
                 while True:
-                    done, _pending = await asyncio.wait({future}, timeout=RENEW_SECONDS)
-                    if done:
-                        future.result()
-                        break
-                    if ha is not None:
-                        await asyncio.to_thread(
-                            ha.renew_job,
-                            job_key,
-                            owner,
-                            lease_seconds=INDEX_JOB_LEASE_SECONDS,
-                        )
-            finally:
-                if ha is not None:
-                    await asyncio.to_thread(ha.release_job, job_key, owner)
+                    await asyncio.sleep(RENEW_SECONDS)
+                    await asyncio.to_thread(
+                        ha.renew_job,
+                        job_key,
+                        owner,
+                        lease_seconds=INDEX_JOB_LEASE_SECONDS,
+                    )
+
+            renew_task = asyncio.create_task(_renew())
+        try:
+            await run_index_job(kb_id, doc_id, _process_with_claim)
+        finally:
+            if renew_task is not None:
+                renew_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await renew_task
+            if ha is not None:
+                await asyncio.to_thread(ha.release_job, job_key, owner)
         # The document is searchable now; its graph is refreshed outside the index slot.
         try:
             stale = await loop.run_in_executor(
