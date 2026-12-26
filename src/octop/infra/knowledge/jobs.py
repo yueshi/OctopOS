@@ -7,11 +7,14 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from contextvars import copy_context
 from typing import Any, NamedTuple
 from weakref import WeakValueDictionary
 
+from octop.infra.db.lease import RENEW_SECONDS
+from octop.infra.db.repos.ha_state import ha_state_for_services
+from octop.infra.instance import get_instance_id
 from octop.infra.knowledge.blobs import KnowledgeBlobs
 from octop.infra.knowledge.chunk import units
 from octop.infra.knowledge.embed import embed_knowledge_texts
@@ -27,12 +30,17 @@ logger = logging.getLogger(__name__)
 
 # Parsing/OCR also consumes memory; only one document should be in flight.
 INDEX_CONCURRENCY = 1
+INDEX_JOB_LEASE_SECONDS = 600
 _index_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     WeakValueDictionary()
 )
 _document_locks: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str, str], asyncio.Lock] = (
     WeakValueDictionary()
 )
+
+
+def _index_job_key(doc_id: str) -> str:
+    return f"knowledge_index:{doc_id}"
 
 
 def reset_index_semaphore_for_tests() -> None:
@@ -150,10 +158,54 @@ class PreparedIndex(NamedTuple):
 
 
 def enqueue_index_document(services: Any, kb_id: str, doc_id: str) -> asyncio.Task[None]:
-    """Schedule CPU- and I/O-bound indexing outside the event loop."""
+    """Schedule CPU- and I/O-bound indexing outside the event loop.
+
+    A DB job claim (``job_claims``, owner = instance id) keeps other replicas
+    from indexing the same document while this one is queued or running.
+    """
+    ha = ha_state_for_services(services)
+    owner = get_instance_id()
+    job_key = _index_job_key(doc_id)
+    if ha is not None and not ha.claim_job(
+        job_key, owner, lease_seconds=INDEX_JOB_LEASE_SECONDS, allow_same_owner=True
+    ):
+
+        async def _skip() -> None:
+            return None
+
+        return asyncio.create_task(_skip())
+
+    def _process_with_claim() -> None:
+        if ha is not None and not ha.claim_job(
+            job_key, owner, lease_seconds=INDEX_JOB_LEASE_SECONDS, allow_same_owner=True
+        ):
+            return
+        process_document(services, kb_id, doc_id)
 
     async def _run() -> None:
-        await run_index_job(kb_id, doc_id, lambda: process_document(services, kb_id, doc_id))
+        renew_task: asyncio.Task[None] | None = None
+        if ha is not None:
+
+            async def _renew() -> None:
+                while True:
+                    await asyncio.sleep(RENEW_SECONDS)
+                    await asyncio.to_thread(
+                        ha.renew_job,
+                        job_key,
+                        owner,
+                        lease_seconds=INDEX_JOB_LEASE_SECONDS,
+                    )
+
+            renew_task = asyncio.create_task(_renew())
+        try:
+            await run_index_job(kb_id, doc_id, _process_with_claim)
+        finally:
+            if renew_task is not None:
+                renew_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await renew_task
+            if ha is not None:
+                await asyncio.to_thread(ha.release_job, job_key, owner)
         await refresh_document_graph(services, kb_id, doc_id)
 
     return asyncio.create_task(_run())

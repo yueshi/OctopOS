@@ -310,8 +310,15 @@ def record_turn_usage(
     username: str = "",
     outcome: dict[str, Any] | None = None,
     expected_turn: str | None = None,
+    team_id: str | None = None,
+    runtime_repo: Any | None = None,
 ) -> None:
-    """Append one cache-aware turn row without allowing ledger errors to break chat."""
+    """Append one cache-aware turn row without allowing ledger errors to break chat.
+
+    ``runtime_repo`` (optional) also credits the turn to the ``team_runtime``
+    budget counter that ``budget_remaining`` gates on. Without it the spend is
+    recorded but never counted against the limit.
+    """
     normalized = normalize_usage(usage)
     raw_model = str(usage.get("model") or normalized.get("model") or "")
     model = resolve_ledger_model_name(raw_model, model_ref=model_ref)
@@ -329,6 +336,7 @@ def record_turn_usage(
             "reasoning_tokens": normalized["reasoning_tokens"],
             "model_calls": max(1, _token_int(usage.get("model_calls"))),
             "source": source,
+            "team_id": team_id,
         }
         if agent_name or username:
             kwargs["agent_name"] = agent_name
@@ -341,6 +349,12 @@ def record_turn_usage(
                 model_calls=_token_int(usage.get("model_calls")),
             )
         usage_repo.record(**kwargs)
+        if runtime_repo is not None and team_id:
+            # Atomic increment: a read-modify-write loses turns whenever two
+            # agents report at once, and a lost turn is unaccounted spend.
+            runtime_repo.add_budget_used(
+                team_id, normalized["input_tokens"] + normalized["output_tokens"]
+            )
     except Exception:
         logger.exception(
             "failed to record usage agent=%s user=%s thread=%s source=%s model=%s",

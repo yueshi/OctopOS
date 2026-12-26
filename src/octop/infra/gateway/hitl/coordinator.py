@@ -12,6 +12,7 @@ from octop_harness.slash import SlashCommand
 
 from octop.i18n.domains.slash import tr
 from octop.infra.agents.security.hitl_session import (
+    MANDATORY_HITL_TOOLS,
     HitlSessionPolicy,
     HitlSessionPolicyStore,
 )
@@ -133,9 +134,9 @@ def approve_decisions_if_allowed(
 ) -> list[dict[str, str]] | None:
     """Approve decisions when the thread bypass already covers every action.
 
-    ``ask_user_question`` is never covered. A tool whose ``allowed_decisions``
-    omit ``approve`` is not auto-resumed. Returns ``None`` when the chunk must
-    still be shown to the user.
+    ``ask_user_question`` and mandatory-interrupt tools are never covered. A
+    tool whose ``allowed_decisions`` omit ``approve`` is not auto-resumed.
+    Returns ``None`` when the chunk must still be shown to the user.
     """
     if chunk.get("type") != "hitl_required":
         return None
@@ -157,7 +158,7 @@ def approve_decisions_if_allowed(
         if not isinstance(action, dict):
             return None
         name = action.get("name")
-        if not isinstance(name, str):
+        if not isinstance(name, str) or name in MANDATORY_HITL_TOOLS:
             return None
         if callable(allows_action):
             allowed = allows_action(thread_id, action)
@@ -699,6 +700,7 @@ class HitlChannelCoordinator:
             record.agent_id,
             record.thread_id,
             decisions,
+            user_id=record.user_id,
             usage_tracker=usage_tracker or UsageTracker(),
             history_tracker=history_tracker,
             locale=lang,
@@ -732,6 +734,13 @@ class HitlChannelCoordinator:
         outcome: HitlSlashOutcome | None = None,
         history_finalize: Any | None = None,
         member_hitl: Callable[[str, list[dict[str, Any]]], bool] | None = None,
+        record_decision: (
+            Callable[
+                [str, HitlPendingRecord, list[dict[str, Any]], Literal["approved", "rejected"]],
+                Awaitable[None],
+            ]
+            | None
+        ) = None,
         chunk_observer: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> AsyncIterator[MessageEvent]:
         lang = normalize_locale(locale)
@@ -756,6 +765,7 @@ class HitlChannelCoordinator:
             outcome=outcome,
             history_finalize=history_finalize,
             member_hitl=member_hitl,
+            record_decision=record_decision,
             chunk_observer=chunk_observer,
         ):
             yield ev
@@ -771,6 +781,7 @@ class HitlChannelCoordinator:
         outcome: HitlSlashOutcome | None = None,
         history_finalize: Any | None = None,
         member_hitl: Callable[[str, list[dict[str, Any]]], bool] | None = None,
+        record_decision: Any | None = None,
         chunk_observer: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> AsyncIterator[MessageEvent]:
         """Decide the latest pending tool approval from a whole-message phrase."""
@@ -794,6 +805,7 @@ class HitlChannelCoordinator:
             outcome=outcome,
             history_finalize=history_finalize,
             member_hitl=member_hitl,
+            record_decision=record_decision,
             chunk_observer=chunk_observer,
         ):
             yield ev
@@ -811,6 +823,7 @@ class HitlChannelCoordinator:
         outcome: HitlSlashOutcome | None,
         history_finalize: Any | None,
         member_hitl: Callable[[str, list[dict[str, Any]]], bool] | None,
+        record_decision: Any | None = None,
         chunk_observer: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> AsyncIterator[MessageEvent]:
         record = self._resolve_slash_record(ctx, approve=approve, arg=arg, lang=lang)
@@ -826,6 +839,7 @@ class HitlChannelCoordinator:
             approve=approve,
             message=reject_message,
         )
+        resolved_status: Literal["approved", "rejected"] = "approved" if approve else "rejected"
         effective = sticky
         stamps: list[_StickyStamp] = []
         if record is not None and approve and sticky != "once":
@@ -843,6 +857,8 @@ class HitlChannelCoordinator:
             )
             if handed is not None:
                 if handed:
+                    if record_decision is not None:
+                        await record_decision(thread_id, record, decisions, resolved_status)
                     yield MessageEvent.text(
                         self._decision_ack(lang, approve=approve, sticky=effective)
                     )
@@ -870,15 +886,13 @@ class HitlChannelCoordinator:
         history_completed = False
         had_output = False
         ack_sent = False
-        resolved_status: Literal["approved", "rejected"] | None = (
-            "approved" if approve else "rejected"
-        )
         try:
             resume_stream = project_resume_stream(
                 agent_manager,
                 ctx.agent_id,
                 thread_id,
                 decisions,
+                user_id=ctx.user_id,
                 usage_tracker=tracker,
                 history_tracker=history_tracker,
                 locale=lang,
@@ -925,8 +939,10 @@ class HitlChannelCoordinator:
         if record is not None and not ack_sent:
             yield MessageEvent.text(self._decision_ack(lang, approve=approve, sticky=effective))
 
-        if record is not None and resolved_status is not None:
+        if record is not None:
             self._store.mark_resolved(record.pending_id, resolved_status)
+            if record_decision is not None:
+                await record_decision(thread_id, record, decisions, resolved_status)
 
         if projection_state.hitl_paused:
             yield MessageEvent.text(tr("hitl.followup_pending", lang))

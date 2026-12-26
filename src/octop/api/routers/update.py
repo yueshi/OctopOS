@@ -333,7 +333,7 @@ async def _upgrade_worker(
     )
 
 
-@router.post("/upgrade", summary="Upgrade Octop")
+@router.post("/upgrade", summary="Upgrade OctopOS")
 async def trigger_upgrade(
     request: Request,
     body: UpgradeBody = Body(default_factory=UpgradeBody),

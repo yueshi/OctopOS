@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import secrets
 import time
+from collections.abc import Mapping
 from typing import Any, Literal, cast
 
 import jwt
 
-TokenPurpose = Literal["access", "mfa", "reauth", "agent", "plugin_app"]
+_IDENTITY_CLAIMS = frozenset({"sub", "uname", "role", "iat", "exp", "purpose"})
+
+TokenPurpose = Literal["access", "mfa", "reauth", "agent", "plugin_app", "oauth"]
 
 PURPOSE_ACCESS: TokenPurpose = "access"
 PURPOSE_MFA: TokenPurpose = "mfa"
@@ -18,8 +21,11 @@ PURPOSE_REAUTH: TokenPurpose = "reauth"
 PURPOSE_AGENT: TokenPurpose = "agent"
 # Minted for path-scoped HttpOnly cookie when rendering an iframe plugin app.
 PURPOSE_PLUGIN_APP: TokenPurpose = "plugin_app"
+# OAuth 2.1 access token from the built-in authorization server; only valid on
+# the MCP resource paths (see ``octop.infra.auth.oauth_access``).
+PURPOSE_OAUTH: TokenPurpose = "oauth"
 
-_VALID_PURPOSES = frozenset({"access", "mfa", "reauth", "agent", "plugin_app"})
+_VALID_PURPOSES = frozenset({"access", "mfa", "reauth", "agent", "plugin_app", "oauth"})
 
 # Short-lived challenge tokens (MFA verify / reauth grant).
 MFA_TOKEN_TTL_SECONDS = 300
@@ -42,6 +48,7 @@ def sign_token(
     role: str,
     purpose: TokenPurpose,
     ttl_seconds: int = 86400,
+    extra: Mapping[str, Any] | None = None,
     mfa_version: int = 0,
     password_version: int = 0,
     amr: str | None = None,
@@ -50,18 +57,28 @@ def sign_token(
     plugin_id: str | None = None,
     app_id: str | None = None,
 ) -> str:
-    """Mint a JWT. ``purpose`` is required; missing purpose must fail closed."""
+    """Mint a JWT. ``purpose`` is required; missing purpose must fail closed.
+
+    ``extra`` adds narrower-scope claims (``scope``/``app_id``). Identity
+    claims cannot be overridden, so a scoped token can never change who it
+    belongs to or outlive its requested TTL.
+    """
     if purpose not in _VALID_PURPOSES:
         raise ValueError(f"invalid token purpose: {purpose!r}")
     now = int(time.time())
     payload: dict[str, Any] = {
-        "sub": str(sub),
-        "uname": uname,
-        "role": role,
-        "purpose": purpose,
-        "iat": now,
-        "exp": now + ttl_seconds,
+        key: value for key, value in (extra or {}).items() if key not in _IDENTITY_CLAIMS
     }
+    payload.update(
+        {
+            "sub": str(sub),
+            "uname": uname,
+            "role": role,
+            "purpose": purpose,
+            "iat": now,
+            "exp": now + ttl_seconds,
+        }
+    )
     if purpose == PURPOSE_ACCESS:
         payload["mfa_version"] = int(mfa_version)
         payload["password_version"] = int(password_version)
@@ -77,6 +94,12 @@ def sign_token(
         if amr is None:
             raise ValueError("mfa tokens require amr")
         payload["amr"] = amr
+        payload["jti"] = jti or secrets.token_urlsafe(16)
+    elif purpose == PURPOSE_OAUTH:
+        payload["mfa_version"] = int(mfa_version)
+        payload["password_version"] = int(password_version)
+        if not payload.get("client_id"):
+            raise ValueError("oauth tokens require client_id")
         payload["jti"] = jti or secrets.token_urlsafe(16)
     elif purpose == PURPOSE_REAUTH:
         payload["jti"] = jti or secrets.token_urlsafe(16)

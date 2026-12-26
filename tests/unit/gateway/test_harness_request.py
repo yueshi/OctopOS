@@ -243,3 +243,26 @@ async def test_group_context_promotes_recent_images_to_vision_without_path_hints
     # Original GroupContextMessage must not be mutated in-place.
     assert len(msg.group_context.messages[1].content) == 1
     assert isinstance(msg.group_context.messages[1].content[0], ImageContent)
+
+
+def test_identity_verified_is_stamped_in_configurable() -> None:
+    from octop.infra.gateway.process.harness_request import build_harness_request
+
+    req = build_harness_request(
+        thread_id="t1",
+        user_id=7,
+        source="weixin/ch1",
+        session_key="a1:weixin:wx1:dm",
+        text="hi",
+        identity_verified=True,
+    )
+    assert req["configurable"]["octop_identity_verified"] is True
+
+    plain = build_harness_request(
+        thread_id="t1",
+        user_id=7,
+        source="weixin/ch1",
+        session_key="a1:weixin:wx1:dm",
+        text="hi",
+    )
+    assert "octop_identity_verified" not in plain["configurable"]

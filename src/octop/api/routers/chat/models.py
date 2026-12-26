@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -70,6 +70,13 @@ class ChatTurnBody(BaseModel):
         default=None,
         description="Optional agent ids to involve via @mention (same user only).",
     )
+    device_tools: list[str] | None = Field(
+        default=None,
+        description=(
+            "Device tools the phone offers on this turn (catalog names). Omit or "
+            "send [] to clear the previous offer for the thread."
+        ),
+    )
     locale: str | None = Field(
         default=None,
         description="Deprecated — locale is read from the user profile. Ignored when set.",
@@ -86,6 +93,13 @@ class ChatTurnBody(BaseModel):
     expected_turn_id: str | None = Field(
         default=None,
         description="Active turn_id from turn.started / turn.resumed (required while busy).",
+    )
+    reply_via: Literal["im", "web"] = Field(
+        default="web",
+        description=(
+            "Where the assistant reply should go for an IM thread. "
+            "'im' sends it through the thread's primary IM channel; 'web' keeps it in the dashboard."
+        ),
     )
 
     @classmethod
@@ -133,6 +147,11 @@ class ChatTurnBody(BaseModel):
                 if isinstance(payload.get("target_agent_ids"), list)
                 else None
             ),
+            device_tools=(
+                [str(x) for x in payload["device_tools"]]
+                if isinstance(payload.get("device_tools"), list)
+                else None
+            ),
             text=text or None,
             delivery=payload.get("delivery")
             if payload.get("delivery") in ("auto", "steer", "follow_up")
@@ -145,6 +164,10 @@ class ChatTurnBody(BaseModel):
             if isinstance(payload.get("expected_turn_id"), str)
             and str(payload["expected_turn_id"]).strip()
             else None,
+            reply_via=cast(
+                Literal["im", "web"],
+                payload.get("reply_via") if payload.get("reply_via") in ("im", "web") else "web",
+            ),
         )
 
 
@@ -167,9 +190,11 @@ class UserTurnWsFrame(BaseModel):
     skills: list[str] | None = None
     messages: list[dict[str, Any]] | None = None
     target_agent_ids: list[str] | None = None
+    device_tools: list[str] | None = None
     delivery: Literal["auto", "steer", "follow_up"] | None = None
     client_pending_id: str | None = None
     expected_turn_id: str | None = None
+    reply_via: Literal["im", "web"] | None = None
 
     def to_turn_body(self) -> ChatTurnBody:
         return ChatTurnBody.from_ws_payload(self.model_dump(exclude_none=True))

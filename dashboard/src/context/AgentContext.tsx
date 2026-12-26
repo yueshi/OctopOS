@@ -79,6 +79,8 @@ export interface OctopAgent extends AgentRuntimeApiFields {
   bootstrap_pending?: boolean;
   /** ``expert`` (default) or ``team`` host. */
   kind?: "expert" | "team" | string;
+  /** True when this agent runs as a digital employee. */
+  autonomy_enabled?: boolean;
   /** Member agent ids when ``kind === "team"``. */
   member_ids?: string[];
   /** Roster display rows. Includes members the viewer cannot open alone. */

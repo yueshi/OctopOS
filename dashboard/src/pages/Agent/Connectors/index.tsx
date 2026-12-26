@@ -394,7 +394,7 @@ function configuredExtra(
   return t("connectors.secretConfigured", "已配置，留空表示不修改");
 }
 
-function ConnectorConfigDrawer({
+export function ConnectorConfigDrawer({
   open,
   entry,
   instance,

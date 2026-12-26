@@ -59,7 +59,7 @@ interface CronJobCardProps {
   timeZone: string;
   onToggleEnabled: (job: CronJob) => void;
   onExecuteNow: (job: CronJob) => void;
-  onOpenRuns: (job: CronJob) => void;
+  onOpenRuns?: (job: CronJob) => void;
   onEdit: (job: CronJob) => void;
   onDelete: (jobId: string) => void;
 }
@@ -299,14 +299,16 @@ export function CronJobCard({
           ) : null}
         </OctopCardFooterStart>
         <OctopCardFooterRight>
-          <Tooltip title={t("cronJobs.runs.open")} mouseEnterDelay={0.5}>
-            <OctopCardIconBtn
-              onClick={() => onOpenRuns(job)}
-              aria-label={t("cronJobs.runs.open")}
-            >
-              <History size={13} />
-            </OctopCardIconBtn>
-          </Tooltip>
+          {onOpenRuns ? (
+            <Tooltip title={t("cronJobs.runs.open")} mouseEnterDelay={0.5}>
+              <OctopCardIconBtn
+                onClick={() => onOpenRuns(job)}
+                aria-label={t("cronJobs.runs.open")}
+              >
+                <History size={13} />
+              </OctopCardIconBtn>
+            </Tooltip>
+          ) : null}
           <Tooltip title={t("cronJobs.executeNow")} mouseEnterDelay={0.5}>
             <OctopCardIconBtn
               onClick={() => onExecuteNow(job)}

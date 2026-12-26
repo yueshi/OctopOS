@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <title>Octop — 离线中</title>
+    <title>OctopOS — 离线中</title>
     <!--
       Offline shell for the installed web app. It has to stand alone: no bundles,
       no network. It follows the same composition as the boot splash (mark, one
@@ -32,7 +32,7 @@
           max(24px, env(safe-area-inset-left, 0px));
         background: radial-gradient(
             720px 380px at 50% -8%,
-            rgba(232, 93, 117, 0.11),
+            rgba(13, 148, 136, 0.11),
             transparent 68%
           ),
           #f7f8fa;
@@ -44,7 +44,7 @@
       html[data-theme="dark"] body {
         background: radial-gradient(
             720px 380px at 50% -8%,
-            rgba(240, 139, 154, 0.1),
+            rgba(45, 212, 191, 0.1),
             transparent 68%
           ),
           #12141c;
@@ -65,7 +65,7 @@
         border-radius: 16px;
         box-shadow:
           0 1px 2px rgba(24, 8, 12, 0.06),
-          0 12px 28px -12px rgba(232, 93, 117, 0.45);
+          0 12px 28px -12px rgba(13, 148, 136, 0.45);
       }
       h1 {
         margin: 18px 0 0;
@@ -73,6 +73,8 @@
         font-weight: 600;
         line-height: 1.2;
         letter-spacing: -0.01em;
+        margin-bottom: 10px;
+        color: #0d9488;
       }
       p {
         margin: 10px 0 0;
@@ -90,7 +92,7 @@
         padding: 0 20px;
         border: none;
         border-radius: 10px;
-        background: #e85d75;
+        background: #0d9488;
         color: #fff;
         font-family: inherit;
         font-size: 14px;
@@ -99,22 +101,28 @@
         transition: opacity 0.15s ease;
       }
       html[data-theme="dark"] button {
-        background: #f08b9a;
+        background: #2dd4bf;
       }
       button:hover {
         opacity: 0.88;
       }
       button:focus-visible {
-        outline: 2px solid #e85d75;
+        outline: 2px solid #0d9488;
         outline-offset: 2px;
       }
     </style>
   </head>
   <body>
     <div class="stack">
-      <img src="favico.svg" alt="" class="mark" width="64" height="64" />
+      <img
+        src="logo_mark.svg"
+        alt="OctopOS"
+        class="mark"
+        width="64"
+        height="64"
+      />
       <h1>当前处于离线状态</h1>
-      <p>无法连接到 Octop 服务端，请检查网络连接后重试。</p>
+      <p>无法连接到 OctopOS 服务端，请检查网络连接后重试。</p>
       <button type="button" onclick="location.reload()">重新连接</button>
     </div>
     <script>

@@ -131,6 +131,7 @@ cli/ ──► launch.py ──► api/ + infra/
 | `infra/cron/` | Cron jobs, triggers, agent tool hooks | `server.py`, `api/routers/cron.py` |
 | `infra/db/` | `SqlitePool`, migrations, `RepoBundle` / `SharedServices` in `services.py` | all domain code needing persistence |
 | `infra/gateway/` | IM ingress (`process/processor.py`), threads, slash commands (`slash/`), bot setup (`bot_creators/`) | `server.py`, `api/routers/chat.py`, `channels.py` |
+| `infra/events/` | External event plane: webhook/connector-poll sources, subscriptions, delivery worker, expert/team/app targets | `server.py`, `api/routers/hooks.py`, `api/routers/external_events.py` |
 | `infra/history/` | Versioned message archive, trajectory, turn projection (`projection.py`) | `gateway/`, `api/routers/chat`, `cron/`, `agents/teams` |
 | `infra/setup/` | First-run wizard, system service install, TLS / Let's Encrypt | `server.py`, `launch.py`, `api/routers/setup.py`, `api/routers/tls.py` |
 | `infra/skills/` | Skill packages, SkillHub HTTP client (`skillhub_market`, `skillhub_common`) | `api/routers/skills.py`, `agents/experts` |
@@ -375,6 +376,8 @@ User-facing datetime display and cron/scheduling defaults MUST use the server ti
 
 **Metrics:** `from octop.infra.metrics import METRICS` — lazy-import inside functions to avoid circular imports.
 
+**Events:** There are five event planes — external inbox/outbox (`external_events` / `external_deliveries`), per-app inbox (`light_app_events`), team ledger (`team_events`), trajectory log (`trajectory_events`), and best-effort WS/SSE frames. New event work must pick a plane per `docs/event-model.md`; do **not** add a platform-wide EventBus or a second delivery engine. Durable events are at-least-once — targets must be idempotent. Payload never selects target/mode/table.
+
 **API docs:** Interactive docs live at `/api/docs` (Scalar, backed by `/api/openapi.json`). When adding or changing API routes, keep the generated docs readable for humans:
 
 - Use existing `tags` from `api/openapi_meta.py`; add a tag description there when introducing a new group.
@@ -423,6 +426,8 @@ Boundary rules are in [§5](#5-module-boundaries). Additionally:
 | How is a message processed? | `infra/gateway/process/processor.py` → harness agent |
 | How are agents started/stopped? | `infra/agents/manager.py` |
 | How does cron work? | `infra/cron/manager.py`, `infra/cron/job.py`, `infra/cron/delivery.py`, `infra/cron/live_run.py` |
+| How do external events work? | `infra/events/service.py`, `infra/events/worker.py`, `infra/events/connector_poll.py`, `infra/events/expert_target.py` |
+| Event model, delivery guarantees, known gaps | `docs/event-model.md`; planes: `external_events`/`external_deliveries`, `light_app_events`, `team_events`, `trajectory_events`, WS/SSE frames |
 | How does HITL approval work on IM? | `infra/gateway/hitl/` (`store.py`, `coordinator.py`, `approval_prompt.py`), `infra/db/repos/hitl_pending.py`, `infra/agents/security/hitl_session.py` |
 | Multi-instance channel / cron leases | `infra/db/lease.py`, `gateway.py` (`reconcile_channels`), `cron/manager.py` (`reconcile_user_jobs`) |
 | What DB tables exist? | `infra/db/migrations/` + `infra/db/repos/` |
@@ -439,6 +444,7 @@ Boundary rules are in [§5](#5-module-boundaries). Additionally:
 | Instance Tailscale (built-in plugin) | `infra/tailscale/`, `api/routers/tailscale.py`, `infra/agents/plugins/bundled/tailscale/`; guide: `docs/tailscale-plugin.md` |
 | OpenAPI tags and API intro | `api/openapi_meta.py` |
 | Human-readable API reference | `docs/api.md` |
+| MiniApp features, architecture and status | `docs/miniapp-overview.md` (design history: `docs/light-apps-*.md`, `docs/miniapp-*.md`) |
 | SharedServices / RepoBundle | `infra/db/services.py` |
 | Branching & release | [§10](#10-change-workflow) Branching & release; `CONTRIBUTING.md`; `.cursor/skills/publish` |
 

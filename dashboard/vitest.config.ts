@@ -13,6 +13,11 @@ import path from "path";
  */
 export default defineConfig({
   plugins: [react(), svgr()],
+  // Mirrors the production ``define`` in vite.config.ts so modules that read
+  // the injected ``BASE_URL`` global work under test.
+  define: {
+    BASE_URL: JSON.stringify(""),
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
@@ -21,6 +26,10 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // The merged dependency graph is heavier; antd-driven flows regularly
+    // cross the 5s default on CI-class machines.
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
     setupFiles: ["./src/test/setup.ts"],
     css: false,
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],

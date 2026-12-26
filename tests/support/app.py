@@ -24,12 +24,20 @@ def seed_cached_general_assistant(home: Path) -> None:
     Setup and new-user bootstrap read this catalog entry instead of calling
     the remote market. The Octop guide is still installed as a workspace skill.
     """
-    dest = home / "expert_market" / "general-assistant"
-    if (dest / "manifest.json").is_file():
-        return
     src = Path(__file__).resolve().parent / "fixtures" / "general-assistant"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dest)
+    dest = home / "expert_market" / "general-assistant"
+    if not (dest / "manifest.json").is_file():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dest)
+    # The bundled ``general-assistant`` template wins the id collision, so the
+    # file-preview test uses a second fixture under a distinct id.
+    preview = home / "expert_market" / "general-assistant-preview"
+    if not (preview / "manifest.json").is_file():
+        shutil.copytree(src, preview)
+        manifest = preview / "manifest.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["id"] = "general-assistant-preview"
+        manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def write_octop_config(home: Path, **overrides: object) -> None:

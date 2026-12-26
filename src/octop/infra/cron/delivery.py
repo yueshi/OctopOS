@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -25,7 +26,7 @@ from octop.infra.gateway.process.usage_record import UsageTracker, record_turn_u
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.history.projection import TurnHistoryTracker, message_inputs
 from octop.infra.users.preferences import get_preferred_model_from_json
-from octop.infra.utils.llm_text import strip_thinking
+from octop.infra.utils.llm_text import strip_internal_payloads, strip_thinking
 from octop.infra.utils.locale import resolve_user_locale
 from octop.infra.utils.turn_failure import log_failed_tool_results
 from octop.infra.utils.ulid import new_ulid
@@ -54,11 +55,17 @@ class CronDeliveryCommand:
     task_type: CronTaskType
     model: str | None
     mcp_servers: tuple[str, ...]
+    meta: dict[str, Any] = field(default_factory=dict)
+    usage_source: str = "cron"
     knowledge_base_ids: tuple[str, ...] = ()
     allow_all: bool = False
     script_lang: str | None = None
     script_source: str | None = None
     script_path: str | None = None
+    # Run-history bookkeeping (``cron_runs``): the row this delivery belongs to
+    # and the run-time title a cron-opened thread should carry.
+    run_id: str | None = None
+    thread_title: str | None = None
 
 
 class CronDeliveryService:
@@ -152,12 +159,22 @@ class CronDeliveryService:
                 # ``sessions.thread_id`` pointer is left alone so later messages
                 # without an explicit thread still land in the user's conversation.
                 session = replace(session, thread_id=isolated_thread_id)
+            # A run that opens its own conversation (fresh thread, or the one
+            # recovery just created) owns it: it becomes a run record on the
+            # Automation page instead of chat history.
+            internal = command.meta.get("kind") == "team_drive"
+            cron_owned = not internal and (
+                command.fresh_thread
+                or (recovered_thread_id is not None and session.thread_id == recovered_thread_id)
+            )
+            if not internal:
+                self._record_run_thread(command, session.thread_id, cron_owned=cron_owned)
             if command.task_type == "text":
-                await self._publish_fixed(command, session, command.prompt)
+                await self._publish_fixed(command, session, command.prompt, cron_owned=cron_owned)
             elif command.task_type == "script":
-                await self._deliver_script(command, session)
+                await self._deliver_script(command, session, cron_owned=cron_owned)
             else:
-                await self._deliver_agent(command, session)
+                await self._deliver_agent(command, session, cron_owned=cron_owned)
 
         await self._gateway.run_in_session(
             command.agent_id,
@@ -170,6 +187,8 @@ class CronDeliveryService:
         command: CronDeliveryCommand,
         session: SessionRow,
         outbound: str,
+        *,
+        cron_owned: bool = False,
     ) -> None:
         projected: list[ThreadMessageInput] = []
         title_source = outbound
@@ -203,7 +222,7 @@ class CronDeliveryService:
             projected = message_inputs(appended, dedupe_missing_ids=True)
 
         self._project_best_effort(session.thread_id, projected)
-        self._remember_thread_title(session, command)
+        self._remember_thread_title(session, command, cron_owned=cron_owned)
         await self._gateway.push_session_text(
             session,
             outbound,
@@ -215,6 +234,8 @@ class CronDeliveryService:
         self,
         command: CronDeliveryCommand,
         session: SessionRow,
+        *,
+        cron_owned: bool = False,
     ) -> str:
         locale = resolve_user_locale(
             user_repo=self._repos.user_repo,
@@ -258,7 +279,7 @@ class CronDeliveryService:
             locale,
             name=command.cron_name,
         )
-        await self._publish_fixed(command, session, outbound)
+        await self._publish_fixed(command, session, outbound, cron_owned=cron_owned)
         return outbound
 
     def _backend_spec(self, agent_id: str) -> Any:
@@ -318,7 +339,17 @@ class CronDeliveryService:
         self,
         command: CronDeliveryCommand,
         session: SessionRow,
+        *,
+        cron_owned: bool = False,
     ) -> None:
+        from octop.infra.agents.teams.drive import (
+            TEAM_DRIVE_KIND,
+            wake_frame_text,
+        )
+
+        is_wake = command.meta.get("kind") == TEAM_DRIVE_KIND
+        if is_wake:
+            await self._prepare_team_wake(command)
         request = await self._build_agent_request(command, session)
         if command.allow_all:
             stamp_managed_allow_all(self._agent_manager, command.agent_id, request)
@@ -326,8 +357,12 @@ class CronDeliveryService:
         usage = UsageTracker()
         parts: list[str] = []
         interaction_required = False
+        hitl_request: dict[str, Any] | None = None
         saw_tool_call = False
         emitted_tool_error_ids: set[str] = set()
+        # A wake with no tool call produced nothing of substance: drop the turn
+        # from the room entirely instead of posting "nothing to do" bubbles.
+        wake_noop = False
         async with self._trajectory_turn(
             command=command,
             session=session,
@@ -338,7 +373,7 @@ class CronDeliveryService:
                 from octop.infra.connectors.gateway.adapters.agently_cli import write_scope
 
                 policy = cron_hitl_scope(self._agent_manager, session.thread_id, command)
-                with write_scope(allowed=False), policy:
+                with write_scope(allowed=self._job_write_approved(command)), policy:
                     from octop.infra.cron.live_run import _auto_approve_stream
 
                     source = _auto_approve_stream(
@@ -364,20 +399,40 @@ class CronDeliveryService:
                                 live=saw_tool_call,
                             )
                         if kind in ("token", "delta"):
-                            parts.append(str(chunk.get("content") or chunk.get("text") or ""))
+                            text = strip_internal_payloads(
+                                str(chunk.get("content") or chunk.get("text") or "")
+                            )
+                            if text:
+                                parts.append(text)
                         elif kind == "hitl_required":
                             interaction_required = True
-                if interaction_required:
+                            req = chunk.get("request")
+                            hitl_request = req if isinstance(req, dict) else None
+                if interaction_required and hitl_request is None:
+                    # An interrupt without a request payload cannot be registered
+                    # or resumed — stay loud instead of dropping it silently.
                     raise RuntimeError("cron agent run requires user interaction")
                 outbound = strip_thinking("".join(parts)).strip()
-                if not outbound:
+                if is_wake:
+                    if not saw_tool_call:
+                        wake_noop = True
+                elif not outbound and not interaction_required:
                     raise RuntimeError("cron agent run produced no visible response")
+                # A finished cron turn is checkpoint-authoritative; paused ones
+                # still need the synthetic stream row for their partial answer.
+                tracker.completed = not interaction_required
             finally:
-                # ``fresh_thread`` already put an empty thread on the session, so a run
-                # that raised before this left a conversation with no rows at all.
-                self._project_best_effort(session.thread_id, tracker.inputs)
-                self._remember_thread_title(session, command)
+                if not wake_noop:
+                    inputs = tracker.inputs
+                    if is_wake:
+                        inputs = [
+                            item for item in inputs if not wake_frame_text(item, command.prompt)
+                        ]
+                    self._project_best_effort(session.thread_id, inputs)
+                    self._remember_thread_title(session, command, cron_owned=cron_owned)
         if usage.usage is not None:
+            from octop.infra.agents.teams.service import usage_owner_id  # noqa: PLC0415
+
             agent_row = self._repos.agent_repo.get(command.agent_id)
             user_row = self._repos.user_repo.get(session.user_id)
             agent = self._agent_manager.get_agent(command.agent_id)
@@ -385,23 +440,135 @@ class CronDeliveryService:
             resolved_ref = command.model or (
                 getattr(cfg, "default_model", None) if cfg is not None else None
             )
+            owner = usage_owner_id(self._agent_manager.get_row(command.agent_id))
             record_turn_usage(
                 self._repos.usage_repo,
                 agent_id=command.agent_id,
                 user_id=session.user_id,
                 thread_id=session.thread_id,
                 usage=usage.usage,
-                source="cron",
+                source=command.usage_source,
+                team_id=owner,
+                runtime_repo=(self._repos.team_runtime_repo if owner else None),
                 model_ref=str(resolved_ref) if resolved_ref else None,
                 agent_name=str(getattr(agent_row, "name", "") or ""),
                 username=str(getattr(user_row, "username", "") or ""),
             )
-        await self._gateway.push_session_text(
-            session,
-            outbound,
-            title_source=command.prompt,
+        if wake_noop:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("team_wake_noop_total")
+            return
+        if outbound:
+            await self._gateway.push_session_text(
+                session,
+                outbound,
+                title_source=command.prompt,
+            )
+            await self._notify_best_effort(session, command.agent_id, outbound)
+        if interaction_required:
+            await self._handle_cron_hitl(command, session, hitl_request)
+
+    async def _handle_cron_hitl(
+        self,
+        command: CronDeliveryCommand,
+        session: SessionRow,
+        hitl_request: dict[str, Any] | None,
+    ) -> None:
+        """§7.3/§7.4-2: a cron turn that hit HITL suspends instead of failing.
+
+        The pause registers on the session's thread so the room card hydrates
+        and ``/chat/hitl/resume`` works, then the owner gets one targeted
+        ``approval_required`` push. ``register`` itself merges an identical
+        re-escalation into the existing pause; an old record coming back means
+        the creator was already notified, so the push is skipped.
+        """
+        from octop.infra.gateway.hitl.coordinator import HitlStreamContext
+        from octop.infra.gateway.hitl.format import normalize_hitl_request
+
+        record = self._gateway.processor.hitl_coordinator.register_from_request(
+            normalize_hitl_request(hitl_request or {}),
+            ctx=HitlStreamContext(
+                thread_id=session.thread_id,
+                agent_id=command.agent_id,
+                user_id=session.user_id,
+                session_key=command.session_key,
+                channel_type=session.channel_type,
+            ),
         )
-        await self._notify_best_effort(session, command.agent_id, outbound)
+        from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("cron_hitl_total")
+        if record.created_at < time.time() - 5.0:
+            return
+        row = self._agent_manager.get_row(command.agent_id)
+        await self._gateway.notify_hitl_pending(
+            session.user_id,
+            {
+                "type": "approval_required",
+                "agent_id": command.agent_id,
+                "team_id": command.agent_id if is_team_agent(row) else None,
+                "thread_id": session.thread_id,
+                "pending_id": record.pending_id,
+                "task_id": record.task_id,
+                "deep_link": f"/chat/{command.agent_id}/{session.thread_id}",
+            },
+        )
+
+    def _job_write_approved(self, command: CronDeliveryCommand) -> bool:
+        """§7.4-5: may this cron job replay an approved mail-write?
+
+        Two conditions, both required:
+
+        * the job opted in explicitly (``meta["allow_writes"]``) — the
+          approval lives in the session, and a cron session is also the
+          agent's own DM thread, so an unscoped unlock turned a single chat
+          approval into permanent unattended mail rights for every later run
+          of that agent;
+        * the session already approved a mail-write action.
+
+        The opt-in is per job, so enabling one job never enables another.
+        """
+        if not command.meta.get("allow_writes"):
+            return False
+        return self._session_write_approved(command.session_key)
+
+    def _session_write_approved(self, session_key: str) -> bool:
+        """§7.4-5: True when this session already approved a mail-write once."""
+        from octop.infra.connectors.gateway.adapters.agently_cli import (  # noqa: PLC0415
+            is_write_action_name,
+        )
+
+        for row in self._repos.hitl_repo.list_by_session(session_key, status="approved"):
+            for action in row.payload.get("action_requests") or []:
+                if isinstance(action, dict) and is_write_action_name(str(action.get("name"))):
+                    return True
+        return False
+
+    async def _prepare_team_wake(self, command: CronDeliveryCommand) -> None:
+        """Auto-start a stopped host and reap stale dispatches before the wake turn."""
+        from octop.infra.agents.teams.drive import reap_stale_tasks  # noqa: PLC0415
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("team_wake_total")
+        agent_manager = self._agent_manager
+        if agent_manager.get_agent(command.agent_id) is None:
+            # A stopped host must not silently drop its schedule: auto-start
+            # keeps autonomy semantics; a failed start fails this run loudly.
+            await agent_manager.start(command.agent_id)
+        try:
+            boot_ts = int(agent_manager.started_at)
+        except (TypeError, ValueError):
+            boot_ts = 0
+        reaped = reap_stale_tasks(
+            team_id=command.agent_id,
+            task_repo=self._repos.team_task_repo,
+            jobs=getattr(agent_manager, "team_jobs", None),
+            boot_ts=boot_ts,
+        )
+        if reaped:
+            METRICS.inc("team_tasks_stale_reaped_total", len(reaped))
 
     async def _build_agent_request(
         self,
@@ -676,15 +843,31 @@ class CronDeliveryService:
             last_active=0,
         )
 
-    def _remember_thread_title(self, session: SessionRow, command: CronDeliveryCommand) -> None:
+    def _remember_thread_title(
+        self,
+        session: SessionRow,
+        command: CronDeliveryCommand,
+        *,
+        cron_owned: bool = False,
+    ) -> None:
         """Name the conversation when the scheduled run writes it.
 
         Push only titles dashboard/CLI sessions, and only after the channel
         accepts the text. A failed push, an IM target, or an agent run that
         died after projecting history left ``threads.title`` null until the
         user sent the next message.
+
+        A cron-opened thread is listed as a run record, so its title carries the
+        exact run time (``command.thread_title``); the user's own threads keep
+        the plain job name.
         """
-        title = (command.cron_name or "").strip() or (command.prompt or "").strip()
+        internal = command.meta.get("kind") == "team_drive"
+        cron_opened = not internal and (cron_owned or command.fresh_thread)
+        title = (
+            (command.thread_title if cron_opened else "")
+            or (command.cron_name or "").strip()
+            or (command.prompt or "").strip()
+        )
         if not title:
             return
         try:
@@ -695,6 +878,20 @@ class CronDeliveryService:
                 session.thread_id,
                 exc_info=True,
             )
+
+    def _record_run_thread(
+        self,
+        command: CronDeliveryCommand,
+        thread_id: str,
+        *,
+        cron_owned: bool,
+    ) -> None:
+        """Hide cron-opened threads from chat history."""
+        try:
+            if cron_owned:
+                self._gateway.thread_registry.set_source(thread_id, "cron")
+        except Exception:
+            logger.warning("failed to record cron run thread=%s", thread_id, exc_info=True)
 
     def _project_best_effort(
         self,
@@ -784,6 +981,7 @@ _stamp_managed_allow_all = stamp_managed_allow_all
 
 def command_from_row(row: Any) -> CronDeliveryCommand:
     """Build a delivery command from a persisted cron row."""
+    meta = getattr(row, "meta", None)
     return CronDeliveryCommand(
         cron_id=str(row.cron_id),
         cron_name=str(row.name),
@@ -795,6 +993,7 @@ def command_from_row(row: Any) -> CronDeliveryCommand:
         task_type=normalize_cron_task_type(str(row.task_type)),
         model=str(row.model) if row.model else None,
         mcp_servers=tuple(str(name) for name in row.mcp_servers),
+        meta=dict(meta) if isinstance(meta, dict) else {},
         knowledge_base_ids=tuple(
             str(kb) for kb in (getattr(row, "knowledge_base_ids", None) or ())
         ),

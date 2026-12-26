@@ -1,1 +1,1 @@
-export const GITHUB_URL = "https://github.com/TencentCloud/Octop";
+export const GITHUB_URL = "https://github.com/yueshi/OctopOS";

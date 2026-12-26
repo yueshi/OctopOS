@@ -84,7 +84,6 @@ def test_format_hitl_card_contains_commands() -> None:
     )
     assert "/approve" in text
     assert "/reject" in text
-    assert "allow all" in text
     assert "ab12" in text
     zh = format_hitl_card(
         [{"name": "execute", "args": {"command": "echo hi"}}],
@@ -592,6 +591,49 @@ async def test_session_auto_approve_resumes_without_yielding_the_card() -> None:
 
 
 @pytest.mark.asyncio
+async def test_session_auto_approve_never_resumes_mandatory_delete() -> None:
+    from octop.infra.agents.security.hitl_session import (
+        HitlSessionPolicy,
+        HitlSessionPolicyStore,
+    )
+    from octop.infra.gateway.hitl.coordinator import iter_with_session_auto_approve
+
+    policies = HitlSessionPolicyStore()
+    policies.set("thr-a", HitlSessionPolicy(mode="allow_all"))
+    resumed: list[list[dict[str, object]]] = []
+
+    async def first_turn():
+        yield {
+            "type": "hitl_required",
+            "request": {
+                "action_requests": [{"name": "app_delete", "args": {"app_id": "app_1"}}],
+                "review_configs": [
+                    {
+                        "action_name": "app_delete",
+                        "allowed_decisions": ["approve", "reject"],
+                    },
+                ],
+            },
+        }
+
+    async def resume(decisions: list[dict[str, object]]):
+        resumed.append(decisions)
+        yield {"type": "token", "content": "should-not-run"}
+
+    chunks = [
+        chunk
+        async for chunk in iter_with_session_auto_approve(
+            first_turn(),
+            thread_id="thr-a",
+            policies=policies,
+            resume=resume,
+        )
+    ]
+    assert [chunk.get("type") for chunk in chunks] == ["hitl_required"]
+    assert resumed == []
+
+
+@pytest.mark.asyncio
 async def test_session_auto_approve_yields_card_when_approve_is_forbidden() -> None:
     from octop.infra.agents.security.hitl_session import (
         HitlSessionPolicy,
@@ -829,6 +871,211 @@ async def test_slash_outcome_completed_turn() -> None:
     ):
         pass
     assert outcome.completed_turn is True
+
+
+# ---------------------------------------------------------------------------
+# Durable hitl_pending mirror (dual-write + boot recovery)
+# ---------------------------------------------------------------------------
+
+
+def _hitl_repo(tmp_path):
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import SqlitePool
+    from octop.infra.db.repos.hitl_pending import HitlPendingRepo
+
+    pool = SqlitePool(tmp_path / "hitl.db")
+    run_migrations(pool)
+    return HitlPendingRepo(pool)
+
+
+def _ask_actions(task_id: str = "t1") -> list[dict]:
+    return [
+        {
+            "name": "ask_creator",
+            "args": {"questions": [{"question": "A or B?"}], "task_id": task_id},
+        }
+    ]
+
+
+def _pending_row(
+    pending_id: str = "orig-1",
+    *,
+    thread_id: str = "thr-9",
+    created_at: float | None = None,
+):
+    from octop.infra.db.repos.hitl_pending import HitlPendingRow
+
+    return HitlPendingRow(
+        pending_id=pending_id,
+        thread_id=thread_id,
+        agent_id="team-01",
+        user_id=1,
+        session_key="team-01:dashboard:1:dm",
+        channel_type="dashboard",
+        action_requests=_ask_actions("t1"),
+        review_configs=None,
+        status="pending",
+        ask_question_index=0,
+        ask_answers=[],
+        resume_agent_id=None,
+        resume_thread_id=None,
+        created_at=time.time() if created_at is None else created_at,
+    )
+
+
+def test_store_dual_writes_and_resolves(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    repo = _hitl_repo(tmp_path)
+    store = HitlPendingStore(repo=repo)
+    ctx = SimpleNamespace(
+        thread_id="thr-1",
+        agent_id="team-01",
+        user_id=1,
+        session_key="team-01:dashboard:1:dm",
+        channel_type="dashboard",
+    )
+    record = HitlChannelCoordinator(store).register_from_request(
+        {"action_requests": _ask_actions("t1")}, ctx=ctx
+    )
+    rows = repo.list_all()
+    assert len(rows) == 1
+    assert rows[0].pending_id == record.pending_id
+    assert rows[0].agent_id == "team-01"
+    assert rows[0].action_requests[0]["name"] == "ask_creator"
+
+    store.mark_resolved(record.pending_id, "approved")
+    rows = repo.list_all()
+    assert len(rows) == 1
+    assert rows[0].status == "approved"
+
+
+def test_store_register_dedup_creates_one_row(tmp_path) -> None:
+    store = HitlPendingStore(repo=_hitl_repo(tmp_path))
+    kwargs = {
+        "thread_id": "thr-1",
+        "agent_id": "team-01",
+        "user_id": 1,
+        "session_key": "team-01:dashboard:1:dm",
+        "channel_type": "dashboard",
+        "action_requests": _ask_actions("t1"),
+        "review_configs": None,
+    }
+    first = store.register(**kwargs)
+    again = store.register(**kwargs)
+    assert again.pending_id == first.pending_id
+    assert len(store.repo.list_all()) == 1  # type: ignore[union-attr]
+
+
+def test_store_boot_recovery_rehydrates_pending(tmp_path) -> None:
+    repo = _hitl_repo(tmp_path)
+    row = _pending_row(thread_id="thr-9")
+    repo.upsert(row)
+    store = HitlPendingStore(repo=repo)
+    store.load_persisted()
+    record = store.resolve_pending_for_thread("thr-9", agent_id="team-01", user_id=1)
+    assert record is not None
+    assert record.pending_id == row.pending_id
+    assert record.task_id == "t1"
+
+
+def test_store_boot_recovery_keeps_pending_id_answerable(tmp_path) -> None:
+    repo = _hitl_repo(tmp_path)
+    repo.upsert(_pending_row("orig-1", thread_id="thr-keep"))
+    store = HitlPendingStore(repo=repo)
+    store.load_persisted()
+    record = store.resolve_pending_for_thread(
+        "thr-keep", agent_id="team-01", user_id=1, pending_id="orig-1"
+    )
+    assert record is not None
+    assert record.pending_id == "orig-1"
+
+
+def test_store_boot_recovery_expires_stale_rows(tmp_path) -> None:
+    repo = _hitl_repo(tmp_path)
+    repo.upsert(_pending_row("old", thread_id="thr-old", created_at=1.0))
+    store = HitlPendingStore(repo=repo, ttl_seconds=30 * 60)
+    assert store.resolve_pending_for_thread("thr-old", agent_id="team-01", user_id=1) is None
+    rows = [r for r in repo.list_all() if r.pending_id == "old"]
+    assert not rows or rows[0].status == "expired"
+
+
+def test_store_load_persisted_noop_without_repo(tmp_path) -> None:
+    store = HitlPendingStore()
+    store.load_persisted()  # must not raise
+    assert store._records == {}
+
+
+def test_hitl_store_expire_for_task_only_matching_pauses() -> None:
+    store = HitlPendingStore()
+    first = store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="dashboard",
+        action_requests=[{"name": "ask_creator", "args": {"task_id": "t1"}}],
+        review_configs=None,
+    )
+    second = store.register(
+        thread_id="thr2",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk2",
+        channel_type="dashboard",
+        action_requests=[{"name": "ask_creator", "args": {"task_id": "t2"}}],
+        review_configs=None,
+    )
+
+    assert store.expire_for_task("t1") == 1
+    assert first.status == "expired"
+    assert second.status == "pending"
+    assert store.resolve_pending_for_thread("thr2", agent_id="agent1") is not None
+
+
+def test_hitl_store_attach_task_links_pause() -> None:
+    store = HitlPendingStore()
+    record = store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="dashboard",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    assert record.task_id is None
+    store.attach_task(record.pending_id, "t1")
+    assert record.task_id == "t1"
+    assert store.expire_for_task("t1") == 1
+
+
+def test_concurrent_creates_bind_their_own_row(tmp_path) -> None:
+    """Legacy team HITL repo keeps each insert bound to its own row."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import SqlitePool
+    from octop.infra.db.repos.hitl import HitlPendingRepo
+
+    path = tmp_path / "hitl.db"
+    run_migrations(SqlitePool(path))
+    repos = [HitlPendingRepo(SqlitePool(path)) for _ in range(4)]
+
+    def _create(i: int) -> tuple[int, object]:
+        return i, repos[i].create(
+            session_key=f"s{i}",
+            thread_id=f"t{i}",
+            kind="approval",
+            payload={"n": i},
+        )
+
+    for round_no in range(8):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(_create, range(4)))
+        for i, row in results:
+            assert row.session_key == f"s{i}", f"round {round_no}: row {i} bound a foreign pk"
+            assert row.thread_id == f"t{i}", f"round {round_no}: row {i} bound a foreign pk"
 
 
 def _event_text(events: list[MessageEvent]) -> str:
@@ -1121,7 +1368,9 @@ async def test_im_phrase_approves_without_slash() -> None:
     )
     resumed: list[list[dict[str, str]]] = []
 
-    async def _resume(_agent_id: str, _thread_id: str, decisions: list[dict[str, str]]):
+    async def _resume(
+        _agent_id: str, _thread_id: str, decisions: list[dict[str, str]], **_kwargs: object
+    ):
         resumed.append(decisions)
         yield {"type": "token", "content": "done", "node": "agent"}
 
@@ -1186,7 +1435,9 @@ async def test_im_phrase_does_not_steal_question_answer() -> None:
     )
     resumed: list[list[dict[str, str]]] = []
 
-    async def _resume(_agent_id: str, _thread_id: str, decisions: list[dict[str, str]]):
+    async def _resume(
+        _agent_id: str, _thread_id: str, decisions: list[dict[str, str]], **_kwargs: object
+    ):
         resumed.append(decisions)
         yield {"type": "token", "content": "ok", "node": "agent"}
 
@@ -1350,7 +1601,9 @@ async def test_im_approval_resume_records_turn_duration() -> None:
         review_configs=None,
     )
 
-    async def _resume(_agent_id: str, _thread_id: str, _decisions: list[dict[str, str]]):
+    async def _resume(
+        _agent_id: str, _thread_id: str, _decisions: list[dict[str, str]], **_kwargs: object
+    ):
         yield {"type": "token", "content": "done", "node": "agent"}
 
     agent_manager = MagicMock()
@@ -1438,7 +1691,9 @@ async def test_cli_phrase_approves_without_starting_a_new_turn() -> None:
     )
     resumed: list[list[dict[str, str]]] = []
 
-    async def _resume(_agent_id: str, _thread_id: str, decisions: list[dict[str, str]]):
+    async def _resume(
+        _agent_id: str, _thread_id: str, decisions: list[dict[str, str]], **_kwargs: object
+    ):
         resumed.append(decisions)
         yield {"type": "token", "content": "done", "node": "agent"}
 

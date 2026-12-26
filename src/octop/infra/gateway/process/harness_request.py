@@ -432,6 +432,13 @@ def build_harness_request(
     auto_route: bool = False,
     message_kwargs: dict[str, Any] | None = None,
     reasoning_overrides: dict[str, Any] | None = None,
+    identity_verified: bool = False,
+    owner_verified: bool = False,
+    sender_user_id: int | None = None,
+    sender_id: str = "",
+    account_key: str = "",
+    chat_type: str = "",
+    locale: str = "",
     allowed_tools: list[str] | None = None,
     message_id: str | None = None,
     api_user_id: int | None = None,
@@ -446,10 +453,18 @@ def build_harness_request(
         if agent_id is not None:
             req["agent_id"] = agent_id
         configurable = _turn_configurable(
+            source=source,
             auto_route=auto_route,
             session_key=session_key,
             reasoning_overrides=reasoning_overrides,
             api_user_id=api_user_id,
+            identity_verified=identity_verified,
+            owner_verified=owner_verified,
+            sender_user_id=sender_user_id,
+            sender_id=sender_id,
+            account_key=account_key,
+            chat_type=chat_type,
+            locale=locale,
         )
         if configurable:
             req["configurable"] = configurable
@@ -488,10 +503,18 @@ def build_harness_request(
     if agent_id is not None:
         req["agent_id"] = agent_id
     configurable = _turn_configurable(
+        source=source,
         auto_route=auto_route,
         session_key=session_key,
         reasoning_overrides=reasoning_overrides,
         api_user_id=api_user_id,
+        identity_verified=identity_verified,
+        owner_verified=owner_verified,
+        sender_user_id=sender_user_id,
+        sender_id=sender_id,
+        account_key=account_key,
+        chat_type=chat_type,
+        locale=locale,
     )
     if configurable:
         req["configurable"] = configurable
@@ -504,21 +527,43 @@ def build_harness_request(
 
 def _turn_configurable(
     *,
+    source: str,
     auto_route: bool,
     session_key: str | None,
     reasoning_overrides: dict[str, Any] | None,
     api_user_id: int | None,
+    identity_verified: bool,
+    owner_verified: bool,
+    sender_user_id: int | None,
+    sender_id: str,
+    account_key: str,
+    chat_type: str,
+    locale: str,
 ) -> dict[str, Any]:
     """Runtime config Octop sets. The model cannot supply ``octop_api_user``."""
     from octop.infra.auth.agent_access import OCTOP_API_USER_KEY  # noqa: PLC0415
 
-    configurable: dict[str, Any] = {}
+    configurable: dict[str, Any] = {"octop_source": source}
     if auto_route:
         configurable["octop_auto_route"] = True
     if session_key is not None:
         configurable["session_key"] = session_key
     if reasoning_overrides:
         configurable["octop_reasoning_overrides"] = reasoning_overrides
+    if identity_verified:
+        configurable["octop_identity_verified"] = True
+    if owner_verified:
+        configurable["octop_owner_verified"] = True
+    if sender_user_id is not None:
+        configurable["octop_sender_user_id"] = str(sender_user_id)
+    if sender_id:
+        configurable["octop_sender_id"] = sender_id
+    if account_key:
+        configurable["octop_account_key"] = account_key
+    if chat_type:
+        configurable["octop_chat_type"] = chat_type
+    if locale:
+        configurable["octop_locale"] = locale
     if api_user_id is not None and api_user_id > 0:
         configurable[OCTOP_API_USER_KEY] = int(api_user_id)
     return configurable

@@ -31,6 +31,16 @@ function uniqueToolNames(actions: HitlActionRequest[]): string[] {
   ];
 }
 
+/**
+ * MiniApp setup tools whose per-thread allow is honored by the backend.
+ * Keep in sync with `APP_SETUP_HITL_TOOLS` in infra/apps/tool_policy.py.
+ */
+const MINIAPP_SETUP_TOOLS = [
+  "app_import_rows",
+  "app_add_service",
+  "app_remove_service",
+] as const;
+
 export default function HitlApprovalCard({
   actions,
   status,
@@ -67,15 +77,21 @@ export default function HitlApprovalCard({
         : t("chat.hitl.allowedTool", "Allowed this tool for this chat")
       : t("chat.hitl.approved", "Approved");
 
+  const title =
+    actions.length > 1
+      ? t("chat.hitl.titleMultiple", {
+          count: actions.length,
+          defaultValue: "Confirm {{count}} actions",
+        })
+      : t("chat.hitl.title", "Confirm this action");
+
   return (
     <div className={styles.card} role="status">
       <div className={styles.titleRow}>
         <span className={styles.iconWrap} aria-hidden="true">
           <ShieldAlert size={18} strokeWidth={2} />
         </span>
-        <div className={styles.title}>
-          {t("chat.hitl.title", "Confirm this action")}
-        </div>
+        <div className={styles.title}>{title}</div>
       </div>
       {speakerName ? (
         <p className={styles.member}>
@@ -133,7 +149,11 @@ export default function HitlApprovalCard({
                   actions.map(() => ({ type: "approve" })),
                   {
                     mode: "allow_tools",
-                    tools: toolNames,
+                    tools: actions.some((action) =>
+                      MINIAPP_SETUP_TOOLS.includes(action.name as never),
+                    )
+                      ? [...MINIAPP_SETUP_TOOLS]
+                      : toolNames,
                   },
                 )
               }
@@ -169,6 +189,28 @@ export default function HitlApprovalCard({
           >
             {t("chat.hitl.allowAllLink", "Allow all tools in this chat")}
           </button>
+          {actions.some((action) =>
+            MINIAPP_SETUP_TOOLS.includes(action.name as never),
+          ) ? (
+            <button
+              type="button"
+              className={styles.allowAllLink}
+              onClick={() =>
+                emit(
+                  actions.map(() => ({ type: "approve" })),
+                  {
+                    mode: "allow_tools",
+                    tools: [...MINIAPP_SETUP_TOOLS],
+                  },
+                )
+              }
+            >
+              {t(
+                "chat.hitl.allowAppSetupLink",
+                "Allow MiniApp setup tools for this chat",
+              )}
+            </button>
+          ) : null}
         </>
       ) : status !== "pending" ? (
         <div

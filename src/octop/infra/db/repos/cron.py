@@ -61,6 +61,20 @@ def _decode_mcp_servers(raw: Any) -> list[str]:
     return [str(n).strip() for n in parsed if str(n).strip()]
 
 
+def _encode_meta(meta: dict[str, Any] | None) -> str:
+    return json.dumps(meta or {}, ensure_ascii=False)
+
+
+def _decode_meta(raw: Any) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(str(raw))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _flag(r: DbRow, key: str) -> bool:
     try:
         value = r[key]
@@ -93,6 +107,7 @@ class CronJobRow:
     enabled: int
     task_type: str
     mcp_servers: list[str]
+    meta: dict[str, Any]
     knowledge_base_ids: list[str]
     allow_all: int
     script_lang: str | None
@@ -109,6 +124,8 @@ class CronJobRow:
 
     @classmethod
     def from_row(cls, r: DbRow) -> CronJobRow:
+        # sqlite3.Row's ``in`` checks values, not column names — use ``.keys()``.
+        keys = set(r.keys()) if hasattr(r, "keys") else set()
         return cls(
             id=r["id"],
             cron_id=r["cron_id"],
@@ -123,6 +140,7 @@ class CronJobRow:
             enabled=r["enabled"],
             task_type=normalize_cron_task_type(str(r["task_type"])),
             mcp_servers=_decode_mcp_servers(r["mcp_servers"]),
+            meta=_decode_meta(r["meta"]) if "meta" in keys else {},
             knowledge_base_ids=_decode_mcp_servers(cell(r, "knowledge_base_ids")),
             allow_all=1 if _flag(r, "allow_all") else 0,
             script_lang=_optional_str(r, "script_lang"),
@@ -150,6 +168,7 @@ class CronJobRow:
             "enabled": bool(self.enabled),
             "task_type": self.task_type,
             "mcp_servers": list(self.mcp_servers),
+            "meta": dict(self.meta),
             "knowledge_base_ids": list(self.knowledge_base_ids),
             "allow_all": bool(self.allow_all),
             "script_lang": self.script_lang,
@@ -181,6 +200,7 @@ class CronJobRepo:
         model: str | None = None,
         task_type: CronTaskType = DEFAULT_CRON_TASK_TYPE,
         mcp_servers: list[str] | None = None,
+        meta: dict[str, Any] | None = None,
         knowledge_base_ids: list[str] | None = None,
         allow_all: bool = False,
         script_lang: str | None = None,
@@ -194,8 +214,9 @@ class CronJobRepo:
             conn.execute(
                 "INSERT INTO cron_jobs(cron_id, name, agent_id, user_id, schedule_spec, prompt, "
                 "session_key, model, fresh_thread, task_type, mcp_servers, knowledge_base_ids, "
-                "allow_all, script_lang, script_source, script_path, enabled, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "allow_all, script_lang, script_source, script_path, meta, enabled, "
+                "created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     cron_id,
                     (name or "").strip() or default_cron_name(prompt, cron_id),
@@ -213,6 +234,7 @@ class CronJobRepo:
                     script_lang,
                     script_source,
                     script_path,
+                    _encode_meta(meta),
                     bool_int(enabled),
                     ts,
                     ts,

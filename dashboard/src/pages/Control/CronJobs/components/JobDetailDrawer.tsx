@@ -300,6 +300,7 @@ export function JobDetailDrawer({
           </Descriptions.Item>
         )}
       </Descriptions>
+
     </Drawer>
   );
 }

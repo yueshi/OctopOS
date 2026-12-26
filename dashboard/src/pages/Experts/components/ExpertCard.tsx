@@ -28,6 +28,7 @@ interface ExpertCardProps {
   lang: "zh" | "en";
   isInstalled: boolean;
   onCreate: (expert: ExpertSummary) => void;
+  disabled?: boolean;
 }
 
 export const ExpertCard = memo(function ExpertCard({
@@ -35,6 +36,7 @@ export const ExpertCard = memo(function ExpertCard({
   lang,
   isInstalled,
   onCreate,
+  disabled = false,
 }: ExpertCardProps) {
   const { t } = useTranslation();
   const label = pickLocale(expert.label, lang) || expert.id;
@@ -49,8 +51,13 @@ export const ExpertCard = memo(function ExpertCard({
 
   return (
     <div
-      className={styles.expertTemplateCard}
-      {...interactiveDivProps(() => onCreate(expert))}
+      className={`${styles.expertTemplateCard} ${
+        disabled ? styles.expertTemplateCardDisabled : ""
+      }`}
+      {...interactiveDivProps(() => {
+        if (!disabled) onCreate(expert);
+      })}
+      aria-disabled={disabled || undefined}
       style={
         {
           "--expert-accent": accent,

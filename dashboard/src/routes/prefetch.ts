@@ -4,6 +4,7 @@ const ROUTE_PREFETCHERS: Record<string, () => Promise<unknown>> = {
   "/experts": () => import("../pages/Experts"),
   "/tasks": () => import("../pages/Control/CronJobs"),
   "/connectors": () => import("../pages/Agent/Connectors"),
+  "/external-events": () => import("../pages/Settings/ExternalEvents"),
   "/skill-packages": () => import("../pages/SkillPackages"),
   "/knowledge-bases": () => import("../pages/KnowledgeBases"),
   "/skills": () => import("../pages/Agent/Personalization"),
@@ -34,6 +35,8 @@ const ROUTE_PREFETCHERS: Record<string, () => Promise<unknown>> = {
   "/admin/users": () => import("../pages/Admin/Users"),
   "/personalization/memory/settings/global": () =>
     import("../pages/Agent/Personalization"),
+  "/admin/setup-plans": () => import("../pages/Admin/SetupPlans"),
+  "/admin/memory": () => import("../pages/Admin/Memory"),
   "/admin/backend": () => import("../pages/Admin/Storage"),
   "/admin/plugins": () => import("../pages/Admin/Plugins"),
   "/admin/security": () => import("../pages/Settings/Security"),

@@ -44,14 +44,14 @@ _PLATFORM_CONFIGS = {
         "open_base": "https://open.feishu.cn",
         "accounts_domain": "https://accounts.feishu.cn",
         "lark_domain": "https://accounts.larksuite.com",
-        "app_desc": "由 Octop 一键创建的飞书机器人",
+        "app_desc": "由 OctopOS 一键创建的飞书机器人",
         "state_file_prefix": "octop-feishu-bot",
     },
     "lark": {
         "open_base": "https://open.larksuite.com",
         "accounts_domain": "https://accounts.larksuite.com",
         "lark_domain": "https://accounts.larksuite.com",
-        "app_desc": "Lark bot created by Octop",
+        "app_desc": "Lark bot created by OctopOS",
         "state_file_prefix": "octop-lark-bot",
     },
 }

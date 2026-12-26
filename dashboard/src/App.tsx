@@ -10,15 +10,25 @@ import {
   useDesktopChrome,
 } from "./hooks/useDesktopChrome";
 import { useNativeWindowChrome } from "./hooks/useNativeWindowChrome";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useParams,
+} from "react-router-dom";
 import { routerBasename } from "./utils/publicUrl";
 import { useTranslation } from "react-i18next";
+import AppAccessComplete from "./pages/Login/AppAccessComplete";
+import JoinPage from "./pages/Join";
+import GuestMyPage from "./pages/Guest/My";
 import AuthGuard from "./components/AuthGuard";
-import BrandLoading from "./components/BrandLoading";
 import PwaUpdatePrompt from "./components/PwaUpdatePrompt";
 import DesktopWindowDragBand from "./components/DesktopWindowDragBand";
 import WindowsAppMenu from "./components/WindowsAppMenu";
 import OctopSpinner from "./components/OctopSpinner";
+import BrandLoading from "./components/BrandLoading";
 import { AntdAppProvider } from "./components/AntdAppProvider";
 import { popupLayer } from "./utils/overlayLayers";
 import GlobalErrorBoundary from "./components/ErrorBoundary";
@@ -29,6 +39,15 @@ import { LayoutModeProvider } from "./context/LayoutModeContext";
 import { VoiceOutputProvider } from "./context/VoiceOutputContext";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { useUnauthorizedRedirect } from "./hooks/useUnauthorizedRedirect";
+import { appsApi } from "./api/modules/apps";
+import {
+  getAppScope,
+  getAppToken,
+  getAppsScope,
+  getAuthToken,
+  hasGuestSession,
+  setAppToken,
+} from "./api";
 import { brandTokensFor } from "./styles/themePalettes";
 import "./styles/theme-vars.css";
 import "./styles/layout.css";
@@ -42,6 +61,58 @@ const SetupPage = lazy(() => import("./pages/Setup"));
 const InvitePage = lazy(() => import("./pages/Invite"));
 const SharePage = lazy(() => import("./pages/Share"));
 
+const AppRuntimePage = lazy(() => import("./pages/Apps/Detail"));
+
+/**
+ * Guest runtime: app routes need an app-scoped token; the guest portal token
+ * is only valid on `/guest/*`. Mint one for this app before mounting the page.
+ */
+function GuestAppRoute() {
+  const { appId = "" } = useParams();
+  const [ready, setReady] = useState(Boolean(appId && getAppToken(appId)));
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (ready) return;
+    let alive = true;
+    void appsApi
+      .guestAppSession(appId)
+      .then((session) => {
+        if (!alive) return;
+        setAppToken(appId, session.access_token, session.expires_in);
+        setReady(true);
+      })
+      .catch(() => {
+        if (alive) setFailed(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [appId, ready]);
+
+  if (failed) return <Navigate replace to="/my" />;
+  if (!ready) {
+    return (
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <OctopSpinner />
+      </div>
+    );
+  }
+  return (
+    <Suspense fallback={<OctopSpinner />}>
+      <AppRuntimePage forceRuntime />
+    </Suspense>
+  );
+}
+
 const EMPTY_CONFIG = { image: Empty.PRESENTED_IMAGE_SIMPLE };
 
 function ThemedApp() {
@@ -51,6 +122,16 @@ function ThemedApp() {
   const desktopChrome = useDesktopChrome();
   // Native window buttons follow the app theme. Linux draws square ones.
   useNativeWindowChrome();
+  // Subscribing to the location makes the tree switch as soon as the one-time
+  // link exchanges its code and navigates into the app.
+  const location = useLocation();
+  const scopedAppId = getAppScope()?.app_id ?? "";
+  // Passwordless apps-portal links get the MiniApp workspace without the
+  // dashboard sidebar (the token is scope "apps" and cannot call other APIs).
+  const appsOnly = !scopedAppId && Boolean(getAppsScope());
+  // A one-time app-access link owns the tab even when a guest session from an
+  // earlier visit is still stored; it must reach /login/app-access.
+  const guestMode = !getAuthToken() && !scopedAppId && hasGuestSession();
   const brandTokens = useMemo(
     () => brandTokensFor(palette, isDark, customColor),
     [palette, isDark, customColor],
@@ -63,6 +144,19 @@ function ThemedApp() {
 
   useUnauthorizedRedirect();
 
+  useEffect(() => {
+    let cancelled = false;
+    void loadAntdLocale(isZh).then((locale) => {
+      if (cancelled) return;
+      applyDayjsLocale(isZh);
+      setAntdLocale(locale);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isZh]);
+
+  // Set document title based on current language
   useEffect(() => {
     let cancelled = false;
     void loadAntdLocale(isZh).then((locale) => {
@@ -247,9 +341,58 @@ function ThemedApp() {
           <DesktopWindowDragBand />
           <WindowsAppMenu />
           <Suspense fallback={<BrandLoading viewport />}>
+          {guestMode ? (
+            // Guest tokens must not mount the dashboard shell: every global
+            // request would be refused by the guest-scope allowlist.
+            <Routes key={location.pathname}>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/login/oidc/complete" element={<OidcComplete />} />
+              <Route path="/login/app-access" element={<AppAccessComplete />} />
+              <Route path="/join" element={<JoinPage />} />
+              <Route path="/invite" element={<InvitePage />} />
+              <Route path="/my" element={<GuestMyPage />} />
+              <Route path="/apps/:appId" element={<GuestAppRoute />} />
+              <Route path="*" element={<Navigate replace to="/my" />} />
+            </Routes>
+          ) : scopedAppId ? (
+            // A one-time personal link holds an app-scoped token. Keep the
+            // dashboard shell (AuthGuard/AgentProvider/MainLayout) unmounted:
+            // it would only fire global requests that the scoped token blocks.
+            <Routes key={location.pathname}>
+              <Route path="/login/app-access" element={<AppAccessComplete />} />
+              <Route
+                path="/apps/:appId"
+                element={
+                  <Suspense
+                    fallback={
+                      <div
+                        style={{
+                          position: "fixed",
+                          inset: 0,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        <OctopSpinner />
+                      </div>
+                    }
+                  >
+                    <AppRuntimePage forceRuntime />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="*"
+                element={<Navigate replace to={`/apps/${scopedAppId}`} />}
+              />
+            </Routes>
+          ) : (
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/login/oidc/complete" element={<OidcComplete />} />
+              <Route path="/login/app-access" element={<AppAccessComplete />} />
+              <Route path="/join" element={<JoinPage />} />
               <Route path="/setup" element={<SetupPage />} />
               <Route path="/invite" element={<InvitePage />} />
               <Route path="/share/:shareId" element={<SharePage />} />
@@ -260,7 +403,7 @@ function ThemedApp() {
                     <AgentProvider>
                       <LayoutModeProvider>
                         <VoiceOutputProvider>
-                          <MainLayout />
+                          <MainLayout hideSidebar={appsOnly} />
                         </VoiceOutputProvider>
                       </LayoutModeProvider>
                     </AgentProvider>
@@ -268,6 +411,7 @@ function ThemedApp() {
                 }
               />
             </Routes>
+          )}
           </Suspense>
         </DesktopChromeProvider>
       </AntdAppProvider>

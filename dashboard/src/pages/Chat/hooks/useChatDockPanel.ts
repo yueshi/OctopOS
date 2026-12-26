@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AppGameSession } from "../../../api/modules/apps";
 import type { PanelMode } from "../../../components/BrowserWorkspace";
 import {
   agentIdFromWorkspacePath,
@@ -22,6 +23,8 @@ const LEGACY_BROWSER_SIZE_KEY = "octop:browser-panel:size";
 
 export type DockTab =
   | { id: "files"; kind: "files" }
+  /** MiniApps created in this conversation. */
+  | { id: "apps"; kind: "apps" }
   | { id: "workspace"; kind: "workspace" }
   | { id: "browser"; kind: "browser" }
   | { id: "terminal"; kind: "terminal" }
@@ -49,6 +52,12 @@ export type DockTab =
       callId: string;
       title?: string;
       toolName?: string;
+    }
+  | {
+      id: string;
+      kind: "game";
+      appId: string;
+      session: AppGameSession;
     };
 
 export type DockTabId = DockTab["id"];
@@ -371,12 +380,43 @@ export function useChatDockPanel(isMobile: boolean, agentId?: string | null) {
     [openDock],
   );
 
+  /**
+   * Open (or restart) the external game for one app. One tab per app/game:
+   * launching again replaces the session so stale tokens are not reused.
+   */
+  const openGameTab = useCallback(
+    (opts: { appId: string; session: AppGameSession }) => {
+      const id = `game:${opts.appId}:${opts.session.game_id}`;
+      setOpenTabs((prev) => {
+        const existing = prev.find((tab) => tab.id === id);
+        if (existing?.kind === "game") {
+          return prev.map((tab) =>
+            tab.id === id ? { ...tab, session: opts.session } : tab,
+          );
+        }
+        if (existing) return prev;
+        return [
+          ...prev,
+          {
+            id,
+            kind: "game" as const,
+            appId: opts.appId,
+            session: opts.session,
+          },
+        ];
+      });
+      setActiveTabId(id);
+      openDock();
+    },
+    [openDock],
+  );
+
   /** Toggle dock open/closed around a dedicated tab. */
   const toggleDockTab = useCallback(
     (
       tab: Extract<
         DockTab,
-        { kind: "browser" | "terminal" | "workspace" | "trajectory" }
+        { kind: "browser" | "terminal" | "workspace" | "trajectory" | "apps" }
       >,
     ) => {
       setDockOpen((prevOpen) => {
@@ -399,6 +439,10 @@ export function useChatDockPanel(isMobile: boolean, agentId?: string | null) {
 
   const toggleWorkspacePanel = useCallback(() => {
     toggleDockTab({ id: "workspace", kind: "workspace" });
+  }, [toggleDockTab]);
+
+  const toggleSessionApps = useCallback(() => {
+    toggleDockTab({ id: "apps", kind: "apps" });
   }, [toggleDockTab]);
 
   /** Corner control: open the workspace, or close whatever dock is showing. */
@@ -481,6 +525,7 @@ export function useChatDockPanel(isMobile: boolean, agentId?: string | null) {
     openKnowledgeCitation,
     openWorkspaceTab,
     toggleWorkspacePanel,
+    toggleSessionApps,
     toggleSidePanel,
     openBrowserTab,
     toggleBrowserPanel,
@@ -493,6 +538,7 @@ export function useChatDockPanel(isMobile: boolean, agentId?: string | null) {
     openTurnDiffTab,
     openToolUiTab,
     focusToolUiTab,
+    openGameTab,
     closeTab,
     setActiveTab,
   };

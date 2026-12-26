@@ -211,8 +211,10 @@ def test_obsidian_cli_catalog_and_credentials(tmp_path: Path):
     kinds = [item.kind for item in list_catalog()]
     assert kinds.index("obsidian-cli") < kinds.index("weknora")
     assert kinds.index("weknora") < kinds.index("dify")
-    assert kinds.index("dify") < kinds.index("github")
+    assert kinds.index("dify") < kinds.index("http-extract")
+    assert kinds.index("http-extract") < kinds.index("github")
     assert kinds.index("github") < kinds.index("gitea")
+    assert "douban" in kinds
     assert "kdocs" in kinds
     assert "eastmoney-mxds" in kinds
     assert "cnb" in kinds

@@ -949,6 +949,10 @@ export default function SessionList({
           onClick={() => void refreshSessions()}
         />
         <ExpertSortMenu mode={sortMode} onChange={setSortMode} />
+        <SessionRefreshButton
+          busy={refreshingSessions}
+          onClick={() => void refreshSessions()}
+        />
       </div>
       <ChatNavDrawerHost scope={navCreate.scope} onClose={navCreate.close} />
 

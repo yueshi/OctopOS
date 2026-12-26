@@ -88,7 +88,9 @@ def _require_username(services: Any, username: str) -> int:
 
 def list_users_offline(*, home: Path | None = None) -> list[dict[str, Any]]:
     with open_cli_services(home) as svc:
-        return [_user_row_to_dict(r) for r in svc.user_repo.list(include_disabled=True)]
+        return [
+            _user_row_to_dict(r) for r in svc.user_repo.list(include_disabled=True, kind="member")
+        ]
 
 
 def create_user_offline(
@@ -160,6 +162,7 @@ def set_user_password_offline(username: str, password: str, *, home: Path | None
     with open_cli_services(home) as svc:
         uid = _require_username(svc, username)
         svc.user_repo.set_password_hash(uid, hash_password(password))
+        svc.oauth_repo.revoke_user_families(uid, "password_changed")
 
 
 def reset_user_mfa_offline(username: str, *, home: Path | None = None) -> None:
@@ -185,6 +188,7 @@ def disable_user_offline(username: str, *, home: Path | None = None) -> None:
     with open_cli_services(home) as svc:
         uid = _require_username(svc, username)
         svc.user_repo.set_disabled(uid, True)
+        svc.oauth_repo.revoke_user_families(uid, "user_disabled")
 
 
 def delete_user_offline(username: str, *, home: Path | None = None) -> None:
@@ -332,7 +336,7 @@ resolve_acting_user_id_offline = resolve_cron_user_id
 # ── Agents / experts ─────────────────────────────────────────────────────────
 
 
-def delete_agent_offline(agent_id: str, *, home: Path | None = None) -> None:
+def delete_agent_offline(agent_id: str, *, home: Path | None = None, force: bool = False) -> None:
     from octop.infra.agents.memory.thread_cleanup import (
         agent_config_from_row,
         delete_agent_memory_and_checkpoints,
@@ -344,6 +348,13 @@ def delete_agent_offline(agent_id: str, *, home: Path | None = None) -> None:
         row = svc.agent_repo.get(agent_id)
         if row is None:
             raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+        apps = svc.light_app_repo.list_by_agent(agent_id)
+        if apps and not force:
+            raise OctopError(
+                ErrorCode.AGENT_HAS_APPS,
+                f"agent {agent_id!r} still owns {len(apps)} MiniApp(s)",
+                details={"count": len(apps), "app_ids": [app.app_id for app in apps]},
+            )
         workspace_dir = workspace_dir_from_config_json(
             row.config_json, paths=svc.paths, agent_id=agent_id
         )
@@ -391,7 +402,7 @@ def admin_overview_offline(*, home: Path | None = None) -> dict[str, Any]:
     with open_cli_services(home) as svc:
         users = [
             {"username": r.username, "role": r.role, "agents": []}
-            for r in svc.user_repo.list(include_disabled=True)
+            for r in svc.user_repo.list(include_disabled=True, kind="member")
         ]
         agents = [
             {

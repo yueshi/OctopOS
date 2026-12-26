@@ -10,9 +10,11 @@ export function useIsMobile() {
   );
 
   useEffect(() => {
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`);
+    // Some test/embedded hosts expose matchMedia without a usable result.
+    const mql = window.matchMedia?.(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`);
+    if (!mql) return;
     const handler = (e: MediaQueryListEvent | MediaQueryList) =>
-      setIsMobile(e.matches);
+      setIsMobile(Boolean(e?.matches));
     handler(mql);
     mql.addEventListener("change", handler);
     return () => mql.removeEventListener("change", handler);

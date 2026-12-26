@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { Switch, Tag, Tooltip } from "antd";
 import { message } from "@/utils/antdMessage";
+import { autonomyApi } from "../../../api/modules/autonomy";
+import { apiErrorMessage } from "../../../utils/apiError";
 import { showConfirmModal } from "@/utils/confirmModal";
 import { copyText } from "@/utils/copyText";
 
@@ -18,6 +20,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import WorkspaceDrawer from "../../Agent/Workspace/components/WorkspaceDrawer";
+import GoalDrawer from "../../../components/GoalDrawer";
 import SubagentCatalogDrawer from "./SubagentCatalogDrawer";
 import SkillCatalogDrawer from "./SkillCatalogDrawer";
 import ChannelCatalogDrawer from "./ChannelCatalogDrawer";
@@ -38,7 +41,6 @@ import {
   shortAgentError,
 } from "../../../utils/agentError";
 import { agentStateStyle } from "../../../utils/agentStateStyle";
-import { apiErrorMessage } from "../../../utils/apiError";
 import styles from "../index.module.less";
 import RemoteExpertHint from "../../Chat/components/RemoteExpertHint";
 import { expertDeleteConfirm } from "../../../utils/remoteExpert";
@@ -94,6 +96,7 @@ export const AgentCard = memo(function AgentCard({
   const [localError, setLocalError] = useState(agent.last_error);
   const [actionLoading, setActionLoading] = useState(false);
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
+  const [goalDrawerOpen, setGoalDrawerOpen] = useState(false);
   const [subagentCatalogOpen, setSubagentCatalogOpen] = useState(false);
   const [skillCatalogOpen, setSkillCatalogOpen] = useState(false);
   const [toolSettingsOpen, setToolSettingsOpen] = useState(false);
@@ -262,6 +265,19 @@ export const AgentCard = memo(function AgentCard({
     }
   }, [agent.agent_id, agent.name, t]);
 
+  const toggleAutonomy = useCallback(async () => {
+    const next = !agent.autonomy_enabled;
+    try {
+      await autonomyApi.set(agent.agent_id, next);
+      message.success(
+        t(next ? "agents.autonomy.hireDone" : "agents.autonomy.dismissDone"),
+      );
+      refreshAgents();
+    } catch (err) {
+      message.error(apiErrorMessage(err, t("agents.autonomy.toggleFailed"), t));
+    }
+  }, [agent.agent_id, agent.autonomy_enabled, refreshAgents, t]);
+
   const handleOpenChat = useCallback(() => {
     setActiveAgent(agent.agent_id);
     navigate(`/chat/${agent.agent_id}`);
@@ -422,6 +438,12 @@ export const AgentCard = memo(function AgentCard({
                   navigate(memoryPaths.library);
                 }}
                 onChannels={() => setChannelCatalogOpen(true)}
+                onGoals={() => setGoalDrawerOpen(true)}
+                onBoard={() => navigate(`/agents/${agent.agent_id}/board`)}
+                autonomyEnabled={agent.autonomy_enabled}
+                onToggleAutonomy={
+                  agent.kind === "team" ? undefined : toggleAutonomy
+                }
               />
             </div>
           )}
@@ -525,6 +547,12 @@ export const AgentCard = memo(function AgentCard({
         agent={{ ...agent, state: localState, last_error: localError }}
         open={workspaceDrawerOpen}
         onClose={() => setWorkspaceDrawerOpen(false)}
+      />
+      <GoalDrawer
+        open={goalDrawerOpen}
+        agentId={agent.agent_id}
+        agentKind="expert"
+        onClose={() => setGoalDrawerOpen(false)}
       />
       <SubagentCatalogDrawer
         agentId={agent.agent_id}

@@ -8,6 +8,7 @@ import type { TurnOutcome } from "../../../api/modules/octopThreads";
  * any in-flight streaming content) are still available.
  */
 
+import i18n from "../../../i18n";
 import { getApiUrl } from "../../../api/config";
 import { getAuthToken } from "../../../api/request";
 import type { TokenUsage } from "../../../api/types";
@@ -342,11 +343,17 @@ export interface ToolEvent {
   toolName: string;
   toolId: string;
 }
-export type StreamEventKind = "streamStart" | "streamEnd" | "streamResume";
+export type StreamEventKind =
+  | "streamStart"
+  | "streamEnd"
+  | "streamResume"
+  | "turnQueued";
 export interface StreamEvent {
   kind: StreamEventKind;
   sessionId: string;
   cancelled?: boolean;
+  /** ``streamEnd`` only: the local transcript may be missing streamed text. */
+  incomplete?: boolean;
 }
 export type SlashActionEvent = {
   action: string;
@@ -556,6 +563,7 @@ function getOrCreate(sessionId: string): SessionStreamState {
       messages: [],
       historyEpoch: ++nextHistoryEpoch,
       isStreaming: false,
+      streamIncomplete: false,
       thinkingStartedAt: null,
       runUsage: null,
       contextUsage: null,
@@ -691,6 +699,32 @@ function beginStream(state: SessionStreamState, sessionId: string): void {
   if (resumeBadge) emitStreamEvent({ kind: "streamStart", sessionId });
 }
 
+/**
+ * Emit ``streamEnd`` and carry whether this turn's local text may be partial.
+ *
+ * ``deferIncomplete`` is for a team host finish: the composer unlocks, but
+ * members may still stream, so keep the flag for the room's final finish.
+ */
+function emitStreamEnd(
+  state: SessionStreamState,
+  sessionId: string,
+  opts?: { deferIncomplete?: boolean; cancelled?: boolean },
+): void {
+  const incomplete = !opts?.deferIncomplete && state.streamIncomplete;
+  if (!opts?.deferIncomplete) state.streamIncomplete = false;
+  if (incomplete) {
+    // The active page refetches immediately; a background session refetches
+    // when the user navigates back to it.
+    state.historyStale = true;
+  }
+  emitStreamEvent({
+    kind: "streamEnd",
+    sessionId,
+    ...(opts?.cancelled ? { cancelled: true } : {}),
+    ...(incomplete ? { incomplete: true } : {}),
+  });
+}
+
 function clearStreamingFlags(
   state: SessionStreamState,
   opts?: { keepSteer?: boolean },
@@ -726,8 +760,65 @@ type LiveSocket = {
   userCancelled: boolean;
   /** Subscribe-only socket — replacing it must not send `cancel` to the host. */
   listenOnly?: boolean;
+  /** Web turn delivered through an IM channel: only lifecycle frames arrive. */
+  bridgeTurn?: boolean;
+  /** Server id for a queued bridge turn, used when the user stops it. */
+  bridgeTurnId?: string;
+  /**
+   * Socket opened by ``sendTurn`` whose new turn has not announced itself
+   * yet. Stamped frames arriving in this window belong to the previous turn.
+   */
+  awaitingTurnStart?: boolean;
   pingTimer?: ReturnType<typeof setInterval>;
 };
+
+const STEER_PROTOCOL_TYPES = new Set([
+  "steer.ack",
+  "steer.queued",
+  "steer.rejected",
+  "steer.removed",
+  "steer.drained",
+  "steer.discarded",
+  "steer.queue_snapshot",
+]);
+
+function frameTurnId(data: Record<string, unknown>): string {
+  const raw = data.turn_id;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+/**
+ * Drop frames that belong to a turn the user already replaced.
+ *
+ * Chunks from the WS channel carry the logical ``turn_id``. After tapping send
+ * the previous turn may still be draining its last tokens / ``turn.ended``;
+ * accepting those would either rewrite the previous bubble or close the new
+ * socket. Frames without a ``turn_id`` stay accepted for older servers and the
+ * WS route's own local error frames.
+ */
+function isStaleTurnFrame(
+  data: Record<string, unknown>,
+  state: SessionStreamState,
+  live: LiveSocket,
+): boolean {
+  const type = String(data.type || "");
+  if (type === "turn_status" || type === "pong" || type === "turn.queued") {
+    return false;
+  }
+  if (type === "turn.started" || type === "turn.resumed") return false;
+  if (STEER_PROTOCOL_TYPES.has(type)) return false;
+  if (
+    type === "user" &&
+    (data.meta as { steer?: boolean } | undefined)?.steer === true
+  ) {
+    return false;
+  }
+  const turnId = frameTurnId(data);
+  if (!turnId) return false;
+  const active = (state.activeTurnId || "").trim();
+  if (active) return turnId !== active;
+  return Boolean(live.awaitingTurnStart);
+}
 
 function startSocketPing(live: LiveSocket): void {
   if (live.pingTimer != null) return;
@@ -796,6 +887,8 @@ function clearStreamActivity(sessionId: string): void {
  * If isStreaming sticks without a live socket past the grace window, seal so
  * overscroll-refresh / free-scroll UX recover. Open sockets (long tools) skip.
  */
+const BRIDGE_IDLE_SEAL_MS = 30 * 60_000;
+
 function armStreamWatchdog(sessionId: string): void {
   clearStreamWatchdog(sessionId);
   streamWatchdogs.set(
@@ -804,7 +897,15 @@ function armStreamWatchdog(sessionId: string): void {
       streamWatchdogs.delete(sessionId);
       const state = sessionStates.get(sessionId);
       if (!state) return;
+      const live = liveSockets.get(sessionId);
+      const lastActivity = streamActivityAt.get(sessionId) ?? 0;
+      const bridgeIdle =
+        state.isStreaming &&
+        Boolean(live?.bridgeTurn) &&
+        lastActivity > 0 &&
+        Date.now() - lastActivity >= BRIDGE_IDLE_SEAL_MS;
       if (
+        !bridgeIdle &&
         !shouldForceSealStream({
           isStreaming: state.isStreaming,
           hasLiveSocket: isLiveSocketOpen(sessionId),
@@ -820,7 +921,32 @@ function armStreamWatchdog(sessionId: string): void {
         }
         return;
       }
+      if (bridgeIdle && live) {
+        // A bridge turn only receives turn.started / turn.ended. If neither a
+        // completion nor a new frame arrives, surface an error instead of
+        // leaving the Dashboard generating forever.
+        appendErrorBubble(
+          state,
+          i18n.t("chat.bridge.timeout"),
+          "im_turn_timeout",
+        );
+        notify(state);
+        // Best-effort cancel + close; onclose completes the stream bookkeeping
+        // and settles the pending sendTurn.
+        sendCancelFrame(live.ws, live.threadId, live.bridgeTurnId);
+        live.intentionalClose = true;
+        live.userCancelled = true;
+        try {
+          live.ws.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
       // Seal sticky stream without cancelling a server turn (no socket).
+      // The turn is still running server-side; ask the UI to refetch history
+      // once the terminal state is persisted.
+      state.streamIncomplete = true;
       clearStreamingFlags(state);
       state.streamMsg = "";
       state.streamId = "";
@@ -828,7 +954,7 @@ function armStreamWatchdog(sessionId: string): void {
       sealInFlightAssistantMessages(state);
       clearStreamActivity(sessionId);
       notify(state);
-      emitStreamEvent({ kind: "streamEnd", sessionId });
+      emitStreamEnd(state, sessionId);
     }, STREAM_STALE_WITHOUT_SOCKET_MS),
   );
 }
@@ -945,10 +1071,13 @@ export function restoreInflightTail(
  * Messages and the hydration flag stay put: the reload replaces them once it
  * lands, which keeps the view from flashing an empty loading state.
  */
-export function invalidateHistory(sessionId: string) {
+export function invalidateHistory(
+  sessionId: string,
+  { force = false }: { force?: boolean } = {},
+) {
   const state = sessionStates.get(sessionId);
   if (!state || !state.historyHydrated) return;
-  if (state.isStreaming) return;
+  if (state.isStreaming && !force) return;
   state.historyStale = true;
 }
 
@@ -1100,10 +1229,19 @@ function clearLiveSocket(sessionId: string, ws?: WebSocket): void {
   liveSockets.delete(sessionId);
 }
 
-function sendCancelFrame(ws: WebSocket, threadId: string): void {
+function sendCancelFrame(
+  ws: WebSocket,
+  threadId: string,
+  turnId?: string,
+): void {
   if (ws.readyState !== WebSocket.OPEN) return;
   try {
-    ws.send(JSON.stringify({ type: "cancel", thread_id: threadId }));
+    const payload: Record<string, unknown> = {
+      type: "cancel",
+      thread_id: threadId,
+    };
+    if (turnId) payload.turn_id = turnId;
+    ws.send(JSON.stringify(payload));
   } catch {
     // ignore
   }
@@ -1164,7 +1302,7 @@ export function cancelStream(
   if (live) {
     live.intentionalClose = true;
     live.userCancelled = true;
-    sendCancelFrame(live.ws, live.threadId || sessionId);
+    sendCancelFrame(live.ws, live.threadId || sessionId, live.bridgeTurnId);
   }
   // Always mirror Stop over HTTP: a parked/closed socket would otherwise leave
   // the server turn running (and a stale HITL park behind it).
@@ -2189,6 +2327,14 @@ function appendStreamingToken(
   ];
 }
 
+/** Keep a pathological reasoning stream (or an input replay) out of the DOM. */
+const MAX_LIVE_REASONING_CHARS = 32_000;
+
+function capLiveReasoning(content: string): string {
+  if (content.length <= MAX_LIVE_REASONING_CHARS) return content;
+  return "… (truncated)\n" + content.slice(-MAX_LIVE_REASONING_CHARS);
+}
+
 /** Append a reasoning fragment as a thinking content block on the last
  *  streaming bubble (creating one if needed). Renderers that recognise
  *  contentBlocks will show it in a collapsible thinking panel. */
@@ -2236,9 +2382,12 @@ function appendStreamingReasoning(
     const blocks = last.contentBlocks ? [...last.contentBlocks] : [];
     if (blocks.length > 0 && blocks[blocks.length - 1].type === "thinking") {
       const tail = blocks[blocks.length - 1];
-      blocks[blocks.length - 1] = { ...tail, content: tail.content + content };
+      blocks[blocks.length - 1] = {
+        ...tail,
+        content: capLiveReasoning(tail.content + content),
+      };
     } else {
-      blocks.push({ type: "thinking", content });
+      blocks.push({ type: "thinking", content: capLiveReasoning(content) });
     }
     const nextStatus = last.status === "done" ? "streaming" : last.status;
     state.messages = [
@@ -2262,7 +2411,7 @@ function appendStreamingReasoning(
       id,
       role: "assistant",
       content: "",
-      contentBlocks: [{ type: "thinking", content }],
+      contentBlocks: [{ type: "thinking", content: capLiveReasoning(content) }],
       status: "streaming",
       timestamp: Date.now(),
       speakerAgentId: speaker,
@@ -2833,9 +2982,8 @@ export async function attachThread(
       sealInFlightAssistantMessages(state);
     }
     notify(state);
-    emitStreamEvent({
-      kind: "streamEnd",
-      sessionId,
+    emitStreamEnd(state, sessionId, {
+      deferIncomplete: mode === "host",
       ...(cancelled ? { cancelled: true } : {}),
     });
     onStreamEnd?.();
@@ -2852,7 +3000,9 @@ export async function attachThread(
     const onAbort = () => {
       live.intentionalClose = true;
       live.userCancelled = true;
-      sendCancelFrame(ws, threadId);
+      // Explicit stop — keep the partial transcript as the user left it.
+      state.streamIncomplete = false;
+      sendCancelFrame(ws, threadId, live.bridgeTurnId);
       try {
         ws.close();
       } catch {
@@ -2880,12 +3030,20 @@ export async function attachThread(
         const data = JSON.parse(String(event.data)) as Record<string, unknown>;
         if (!data || typeof data !== "object") return;
         if (!frameBelongsToThread(data, live.threadId)) return;
-        const frameTurnId = (data as { turn_id?: unknown }).turn_id;
+        if (isStaleTurnFrame(data, state, live)) return;
+        const frameType = String(data.type || "");
         if (
-          (data as { type?: unknown }).type === "turn.ended" &&
-          typeof frameTurnId === "string" &&
+          frameType === "turn.started" ||
+          frameType === "turn.resumed" ||
+          STEER_PROTOCOL_TYPES.has(frameType)
+        ) {
+          live.awaitingTurnStart = false;
+        }
+        if (
+          frameType === "turn.ended" &&
+          typeof data.turn_id === "string" &&
           state.activeTurnId &&
-          frameTurnId !== state.activeTurnId
+          data.turn_id !== state.activeTurnId
         )
           return;
         if (applyThreadTitleFrame(data)) return;
@@ -2901,6 +3059,10 @@ export async function attachThread(
             } else {
               touchStreamActivity(sessionId);
             }
+            // This socket attached after the turn started (reload / drop):
+            // earlier tokens were never delivered here. Refetch history once
+            // the server persists the turn.
+            state.streamIncomplete = true;
             if (
               shouldEmitStreamResumeNotice({
                 resumeAttempt:
@@ -3061,6 +3223,8 @@ export async function attachThread(
         clearStreamWatchdog(sessionId);
       } else if (!wasIntentional && stillStreaming) {
         // Exhausted retries or failed open — do not leave sticky isStreaming.
+        // The server turn may still finish; let the UI refetch history after.
+        state.streamIncomplete = true;
         finish();
       } else if (state.abortController === controller) {
         state.abortController = previousController;
@@ -3088,6 +3252,7 @@ async function sendTurnWebSocket(
   reasoningEffort?: string | null,
   conversationMode?: "ask" | "plan" | "craft" | null,
   hitlPolicy?: { mode: string; tools?: string[] } | null,
+  replyVia?: "im" | "web",
   clientMessageId?: string | null,
   sessionMode?: string | null,
   resumeId?: string,
@@ -3114,6 +3279,10 @@ async function sendTurnWebSocket(
       intentionalClose: false,
       userCancelled: false,
       listenOnly: false,
+      bridgeTurn: replyVia === "im",
+      // The new turn announces itself with turn.started; anything stamped
+      // before that belongs to the previous turn.
+      awaitingTurnStart: true,
     };
     liveSockets.set(sessionId, live);
 
@@ -3136,7 +3305,9 @@ async function sendTurnWebSocket(
     const onAbort = () => {
       live.intentionalClose = true;
       live.userCancelled = true;
-      sendCancelFrame(ws, resolvedThreadId);
+      // User stop is an explicit partial answer — do not auto-refresh history.
+      state.streamIncomplete = false;
+      sendCancelFrame(ws, resolvedThreadId, live.bridgeTurnId);
       try {
         ws.close();
       } catch {
@@ -3195,6 +3366,7 @@ async function sendTurnWebSocket(
       const localDirectory = localDirectoryForTurn(agentId, threadId ?? null);
       if (localDirectory) payload.local_directory = localDirectory;
       if (hitlPolicy) payload.hitl_policy = hitlPolicy;
+      if (replyVia) payload.reply_via = replyVia;
       ws.send(JSON.stringify(payload));
     };
 
@@ -3204,7 +3376,16 @@ async function sendTurnWebSocket(
         const data = JSON.parse(String(event.data)) as HarnessChunk;
         if (!data || typeof data !== "object") return;
         if (!frameBelongsToThread(data, live.threadId)) return;
-        const frameType = String((data as { type?: unknown }).type || "");
+        const rawFrame = data as unknown as Record<string, unknown>;
+        if (isStaleTurnFrame(rawFrame, state, live)) return;
+        const frameType = String(rawFrame.type || "");
+        if (
+          frameType === "turn.started" ||
+          frameType === "turn.resumed" ||
+          STEER_PROTOCOL_TYPES.has(frameType)
+        ) {
+          live.awaitingTurnStart = false;
+        }
         if (frameType === "resume.rejected") {
           if (state.lastTurn)
             state.lastTurn = { ...state.lastTurn, can_resume: false };
@@ -3217,18 +3398,24 @@ async function sendTurnWebSocket(
         if (frameType === "turn.started" || frameType === "turn.resumed") {
           sawTurnStarted = true;
         }
-        const frameTurnId = (data as { turn_id?: unknown }).turn_id;
         if (
           frameType === "turn.ended" &&
-          typeof frameTurnId === "string" &&
+          typeof rawFrame.turn_id === "string" &&
           state.activeTurnId &&
-          frameTurnId !== state.activeTurnId
+          rawFrame.turn_id !== state.activeTurnId
         )
           return;
-        if (applyThreadTitleFrame(data as unknown as Record<string, unknown>)) {
+        if (applyThreadTitleFrame(rawFrame)) {
           return;
         }
         if ((data as { type?: string }).type === "turn_status") return;
+        if ((data as { type?: string }).type === "turn.queued") {
+          live.bridgeTurnId = String(
+            (data as { turn_id?: unknown }).turn_id || "",
+          ).trim();
+          emitStreamEvent({ kind: "turnQueued", sessionId });
+          return;
+        }
         if (
           applySteerProtocolFrame(
             state,
@@ -3408,6 +3595,11 @@ async function sendTurnWebSocket(
       }
 
       if (!settled) {
+        if (!userCancelled && state.isStreaming) {
+          // Closed without a terminal frame (resume exhausted / failed open
+          // after tokens). The persisted turn can still complete server-side.
+          state.streamIncomplete = true;
+        }
         finish();
         settle(true);
       }
@@ -3445,6 +3637,7 @@ export async function sendTurn(
   reasoningEffort?: string | null,
   conversationMode?: "ask" | "plan" | "craft" | null,
   hitlPolicy?: { mode: string; tools?: string[] } | null,
+  replyVia?: "im" | "web",
   clientMessageId?: string | null,
   sessionMode?: string | null,
 ): Promise<void> {
@@ -3494,6 +3687,10 @@ export async function sendTurn(
   state.streamMsg = "";
   state.streamId = "";
   state.streamBlockType = "";
+  state.streamIncomplete = false;
+  // New user send always opens a fresh turn socket. Any previous turn id is
+  // stale here; keeping it would let the old turn.ended close the new socket.
+  state.activeTurnId = null;
   const trimmed = text.trim();
   const userTurns = state.messages.filter(
     (message) => message.role === "user",
@@ -3540,9 +3737,8 @@ export async function sendTurn(
       sealInFlightAssistantMessages(state);
     }
     notify(state);
-    emitStreamEvent({
-      kind: "streamEnd",
-      sessionId,
+    emitStreamEnd(state, sessionId, {
+      deferIncomplete: mode === "host",
       ...(cancelled ? { cancelled: true } : {}),
     });
     onStreamEnd?.();
@@ -3566,6 +3762,7 @@ export async function sendTurn(
     reasoningEffort,
     conversationMode,
     hitlPolicy,
+    replyVia,
     clientMessageId,
     sessionMode,
     resumeId,
@@ -3718,7 +3915,7 @@ export async function resumeHitl(
     state.streamBlockType = "";
     sealInFlightAssistantMessages(state);
     notify(state);
-    emitStreamEvent({ kind: "streamEnd", sessionId });
+    emitStreamEnd(state, sessionId);
     // History reload now would replace the live member bubbles with a room
     // transcript that does not yet contain this answer.
     if (!skipRefresh) onStreamEnd?.();
@@ -4140,6 +4337,7 @@ function applySteerProtocolFrame(
       }
     }
     if (turnId) state.activeTurnId = turnId;
+    if (sessionId) touchStreamActivity(sessionId);
     if (type === "turn.started") noteTurnOwnerFromLatestUser(state);
     // Idle commit becomes a normal turn. Keep the optimistic user row —
     // it is the live bubble until history returns the same text. Stop

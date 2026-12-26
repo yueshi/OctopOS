@@ -14,12 +14,25 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import octop_harness.security.tool_guard as _tool_guard
 
+from octop.infra.apps.tool_policy import (
+    APP_HITL_TOOL_NAMES,
+    APP_MANDATORY_HITL_TOOLS,
+)
+
 if TYPE_CHECKING:
     from octop.infra.db.repos.threads import ThreadRepo
 
 HitlSessionMode = Literal["ask", "allow_all", "allow_tools", "smart"]
 
 _ASK_USER_TOOL_NAME = "ask_user_question"
+# App tools that stay gated even when the admin switch is off. Setup tools
+# (import / add-or-remove service) may then be remembered per thread after an
+# explicit "Allow these tools for this chat"; argument-conditional ``when``
+# predicates can still skip owner-reversible calls (e.g. share-link reuse).
+FORCED_HITL_TOOLS = frozenset({"app_delete"}) | APP_HITL_TOOL_NAMES
+# Tools whose approval must never be skipped by a per-thread bypass.
+MANDATORY_HITL_TOOLS = frozenset({"app_delete"}) | APP_MANDATORY_HITL_TOOLS
+
 # Tools that only read. Smart approval lets these run without a card; every
 # other tool still asks unless it is a plainly read-only shell command.
 _READONLY_TOOLS = frozenset({"ls", "read_file", "glob", "grep"})
@@ -395,7 +408,7 @@ def apply_session_bypass(
         return interrupt_on
     out: dict[str, Any] = {}
     for name, cfg in interrupt_on.items():
-        if name == _ASK_USER_TOOL_NAME:
+        if name == _ASK_USER_TOOL_NAME or name in MANDATORY_HITL_TOOLS:
             out[name] = cfg
             continue
         entry = dict(cfg) if isinstance(cfg, dict) else {}
@@ -419,6 +432,8 @@ def apply_session_bypass(
 
 
 __all__ = [
+    "FORCED_HITL_TOOLS",
+    "MANDATORY_HITL_TOOLS",
     "HitlSessionMode",
     "HitlSessionPolicy",
     "HitlSessionPolicyStore",

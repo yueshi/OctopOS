@@ -1,4 +1,4 @@
-"""`octop init` — bootstrap a fresh Octop install (DB + first admin)."""
+"""`octop init` — bootstrap a fresh OctopOS install (DB + first admin)."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def init(
     force: bool,
     non_interactive: bool,
 ) -> None:
-    """Bootstrap an Octop server (~/.octop dir, DB migrations, first admin)."""
+    """Bootstrap an OctopOS server (~/.octop dir, DB migrations, first admin)."""
     from octop.config import load_config
     from octop.infra.agents.plugins.manager import PluginManager
     from octop.infra.db.factory import open_database
@@ -77,7 +77,7 @@ def init(
                 from octop.cli.support import prompts as _prompts
 
                 if not _prompts.confirm(
-                    f"Delete Octop data under {home}? The install runtime (venv, bin) is kept.",
+                    f"Delete OctopOS data under {home}? The install runtime (venv, bin) is kept.",
                     default=False,
                 ):
                     click.echo("aborted", err=True)
@@ -133,15 +133,25 @@ def init(
             # 避免管理员 INSERT 撞 UNIQUE(username) 直接崩溃。
             click.echo(f"  admin user '{username}' already exists, skipping.")
         else:
-            user_repo.create(
-                username=username,
-                password_hash=hash_password(password or ""),
-                role="admin",
-                display_name=display_name,
-            )
+            from octop.infra.db.repos._base import is_unique_violation
+
+            try:
+                user_repo.create(
+                    username=username,
+                    password_hash=hash_password(password or ""),
+                    role="admin",
+                    display_name=display_name,
+                )
+            except Exception as exc:
+                # Two replicas bootstrapping at once can both pass the read
+                # above; the loser hits UNIQUE(username) and is already done.
+                if is_unique_violation(exc) and user_repo.get_by_username(username) is not None:
+                    click.echo(f"  admin user '{username}' already exists, skipping.")
+                else:
+                    raise
     finally:
         db.close()
 
-    click.echo(f"\u2705 Octop bootstrapped at {home}")
+    click.echo(f"\u2705 OctopOS bootstrapped at {home}")
     click.echo(f"   admin user: {username}")
     click.echo("   next: `octop run` (optional: `octop agent use <id>` to pin default agent)")

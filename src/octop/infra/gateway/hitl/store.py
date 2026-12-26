@@ -34,6 +34,19 @@ HitlPendingStatus = Literal["pending", "approved", "rejected", "expired"]
 _DEFAULT_TTL_SECONDS = 30 * 60
 
 
+def _action_task_id(action_requests: list[dict[str, Any]]) -> str | None:
+    """Board task id attached to an ask_creator action, when present."""
+    for action in action_requests:
+        if not isinstance(action, dict):
+            continue
+        args = action.get("args")
+        if isinstance(args, dict):
+            task_id = args.get("task_id")
+            if task_id:
+                return str(task_id)
+    return None
+
+
 def _same_pause_slot(
     existing: HitlPendingRecord,
     *,
@@ -83,6 +96,8 @@ class HitlPendingRecord:
     # Resume still targets the member agent and ``room~member`` thread.
     resume_agent_id: str | None = None
     resume_thread_id: str | None = None
+    # Fork-only in-memory link to a team board task (not persisted upstream).
+    task_id: str | None = None
 
 
 @dataclass
@@ -92,6 +107,7 @@ class HitlPendingStore:
     ttl_seconds: float = _DEFAULT_TTL_SECONDS
     _records: dict[str, HitlPendingRecord] = field(default_factory=dict)
     repo: HitlPendingRepo | None = None
+    event_recorder: Any | None = None
     _depth: int = 0
     _before: dict[str, tuple[Any, ...]] = field(default_factory=dict)
 
@@ -129,6 +145,7 @@ class HitlPendingStore:
             ask_answers=list(row.ask_answers),
             resume_agent_id=row.resume_agent_id,
             resume_thread_id=row.resume_thread_id,
+            task_id=_action_task_id(row.action_requests),
         )
 
     def _snapshot(self) -> dict[str, tuple[Any, ...]]:
@@ -229,6 +246,7 @@ class HitlPendingStore:
             created_at=time.time(),
             resume_agent_id=resume_agent_id,
             resume_thread_id=resume_thread_id,
+            task_id=_action_task_id(action_requests),
         )
         self._records[pending_id] = record
         return record
@@ -482,6 +500,13 @@ class HitlPendingStore:
         record = self._records.get(pending_id)
         if record is not None:
             record.status = status
+            if self.event_recorder is not None and record.task_id is not None:
+                self.event_recorder.record_hitl_resolved(
+                    task_id=record.task_id,
+                    pending_id=record.pending_id,
+                    status=status,
+                    agent_id=record.agent_id,
+                )
 
     @_db_roundtrip
     def append_ask_answer(self, pending_id: str, answer: str) -> HitlPendingRecord | None:
@@ -492,6 +517,27 @@ class HitlPendingStore:
         record.ask_answers.append(answer)
         record.ask_question_index += 1
         return record
+
+    def attach_task(self, pending_id: str, task_id: str) -> None:
+        """Link a pause to a team board task discovered from the dispatch job id."""
+        record = self._records.get(pending_id)
+        if record is not None:
+            record.task_id = task_id
+
+    def expire_for_task(self, task_id: str) -> int:
+        """Expire pending pauses linked to a board task (wait timeout)."""
+        expired = 0
+        for record in list(self._records.values()):
+            if record.task_id == task_id and record.status == "pending":
+                self.mark_resolved(record.pending_id, "expired")
+                expired += 1
+        return expired
+
+    def load_persisted(self) -> None:
+        """Compatibility hook: DB-backed roundtrips already load on each call."""
+        if self.repo is None:
+            return
+        self._records = {row.pending_id: self._record(row) for row in self.repo.list_all()}
 
     def _gc(self) -> None:
         now = time.time()

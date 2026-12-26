@@ -78,6 +78,7 @@ def test_categories_match_nav_groups() -> None:
         "bridge",
     }
     assert not PERMISSIONS["connectors"].assignable
+    assert not PERMISSIONS["terminal"].assignable
     assert "connectors" not in BASELINE_PERMISSIONS
     assert "connector_enabled" in BASELINE_PERMISSIONS
     assert "skill_builtin" in BASELINE_PERMISSIONS

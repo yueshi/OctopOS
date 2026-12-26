@@ -83,6 +83,13 @@ async def deliver_tracked(
     try:
         session = await _prepare_session(service, command)
         thread_id = session.thread_id
+        try:
+            from octop.infra.agents.teams.drive import TEAM_DRIVE_KIND  # noqa: PLC0415
+
+            if command.meta.get("kind") != TEAM_DRIVE_KIND and command.fresh_thread:
+                service._gateway.thread_registry.set_source(thread_id, "cron")
+        except Exception:
+            logger.warning("failed to mark cron thread source=%s", thread_id, exc_info=True)
         if repo is not None:
             repo.attach(run_id, thread_id=thread_id, status="queued")
         steer = getattr(service._gateway, "steer", None)

@@ -56,6 +56,7 @@ vi.mock("../../routes", () => ({
   MOBILE_FULLSCREEN_PATHS: new Set(["/chat"]),
   SELF_HEADER_PATHS: new Set(["/chat"]),
   isWorkbenchPath: () => false,
+  isBoardPresentPath: () => false,
 }));
 
 vi.mock("../../pages/Chat", () => ({

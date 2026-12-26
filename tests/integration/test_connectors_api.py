@@ -516,8 +516,10 @@ async def test_catalog_weknora_dify_last(env):
     assert kinds.index("wecom-cli") < kinds.index("dify")
     assert kinds.index("didi") < kinds.index("weknora")
     assert kinds.index("weknora") < kinds.index("dify")
-    assert kinds.index("dify") < kinds.index("github")
+    assert kinds.index("dify") < kinds.index("http-extract")
+    assert kinds.index("http-extract") < kinds.index("github")
     assert kinds.index("github") < kinds.index("gitea")
+    assert "douban" in kinds
     assert "kdocs" in kinds
     assert "eastmoney-mxds" in kinds
     assert "cnb" in kinds

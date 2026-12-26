@@ -229,6 +229,9 @@ export function LocalServiceCard({
             <OctopCardTitleBlock>
               <OctopCardNameRow>
                 <OctopCardName>{preset.name}</OctopCardName>
+                <OctopCardState tone={serviceTone}>
+                  {serviceLabel}
+                </OctopCardState>
                 {isOnnx ? (
                   <OctopCardState>{t("models.laneLocal")}</OctopCardState>
                 ) : (

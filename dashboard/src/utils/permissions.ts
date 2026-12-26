@@ -36,9 +36,8 @@ export const PERM = {
   knowledgeSettings: ["knowledge_settings"],
   knowledgeBasesPage: ["knowledge_bases", "knowledge_settings"],
   bridge: ["bridge"],
-  workbench: ["browser", "terminal", "cloud"],
+  workbench: ["browser", "cloud"],
   browser: ["browser"],
-  terminal: ["terminal"],
   cloud: ["cloud"],
   desktop: ["desktop"],
   mobile: ["mobile"],
@@ -123,6 +122,7 @@ export const NAV_PERMISSIONS = {
   "remote-phone": PERM.mobile,
   acp: "admin",
   "admin-users": PERM.usersPage,
+  "admin-setup-plans": "admin",
   models: PERM.modelsPage,
   "admin-storage": PERM.storage,
   "admin-plugins": PERM.plugins,
@@ -162,6 +162,7 @@ export const SECURITY_TAB_PERMISSIONS = {
   tool_guard: "security_tool_guard",
   skill_scan: "security_skill_scan",
   audit: "admin_console",
+  oauth: "admin_console",
 } as const;
 
 /** True when the user may access the module ``key`` (admin bypasses). */
@@ -340,8 +341,9 @@ export function pathPermissionKeys(pathname: string): PermissionKeys | null {
   if (pathname === "/workbench/cloud") {
     return PERM.cloud;
   }
+  // Terminal is admin-only (server enforces `require_admin` too).
   if (pathname === "/workbench/terminal" || pathname === "/terminal") {
-    return PERM.terminal;
+    return "admin";
   }
   if (pathname === "/workbench/browser" || pathname === "/remote-browser") {
     return PERM.browser;
