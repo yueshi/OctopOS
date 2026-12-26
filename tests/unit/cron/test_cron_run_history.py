@@ -47,6 +47,7 @@ def _service(db: SqlitePool) -> tuple[CronDeliveryService, Any]:
         return_value=[HumanMessage(content="h"), AIMessage(content="a")]
     )
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.get_agent.return_value = harness
 
     repos = MagicMock()

@@ -75,6 +75,8 @@ from octop.infra.connectors.wps_auth import (
     poll_wps_browser_login,
     start_wps_browser_login,
 )
+from octop.infra.control import computer_use_session
+from octop.infra.control.computer_use import COMPUTER_USE_CONNECTOR_KIND
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.groups import (
@@ -82,6 +84,7 @@ from octop.infra.users.groups import (
     RESOURCE_CONNECTOR,
     GroupAccess,
 )
+from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.locale import resolve_request_locale
 from octop.infra.utils.ulid import new_ulid
 
@@ -713,6 +716,15 @@ def _is_public_http_uri(uri: str) -> bool:
     return parsed.scheme == "http" and host not in {"localhost", "127.0.0.1", "::1"}
 
 
+def _assert_computer_use_permission(kind: str, user: Any) -> None:
+    if kind == COMPUTER_USE_CONNECTOR_KIND and not user_has_permission(user, "desktop"):
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "permission required",
+            details={"permission": "desktop"},
+        )
+
+
 @router.get("/connectors/catalog", summary="Connector catalog")
 async def get_catalog(
     request: Request,
@@ -720,8 +732,8 @@ async def get_catalog(
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     """List supported connector kinds and whether OAuth is configured for each."""
-    del user
     settings = server.services.settings_repo
+    allow_desktop = user_has_permission(user, "desktop")
     return [
         catalog_entry_to_dict(
             e,
@@ -729,6 +741,7 @@ async def get_catalog(
             locale=resolve_request_locale(request),
         )
         for e in list_catalog()
+        if allow_desktop or e.kind != COMPUTER_USE_CONNECTOR_KIND
     ]
 
 
@@ -1061,6 +1074,7 @@ async def create_instance(
         raise OctopError(ErrorCode.CONNECTOR_KIND_UNSUPPORTED, f"unknown kind {body.kind!r}")
     if entry.phase != "available":
         raise OctopError(ErrorCode.CONNECTOR_KIND_UNSUPPORTED, f"{body.kind} not available")
+    _assert_computer_use_permission(body.kind, user)
 
     repo = server.services.repos.connector_repo
     svc = _connector_service(server)
@@ -1259,6 +1273,8 @@ async def patch_instance(
     assert inst is not None
     refreshed = repo.get(instance_id)
     assert refreshed is not None
+    if refreshed.kind == COMPUTER_USE_CONNECTOR_KIND and refreshed.status != "active":
+        await computer_use_session.close(instance_id)
     _schedule_connector_reload(
         server,
         refreshed.user_id,
@@ -1341,6 +1357,8 @@ async def delete_instance(
         GroupAccess(server.services.repos).clear(RESOURCE_CONNECTOR, instance_id)
     if cli_creds is not None:
         cleanup_creds_cli_dirs(inst.kind, cli_creds)
+    if inst.kind == COMPUTER_USE_CONNECTOR_KIND:
+        await computer_use_session.close(instance_id)
     _schedule_connector_reload(
         server,
         user_id,
@@ -1412,12 +1430,12 @@ async def test_credentials(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Validate credentials before creating an instance (no persistence)."""
-    del user
     entry = get_catalog_entry(body.kind)
     if entry is None:
         raise OctopError(ErrorCode.CONNECTOR_KIND_UNSUPPORTED, f"unknown kind {body.kind!r}")
     if entry.phase != "available":
         raise OctopError(ErrorCode.CONNECTOR_KIND_UNSUPPORTED, f"{body.kind} not available")
+    _assert_computer_use_permission(body.kind, user)
     try:
         cred_payload = await prepare_probe_credentials(
             body.kind,
@@ -1456,7 +1474,7 @@ async def connector_cli_status(
     user: Any = Depends(current_user),
 ) -> dict[str, Any]:
     """Report whether the host binary is on PATH (no side effects)."""
-    del user
+    _assert_computer_use_permission(kind, user)
     if get_cli_install_spec(kind) is None:
         raise OctopError(
             ErrorCode.CONNECTOR_KIND_UNSUPPORTED,
@@ -1474,13 +1492,14 @@ async def connector_cli_status(
 )
 async def connector_install_cli(
     kind: str,
-    _: Any = Depends(require_permission("connectors")),
+    user: Any = Depends(require_permission("connectors")),
 ) -> dict[str, Any]:
     """Run ``npm install -g`` for the connector CLI on the OctopOS host (admin only).
 
     Always returns a structured body (even on failure) including ``install_command``
     and documentation URLs so the UI can guide manual install.
     """
+    _assert_computer_use_permission(kind, user)
     if get_cli_install_spec(kind) is None:
         raise OctopError(
             ErrorCode.CONNECTOR_KIND_UNSUPPORTED,

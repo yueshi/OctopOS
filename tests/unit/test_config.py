@@ -518,6 +518,21 @@ def test_non_object_config_raises(tmp_path: Path):
     assert cfg_path.read_text(encoding="utf-8") == "[1, 2]"
 
 
+def test_inject_current_time_file_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from octop.config import validate_persisted_config
+
+    path = tmp_path / "config.json"
+    monkeypatch.delenv("OCTOP_INJECT_CURRENT_TIME", raising=False)
+    assert load_config(path).inject_current_time is True
+    assert json.loads(path.read_text(encoding="utf-8"))["inject_current_time"] is True
+    path.write_text('{"inject_current_time": false}', encoding="utf-8")
+    assert load_config(path).inject_current_time is False
+    monkeypatch.setenv("OCTOP_INJECT_CURRENT_TIME", "on")
+    assert load_config(path).inject_current_time is True
+    with pytest.raises(ValueError, match="inject_current_time"):
+        validate_persisted_config({"inject_current_time": "false"})
+
+
 def test_games_section_defaults_to_empty(tmp_path: Path):
     assert load_config(tmp_path / "config.json").games == []
 

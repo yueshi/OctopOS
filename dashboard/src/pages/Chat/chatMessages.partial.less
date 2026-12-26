@@ -730,6 +730,145 @@
   flex-shrink: 0;
 }
 
+/* ---------- Inline turn outcome notice (below last message) ---------- */
+.turnOutcomeSlot {
+  padding: 0 0 12px;
+  min-width: 0;
+}
+
+.turnOutcomeNotice {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fn-text-secondary);
+  border: 1px solid var(--fn-border-secondary, rgba(127, 127, 127, 0.14));
+  background: var(--fn-bg-secondary, rgba(127, 127, 127, 0.08));
+}
+
+.turnOutcomeBlock {
+  display: flex;
+  align-items: flex-start;
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+
+.turnOutcome_aborted {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fn-text-tertiary);
+  font-size: 13px;
+
+  .turnOutcomeTitle {
+    font-weight: 400;
+  }
+}
+
+.turnOutcome_error {
+  color: var(--fn-text-primary);
+  background: color-mix(
+    in srgb,
+    var(--ant-color-error, #ff4d4f) 8%,
+    transparent
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--ant-color-error, #ff4d4f) 24%,
+    transparent
+  );
+
+  .turnOutcomeIcon {
+    color: var(--ant-color-error, #ff4d4f);
+  }
+}
+
+.turnOutcome_warning {
+  color: var(--fn-text-primary);
+  background: color-mix(
+    in srgb,
+    var(--ant-color-warning, #faad14) 9%,
+    transparent
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--ant-color-warning, #faad14) 24%,
+    transparent
+  );
+
+  .turnOutcomeIcon {
+    color: var(--ant-color-warning, #faad14);
+  }
+}
+
+.turnOutcome_info {
+  color: var(--fn-text-primary);
+  background: color-mix(
+    in srgb,
+    var(--ant-color-info, #1677ff) 8%,
+    transparent
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--ant-color-info, #1677ff) 24%,
+    transparent
+  );
+
+  .turnOutcomeIcon {
+    color: var(--ant-color-info, #1677ff);
+  }
+}
+
+.turnOutcomeIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 1px;
+}
+
+.turnOutcomeContent {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.turnOutcomeTitle {
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.turnOutcomeDesc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--fn-text-secondary);
+}
+
+.turnOutcomeAction {
+  flex: none;
+  margin-inline-start: 6px;
+  align-self: center;
+}
+
+.turnOutcomeSpin {
+  animation: turnOutcomeSpin 1s linear infinite;
+}
+
+@keyframes turnOutcomeSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* ---------- Tool-only message row (no bubble wrapper) ---------- */
 .toolOnlyRow {
   padding: 2px 0;
@@ -1862,13 +2001,16 @@
 /* ---------- Message timestamp & usage ---------- */
 .msgTime {
   font-size: 10px;
-  color: var(--fn-text-quaternary);
+  line-height: 1;
+  color: var(--fn-text-tertiary);
   margin-top: 0;
   padding: 0;
+  min-height: 22px;
   user-select: none;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  transition: color 0.2s;
 }
 
 .msgTimeRight {
@@ -1883,12 +2025,42 @@
   flex-wrap: wrap;
   margin-top: 6px;
   padding: 0 4px;
-  opacity: 0.5;
+  opacity: 0.72;
   font-size: 10px;
   transition: opacity 0.2s;
 
-  .messageBubble:hover & {
-    opacity: 0.9;
+  .messageBubble:hover &,
+  .messageBubble:focus-within &,
+  &:hover {
+    opacity: 0.95;
+  }
+
+  .messageBubble:hover & .msgTime,
+  .messageBubble:hover & .msgUsage,
+  .messageBubble:focus-within & .msgTime,
+  .messageBubble:focus-within & .msgUsage,
+  &:hover .msgTime,
+  &:hover .msgUsage {
+    color: color-mix(
+      in srgb,
+      var(--fn-text-secondary) 65%,
+      var(--fn-text-tertiary)
+    );
+    opacity: 1;
+  }
+
+  .messageBubble:hover & .msgCopyBtn:not(:hover),
+  .messageBubble:hover & .msgActionBtn:not(:hover),
+  .messageBubble:focus-within & .msgCopyBtn:not(:hover),
+  .messageBubble:focus-within & .msgActionBtn:not(:hover),
+  &:hover .msgCopyBtn:not(:hover),
+  &:hover .msgActionBtn:not(:hover) {
+    color: color-mix(
+      in srgb,
+      var(--fn-text-secondary) 65%,
+      var(--fn-text-tertiary)
+    );
+    border-color: var(--fn-border-primary);
   }
 }
 
@@ -1898,9 +2070,14 @@
 }
 
 .msgUsage {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
   font-size: 10px;
-  color: var(--fn-text-quaternary);
+  line-height: 1;
+  color: var(--fn-text-tertiary);
   user-select: none;
+  transition: color 0.2s;
 }
 
 .errorDebugRow {
@@ -1947,7 +2124,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 2px;
+  gap: 5px;
   margin: 0;
   padding: 0;
 
@@ -1961,7 +2138,8 @@
 
   .msgCopyBtn:hover,
   .msgActionBtn:hover {
-    color: var(--fn-text-primary);
+    color: var(--fn-text-secondary);
+    border-color: var(--fn-border-primary);
     background: var(--fn-bg-hover);
   }
 
@@ -1976,6 +2154,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 22px;
   height: 22px;
   border: 1px solid var(--fn-border-secondary);
@@ -1989,10 +2168,17 @@
     color var(--fn-transition-fast),
     background var(--fn-transition-fast);
   padding: 0;
+  line-height: 0;
   flex-shrink: 0;
 
+  svg {
+    display: block;
+    flex-shrink: 0;
+  }
+
   &:hover {
-    color: var(--fn-text-primary);
+    color: var(--fn-text-secondary);
+    border-color: var(--fn-border-primary);
     background: var(--fn-bg-hover);
   }
 

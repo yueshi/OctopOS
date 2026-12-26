@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as store from "./chatStore";
-import { clearInflightTail } from "../utils/inflightTranscriptCache";
+import { onCompletedLocalTurn } from "./completedLocalTurn";
+import {
+  clearInflightTail,
+  flushInflightTail,
+  readInflightTail,
+} from "../utils/inflightTranscriptCache";
 
 const session = "reconnect-ordering";
 class Socket {
@@ -41,6 +46,76 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+
+it.each([
+  ["complete", 1],
+  ["failed", 0],
+  ["paused", 0],
+  ["other", 0],
+  ["empty", 0],
+  ["team", 0],
+  ["cancelled", 0],
+] as const)(
+  "reports an owned, successful response once (%s)",
+  async (kind, count) => {
+    const completed = vi.fn();
+    const off = onCompletedLocalTurn(completed);
+    try {
+      store.setSessionTeamRoom(session, kind === "team");
+      const pending = store.sendTurn(
+        session,
+        "question",
+        "agent",
+        "",
+        undefined,
+        undefined,
+        null,
+        session,
+        null,
+        null,
+        null,
+        undefined,
+        undefined,
+        undefined,
+        null,
+        "mine",
+      );
+      await Promise.resolve();
+      const socket = Socket.instances[0];
+      const tag = { thread_id: session, turn_id: "t1" };
+      socket.frame({ type: "turn.started", ...tag });
+      socket.frame({
+        type: "user",
+        thread_id: session,
+        message_id: kind === "other" ? "other" : "mine",
+        author: { user_id: 12 },
+        content: "question",
+      });
+      if (kind !== "empty")
+        socket.frame({ type: "token", ...tag, content: "useful reply" });
+      socket.frame({ type: "done", ...tag });
+      expect(completed).not.toHaveBeenCalled();
+      if (kind === "cancelled") {
+        vi.stubGlobal("BASE_URL", "");
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true }));
+        store.cancelStream(session);
+      }
+      const ended = {
+        type: "turn.ended",
+        ...tag,
+        failed: kind === "failed" || null,
+        hitl_paused: kind === "paused",
+      };
+      socket.frame(ended);
+      socket.frame(ended);
+      await pending;
+      expect(completed).toHaveBeenCalledTimes(count);
+      if (count) expect(completed).toHaveBeenCalledWith(session, 12);
+    } finally {
+      off();
+    }
+  },
+);
 
 it("ignores late frames and close events from a replaced socket", async () => {
   const first = store.sendTurn(
@@ -192,4 +267,46 @@ it("reconnects by subscribing without resending the user message", async () => {
     "first second",
   );
   expect(store.getSnapshot(session).isStreaming).toBe(false);
+});
+
+it("keeps a drained steer distinct from a new question through reconnect", async () => {
+  store.setMessages(session, [
+    { id: "u", role: "user", content: "问题", timestamp: 1 },
+  ]);
+  await store.attachThread(session, "agent", session);
+  const socket = Socket.instances[0];
+  expect(
+    store.sendSteerWhileBusy(session, "补充", { clientPendingId: "cp" }),
+  ).toBe("ok");
+  expect(store.getSnapshot(session).messages.at(-1)?.steerPending).toBe(true);
+  socket.frame({
+    type: "user",
+    thread_id: session,
+    message_id: "drained",
+    content: "补充",
+    meta: { steer: true },
+  });
+  const { messages } = store.getSnapshot(session);
+  expect(messages).toHaveLength(2);
+  expect(messages[1]).toMatchObject({ id: "drained", steer: true });
+  expect(messages[1].steerPending).toBeFalsy();
+  flushInflightTail(session, messages);
+  expect(readInflightTail(session)?.at(-1)?.steer).toBe(true);
+});
+
+it("treats a pending steer accepted as a fresh turn on an idle server as a new question", async () => {
+  store.setMessages(session, [
+    { id: "u", role: "user", content: "问题", timestamp: 1 },
+  ]);
+  await store.attachThread(session, "agent", session);
+  expect(store.sendSteerWhileBusy(session, "下一题", {})).toBe("ok");
+  Socket.instances[0].frame({
+    type: "turn.started",
+    thread_id: session,
+    turn_id: "new-turn",
+  });
+  const question = store.getSnapshot(session).messages.at(-1);
+  expect(question?.content).toBe("下一题");
+  expect(question?.steerPending).toBeFalsy();
+  expect(question?.steer).toBeFalsy();
 });

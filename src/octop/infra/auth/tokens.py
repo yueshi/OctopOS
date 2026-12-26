@@ -11,7 +11,7 @@ import jwt
 
 _IDENTITY_CLAIMS = frozenset({"sub", "uname", "role", "iat", "exp", "purpose"})
 
-TokenPurpose = Literal["access", "mfa", "reauth", "agent", "oauth"]
+TokenPurpose = Literal["access", "mfa", "reauth", "agent", "plugin_app", "oauth"]
 
 PURPOSE_ACCESS: TokenPurpose = "access"
 PURPOSE_MFA: TokenPurpose = "mfa"
@@ -19,16 +19,19 @@ PURPOSE_REAUTH: TokenPurpose = "reauth"
 # Minted per tool call so an agent can call the API as the conversation's user,
 # inside the boundary in ``octop.infra.auth.agent_access``.
 PURPOSE_AGENT: TokenPurpose = "agent"
+# Minted for path-scoped HttpOnly cookie when rendering an iframe plugin app.
+PURPOSE_PLUGIN_APP: TokenPurpose = "plugin_app"
 # OAuth 2.1 access token from the built-in authorization server; only valid on
 # the MCP resource paths (see ``octop.infra.auth.oauth_access``).
 PURPOSE_OAUTH: TokenPurpose = "oauth"
 
-_VALID_PURPOSES = frozenset({"access", "mfa", "reauth", "agent", "oauth"})
+_VALID_PURPOSES = frozenset({"access", "mfa", "reauth", "agent", "plugin_app", "oauth"})
 
 # Short-lived challenge tokens (MFA verify / reauth grant).
 MFA_TOKEN_TTL_SECONDS = 300
 REAUTH_TOKEN_TTL_SECONDS = 300
 AGENT_TOKEN_TTL_SECONDS = 120
+PLUGIN_APP_TOKEN_TTL_SECONDS = 1800
 
 
 class InvalidToken(Exception): ...
@@ -51,6 +54,8 @@ def sign_token(
     amr: str | None = None,
     jti: str | None = None,
     agent_id: str | None = None,
+    plugin_id: str | None = None,
+    app_id: str | None = None,
 ) -> str:
     """Mint a JWT. ``purpose`` is required; missing purpose must fail closed.
 
@@ -97,6 +102,12 @@ def sign_token(
             raise ValueError("oauth tokens require client_id")
         payload["jti"] = jti or secrets.token_urlsafe(16)
     elif purpose == PURPOSE_REAUTH:
+        payload["jti"] = jti or secrets.token_urlsafe(16)
+    elif purpose == PURPOSE_PLUGIN_APP:
+        if not plugin_id or not app_id:
+            raise ValueError("plugin_app tokens require plugin_id and app_id")
+        payload["plugin_id"] = plugin_id
+        payload["app_id"] = app_id
         payload["jti"] = jti or secrets.token_urlsafe(16)
     return jwt.encode(payload, secret, algorithm="HS256")
 

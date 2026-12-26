@@ -1,5 +1,6 @@
 import tencentArdot from "./tencent-ardot.png";
 import baiduMap from "./baidu-map.png";
+import caldav from "./caldav.png";
 import cnb from "./cnb.svg";
 import ctripWendao from "./ctrip-wendao.png";
 import didi from "./didi.svg";
@@ -16,6 +17,7 @@ import kdocs from "./kdocs.svg";
 import meituanTravel from "./meituan-travel.png";
 import notion from "./notion.png";
 import obsidianCli from "./obsidian-cli.svg";
+import openComputerUse from "./open-computer-use.png";
 import openalex from "./openalex.svg";
 import qcc from "./qcc.png";
 import ragflow from "./ragflow.svg";
@@ -40,6 +42,7 @@ export const CONNECTOR_LOGOS: Record<string, string> = {
   "tencent-docs": tencentDocs,
   "baidu-map": baiduMap,
   "qq-mail": qqMail,
+  caldav,
   "qq-music": qqMusic,
   fliggy,
   "ctrip-wendao": ctripWendao,
@@ -58,6 +61,7 @@ export const CONNECTOR_LOGOS: Record<string, string> = {
   "tencent-meeting": tencentMeeting,
   notion,
   "obsidian-cli": obsidianCli,
+  "open-computer-use": openComputerUse,
   openalex,
   qcc,
   ragflow,

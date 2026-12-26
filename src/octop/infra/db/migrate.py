@@ -2039,17 +2039,6 @@ def _ensure_instance_lease_schema(db: DatabasePool) -> None:
         )
 
 
-def _ensure_care_generation_schema(db: DatabasePool) -> None:
-    """Per-agent model, reasoning effort and deadline for proactive care (v28)."""
-    if not _table_exists(db, "proactive_care_config"):
-        return
-    _ensure_column(db, "proactive_care_config", "model_ref", "TEXT")
-    _ensure_column(db, "proactive_care_config", "reasoning_effort", "TEXT NOT NULL DEFAULT 'auto'")
-    _ensure_column(
-        db, "proactive_care_config", "generation_timeout_seconds", "INTEGER NOT NULL DEFAULT 30"
-    )
-
-
 def _ensure_connector_credential_lease_schema(db: DatabasePool) -> None:
     """Credential-rotation lease on connectors (v28). Idempotent."""
     if not _table_exists(db, "connectors"):
@@ -2115,6 +2104,16 @@ def _ensure_thread_contributed_schema(db: DatabasePool) -> None:
     if not _table_exists(db, "threads"):
         return
     _ensure_column(db, "threads", "contributed", "INTEGER NOT NULL DEFAULT 0")
+
+
+def _ensure_care_generation_schema(db: DatabasePool) -> None:
+    if not _table_exists(db, "proactive_care_config"):
+        return
+    _ensure_column(db, "proactive_care_config", "model_ref", "TEXT")
+    _ensure_column(db, "proactive_care_config", "reasoning_effort", "TEXT NOT NULL DEFAULT 'auto'")
+    _ensure_column(
+        db, "proactive_care_config", "generation_timeout_seconds", "INTEGER NOT NULL DEFAULT 30"
+    )
 
 
 def _ensure_care_push_reply_schema(db: DatabasePool) -> None:
@@ -2223,6 +2222,30 @@ def _ensure_thread_shares_schema(db: DatabasePool) -> None:
               ON thread_shares(thread_id) WHERE revoked_at IS NULL;
             """
         )
+
+
+def _ensure_tailscale_runtime_schema(db: DatabasePool) -> None:
+    """Singleton Tailscale owner lease row (v31). Idempotent."""
+    until = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
+    singleton = "SMALLINT" if db.dialect == "postgresql" else "INTEGER"
+    with db.transaction() as conn:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS tailscale_runtime (
+              singleton   {singleton} PRIMARY KEY CHECK (singleton = 1),
+              lease_owner TEXT,
+              lease_token TEXT,
+              lease_until {until}
+            )
+            """
+        )
+        if db.dialect == "postgresql":
+            conn.execute(
+                "INSERT INTO tailscale_runtime (singleton) VALUES (1) "
+                "ON CONFLICT (singleton) DO NOTHING"
+            )
+        else:
+            conn.execute("INSERT OR IGNORE INTO tailscale_runtime (singleton) VALUES (1)")
 
 
 def _ensure_invite_redemptions_schema(db: DatabasePool) -> None:
@@ -2462,6 +2485,33 @@ def _ensure_knowledge_base_icon_url_schema(db: DatabasePool) -> None:
     if not _table_exists(db, "knowledge_bases"):
         return
     _ensure_column(db, "knowledge_bases", "icon_url", "TEXT NOT NULL DEFAULT ''")
+
+
+def _ensure_turn_result_schema(db: DatabasePool) -> None:
+    if _table_exists(db, "threads"):
+        _ensure_column(db, "threads", "last_turn_id", "TEXT")
+        _ensure_column(db, "threads", "last_turn_json", "TEXT")
+    if _table_exists(db, "usage_log"):
+        _ensure_column(db, "usage_log", "turn_id", "TEXT")
+        _ensure_column(db, "usage_log", "outcome_json", "TEXT")
+        with db.connect() as conn:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_chat_turn ON usage_log(thread_id, turn_id) WHERE turn_id IS NOT NULL"
+            )
+
+
+def _ensure_knowledge_base_config_json_schema(db: DatabasePool) -> None:
+    """Per-knowledge-base layered indexing and retrieval settings. Idempotent."""
+    if not _table_exists(db, "knowledge_bases"):
+        return
+    _ensure_column(db, "knowledge_bases", "config_json", "TEXT NOT NULL DEFAULT '{}'")
+
+
+def _ensure_knowledge_document_source_url_schema(db: DatabasePool) -> None:
+    """Web page a knowledge document was fetched from (v30). Idempotent."""
+    if not _table_exists(db, "knowledge_documents"):
+        return
+    _ensure_column(db, "knowledge_documents", "source_url", "TEXT NOT NULL DEFAULT ''")
 
 
 def _ensure_bridge_icon_url_schema(db: DatabasePool) -> None:
@@ -4415,6 +4465,10 @@ def _reconcile_pre_squash_schema_version(db: DatabasePool) -> None:
                 _ensure_invite_redemptions_schema(db)
             if max_version >= 29:
                 _ensure_invite_expert_template_schema(db)
+            if max_version >= 31:
+                _ensure_tailscale_runtime_schema(db)
+            if max_version >= 32:
+                _ensure_turn_result_schema(db)
             with db.connect() as conn:
                 conn.execute("UPDATE _schema_version SET version = %s", (max_version,))
             return
@@ -4469,6 +4523,10 @@ def _reconcile_pre_squash_schema_version(db: DatabasePool) -> None:
     if max_version >= 26:
         _ensure_invite_redemptions_schema(db)
     _ensure_invite_expert_template_schema(db)
+    if max_version >= 31:
+        _ensure_tailscale_runtime_schema(db)
+    if max_version >= 32:
+        _ensure_turn_result_schema(db)
     with db.connect() as conn:
         conn.execute("UPDATE _schema_version SET version = ?", (max_version,))
 
@@ -4660,6 +4718,26 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
         _ensure_instance_lease_schema(db)
         _ensure_thread_contributed_schema(db)
         _ensure_thread_shares_schema(db)
+        with db.connect() as conn:
+            conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
+    if version == 29:
+        _ensure_invite_expert_template_schema(db)
+        with db.connect() as conn:
+            conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
+    if version == 30:
+        _ensure_knowledge_document_source_url_schema(db)
+        with db.connect() as conn:
+            conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
+    if version == 31:
+        _ensure_tailscale_runtime_schema(db)
+        with db.connect() as conn:
+            conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
+    if version == 32:
+        _ensure_turn_result_schema(db)
         with db.connect() as conn:
             conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
@@ -4940,15 +5018,17 @@ def _run_migrations_locked(db: DatabasePool) -> None:
         # Replaying from an older watermark re-runs this file. SQLite ALTER
         # COLUMN is not idempotent, so use the same helper as the final repair.
         if version == 28:
+            _ensure_care_generation_schema(db)
             _ensure_connector_credential_lease_schema(db)
             _ensure_cron_runs_schema(db)
             _ensure_hitl_pending_schema(db)
-            _ensure_care_generation_schema(db)
             with db.connect() as conn:
                 conn.execute("UPDATE _schema_version SET version = ?", (version,))
             continue
         if version == 29:
             _ensure_invite_expert_template_schema(db)
+        if version == 31:
+            _ensure_tailscale_runtime_schema(db)
             with db.connect() as conn:
                 conn.execute("UPDATE _schema_version SET version = ?", (version,))
             continue
@@ -5024,6 +5104,9 @@ def _run_migrations_locked(db: DatabasePool) -> None:
     _ensure_skill_package_shared_schema(db)
     _ensure_user_group_profile_schema(db)
     _ensure_knowledge_base_icon_url_schema(db)
+    _ensure_knowledge_base_config_json_schema(db)
+    _ensure_knowledge_document_source_url_schema(db)
+    _ensure_turn_result_schema(db)
     _ensure_bridge_icon_url_schema(db)
     _ensure_bridge_shared_schema(db)
     # Always repair: version may already be 25 while MFA tables, lease
@@ -5035,12 +5118,13 @@ def _run_migrations_locked(db: DatabasePool) -> None:
     _ensure_connector_credential_lease_schema(db)
     _ensure_cron_runs_schema(db)
     _ensure_hitl_pending_schema(db)
-    _ensure_care_generation_schema(db)
     _ensure_control_blobs_schema(db)
     _ensure_thread_contributed_schema(db)
     _ensure_care_push_reply_schema(db)
+    _ensure_care_generation_schema(db)
     _ensure_invite_redemptions_schema(db)
     _ensure_invite_expert_template_schema(db)
+    _ensure_tailscale_runtime_schema(db)
     _ensure_usage_log_preserve_history_schema(db)
     _grant_default_nav_permissions(db)
     _grant_personalization_tab_permissions(db)

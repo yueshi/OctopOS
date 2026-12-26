@@ -1,4 +1,4 @@
--- Schema v28: connector credential leases, cron run history, pending approvals.
+-- Schema v28: connector credential leases, cron run history, pending approvals, care generation.
 -- migrate.py applies this through idempotent helpers. SQLite ALTER is not replay-safe.
 
 ALTER TABLE connectors ADD COLUMN cred_lease_owner TEXT;
@@ -45,7 +45,6 @@ CREATE TABLE IF NOT EXISTS hitl_pending (
 );
 CREATE INDEX IF NOT EXISTS idx_hitl_pending_session ON hitl_pending(session_key, status);
 CREATE INDEX IF NOT EXISTS idx_hitl_pending_thread ON hitl_pending(thread_id, status);
-
 
 -- Per-agent model, reasoning effort and deadline for proactive care generation.
 ALTER TABLE proactive_care_config ADD COLUMN model_ref TEXT;

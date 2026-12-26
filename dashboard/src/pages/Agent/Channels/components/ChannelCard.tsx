@@ -68,7 +68,7 @@ export function ChannelCard({
     if (testLoading) {
       return (
         <OctopCardState>
-          <Loader2 size={12} style={{ marginRight: 4 }} />
+          <Loader2 size={12} />
           {t("channels.checking")}
         </OctopCardState>
       );

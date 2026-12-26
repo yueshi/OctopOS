@@ -46,7 +46,6 @@ import { useServerTimezone } from "../hooks/useServerTimezone";
 import { formatServerDateTime } from "../utils/formatMessageTime";
 import { isDesktopShell } from "../utils/desktopBridge";
 
-const HELP_FEEDBACK_URL = "https://octop.cloud";
 import { applyGuestLocale, applyUserLocale } from "../utils/locale";
 import { apiErrorMessage } from "../utils/apiError";
 import { isSsoPopupMessage, openSsoPopup } from "../utils/ssoPopup";
@@ -59,7 +58,6 @@ import AuthorizedOAuthConnections from "./AuthorizedOAuthConnections";
 const PaletteSwitcher = lazy(() => import("./PaletteSwitcher"));
 import type { OctopUser } from "../api/modules/auth";
 
-const AccountSecurityDrawer = lazy(() => import("./AccountSecurityDrawer"));
 import { useLayoutMode } from "../context/LayoutModeContext";
 import type { LayoutMode } from "../layouts/layoutModeStorage";
 import feishuIcon from "../assets/channels/feishu.svg";
@@ -69,9 +67,12 @@ import {
   ProfileAvatar,
   ProfileAvatarPicker,
 } from "../pages/Admin/Users/ProfileAvatar";
+import { GITHUB_URL } from "../utils/projectUrl";
 import styles from "./AvatarDropdown.module.less";
 
-const GITHUB_URL = "https://github.com/yueshi/OctopOS";
+const AccountSecurityDrawer = lazy(() => import("./AccountSecurityDrawer"));
+
+const HELP_FEEDBACK_URL = "https://octop.cloud";
 const APP_OAUTH_KINDS = new Set(["feishu", "dingtalk", "wecom"]);
 
 function oauthProviderIcon(kind: string): ReactNode {

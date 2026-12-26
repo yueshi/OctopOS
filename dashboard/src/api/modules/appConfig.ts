@@ -1,4 +1,5 @@
-import { request } from "../request";
+import type { Branding } from "./branding";
+import { request, requestUpload } from "../request";
 
 export interface DatabaseConfigInput {
   driver: "sqlite" | "postgresql";
@@ -33,6 +34,7 @@ export interface AppConfigInput {
   cors_origins: string[];
   default_timezone: string;
   enable_dashboard: boolean;
+  theme: string;
   enable_api_docs: boolean;
   require_setup_password: boolean;
   max_upload_mb: number;
@@ -63,5 +65,12 @@ export const appConfigApi = {
     request<AppConfigView>("/admin/app-config/raw", {
       method: "PUT",
       body: JSON.stringify({ raw }),
+    }),
+};
+
+export const brandingApi = {
+  save: (data: FormData) =>
+    requestUpload<Branding>("/admin/app-config/branding", data, {
+      method: "PUT",
     }),
 };

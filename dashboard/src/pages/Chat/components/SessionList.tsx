@@ -276,6 +276,13 @@ const SessionItem = memo(function SessionItem({
       ) : (
         <>
           <span className={styles.sessionRowTitleGroup}>
+            {session.lastTurn &&
+              !session.turnActive &&
+              ["failed", "limit_reached"].includes(session.lastTurn.status) && (
+                <span className={styles.turnResult}>
+                  {t("chat.turn." + session.lastTurn.status)}
+                </span>
+              )}
             <span className={styles.sessionRowTitle}>{session.name}</span>
             <SessionShareMark
               contributed={session.contributed}
@@ -936,6 +943,10 @@ export default function SessionList({
         <ChatNavCreateButton
           scope={navScope}
           onCreate={() => navCreate.open(navScope)}
+        />
+        <SessionRefreshButton
+          busy={refreshingSessions}
+          onClick={() => void refreshSessions()}
         />
         <ExpertSortMenu mode={sortMode} onChange={setSortMode} />
         <SessionRefreshButton

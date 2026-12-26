@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import (
@@ -58,6 +59,15 @@ class ThreadRow:
     # of the chat history and are listed as run records on the Automation page.
     source: str | None = None
 
+    last_turn_json: str | None = field(default=None, repr=False)
+
+    @property
+    def last_turn(self) -> dict[str, Any] | None:
+        if not self.last_turn_json:
+            return None
+        data: dict[str, Any] = json.loads(self.last_turn_json)
+        return {k: v for k, v in data.items() if not k.startswith("_")}
+
     @classmethod
     def from_row(cls, r: DbRow) -> ThreadRow:
         try:
@@ -81,6 +91,10 @@ class ThreadRow:
         except (KeyError, IndexError):
             contributed = False
         try:
+            last_turn_json = r["last_turn_json"]
+        except (KeyError, IndexError):
+            last_turn_json = None
+        try:
             source = str(r["source"]) if r["source"] else None
         except (KeyError, IndexError):
             source = None
@@ -102,6 +116,7 @@ class ThreadRow:
             conversation_mode=str(conversation_mode) if conversation_mode else None,
             pending_plan_path=str(pending_plan_path) if pending_plan_path else None,
             hitl_policy=str(hitl_policy) if hitl_policy else None,
+            last_turn_json=last_turn_json,
             contributed=contributed,
             source=source,
         )
@@ -209,6 +224,22 @@ class ThreadRepo:
         with self._db.connect() as conn:
             r = conn.execute("SELECT * FROM threads WHERE thread_id = ?", (thread_id,)).fetchone()
         return ThreadRow.from_row(r) if r else None
+
+    def save_turn(self, thread_id: str, turn_id: str, data: str, expected: str | None) -> bool:
+        """Only the current owner may advance an existing turn or resume it."""
+        with self._db.transaction() as conn:
+            result = conn.execute(
+                "UPDATE threads SET last_turn_id=?, last_turn_json=? WHERE thread_id=?"
+                + (
+                    " AND last_turn_json=?"
+                    if expected is not None
+                    else " AND last_turn_json IS NULL"
+                ),
+                (turn_id, data, thread_id, expected)
+                if expected is not None
+                else (turn_id, data, thread_id),
+            )
+            return bool(result.rowcount)
 
     def list_ids_for_agent(self, agent_id: str) -> set[str]:
         """Every thread id stored for ``agent_id``, with no row cap."""

@@ -1,3 +1,4 @@
+import type { TurnOutcome } from "../../../api/modules/octopThreads";
 /**
  * Chat message and per-session stream state types.
  *
@@ -164,6 +165,8 @@ export interface ChatMessage {
   attachments?: ChatAttachment[];
   /** Optimistic mid-turn steer that can still be withdrawn. */
   steerPending?: boolean;
+  /** A committed mid-turn instruction, including one replayed from history. */
+  steer?: boolean;
   composerContext?: UserComposerContext;
   toolData?: ToolCallData;
   hitlData?: HitlRequestData;
@@ -250,6 +253,7 @@ export interface SessionStreamState {
   liveSpeakers: Set<string>;
   /** Mid-turn steer: ``turn.started`` / ``turn.resumed`` id (issue #1300). */
   activeTurnId?: string | null;
+  lastTurn?: TurnOutcome | null;
   /** User who started ``activeTurnId``. Shared sessions block everyone else. */
   activeTurnUserId?: number | null;
   /** Server-acked undrained steers (internal; drives transcript lifecycle). */
@@ -281,4 +285,5 @@ export interface SessionSnapshot {
   /** Sorted speaker keys still generating (see SessionStreamState.liveSpeakers). */
   liveSpeakers: string[];
   activeTurnId?: string | null;
+  lastTurn?: TurnOutcome | null;
 }

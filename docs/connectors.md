@@ -62,6 +62,7 @@ are updating `catalog.json` in the same change.
 | `agently-cli` | Agent Mail | Agent Mail | office | custom_fields | gateway |
 | `obsidian-cli` | Obsidian | Obsidian | knowledge | custom_fields | gateway |
 | `yuque-mcp` | Yuque (official MCP) | 语雀（官方 MCP） | knowledge | personal_token | stdio |
+| `open-computer-use` | Computer use | 电脑操控 | productivity | custom_fields | internal |
 | `ragflow` | ragflow | ragflow | knowledge | custom_fields | gateway |
 | `weknora` | WeKnora | WeKnora | knowledge | custom_fields | gateway |
 | `dify` | Dify | Dify | self_hosted | custom_fields | remote |
@@ -72,6 +73,7 @@ are updating `catalog.json` in the same change.
 | `eastmoney-mxds` | Eastmoney Miaoxiang | 东方财富妙想 | professional | api_key | gateway |
 | `cnb` | CNB | CNB 代码托管 | professional | custom_fields | gateway |
 | `wps-knowledgebase` | WPS Knowledge Base | WPS 知识库 | knowledge | custom_fields | gateway |
+| `caldav` | CalDAV | CalDAV 日历 | calendar | custom_fields | gateway |
 
 > `http-extract` 同时是 MiniApp 外部服务的默认公开 HTTP 源：服务声明留空 connector 时，服务端复用或自动创建当前 owner 的实例；提供 `fetch_json` / `fetch_text` / `fetch_html`，必须配置 URL 前缀。服务声明还可设置受限请求头（`User-Agent`、`Referer`、`Accept`、`Accept-Language`）。`public_live` 仍只读缓存、不会发起 live 调用。
 >

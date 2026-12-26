@@ -225,9 +225,22 @@ class UsageRepo:
         app_id: str = "",
         task_id: str = "",
         ts: int | None = None,
+        turn_id: str | None = None,
+        outcome_json: str | None = None,
+        expected_turn: str | None = None,
     ) -> int:
         """Append one usage row. Returns the new row id."""
-        with self._db.connect() as conn:
+        with self._db.transaction() as conn:
+            if turn_id is not None:
+                # Persist the projection and the ledger in one transaction. A late
+                # finalizer must not overwrite the next turn or charge twice.
+                changed = conn.execute(
+                    "UPDATE threads SET last_turn_json=? WHERE thread_id=? "
+                    "AND last_turn_id=? AND last_turn_json=?",
+                    (outcome_json, thread_id, turn_id, expected_turn),
+                )
+                if changed.rowcount != 1:
+                    return 0
             return insert_returning_id(
                 conn,
                 """
@@ -236,8 +249,8 @@ class UsageRepo:
                     input_tokens, uncached_input_tokens,
                     cache_read_tokens, cache_write_tokens,
                     output_tokens, reasoning_tokens, total_tokens, model_calls, source,
-                    agent_name, username, team_id, app_id, task_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    agent_name, username, team_id, app_id, task_id, turn_id, outcome_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ts or now_ts(),
@@ -261,6 +274,8 @@ class UsageRepo:
                     team_id,
                     app_id,
                     task_id,
+                    turn_id,
+                    outcome_json,
                 ),
             )
 
@@ -783,6 +798,7 @@ class UsageRepo:
                 """
                 SELECT input_tokens FROM usage_log
                 WHERE agent_id = ? AND thread_id = ?
+                AND (turn_id IS NULL OR model_calls > 0)
                 ORDER BY ts DESC, id DESC
                 LIMIT 1
                 """,

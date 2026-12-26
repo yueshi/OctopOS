@@ -28,7 +28,7 @@ import { useThreadExecution } from "./hooks/useThreadExecution";
 import ScheduledRunBanner from "./components/ScheduledRunBanner";
 import { useSessions, fetchAndSyncSessionArtifacts } from "./hooks/useSessions";
 import * as chatStore from "./hooks/chatStore";
-import { assistantTurnsFromEnd } from "./utils/chatMessages";
+import { formatRunUsage, assistantTurnsFromEnd } from "./utils/chatMessages";
 import { useChatSidebarState } from "./hooks/useChatSidebarState";
 import { useChatHistoryRail } from "./hooks/useChatHistoryRail";
 import { useChatDockPanel } from "./hooks/useChatDockPanel";
@@ -63,6 +63,9 @@ import { octopThreadsApi } from "../../api/modules/octopThreads";
 import type { TokenUsage } from "../../api/types";
 import type { ChatAttachment } from "./hooks/useChat";
 import MessageList from "./components/MessageList";
+import TurnOutcomeNotice, {
+  shouldShowTurnOutcome,
+} from "./components/TurnOutcomeNotice";
 import ChatInput, { type ChatInputHandle } from "./components/ChatInput";
 import WelcomeScreen from "./components/WelcomeScreen";
 import LocalExecutionBar from "./components/LocalExecutionBar";
@@ -127,8 +130,8 @@ import { useHistoryMigration } from "./hooks/useHistoryMigration";
 import HistoryMigrationBanner from "./components/HistoryMigrationBanner";
 import { apiErrorMessage } from "../../utils/apiError";
 import PwaInstallPrompt from "../../components/PwaInstallPrompt";
-import { TodoListView } from "../../components/TodoProgressPanel";
-import { latestTodoPlan } from "../../utils/parseWriteTodos";
+import TodoProgressDock from "./components/TodoProgressDock";
+import ChatComposerChrome from "./components/ChatComposerChrome";
 import { promptNeedsUserInput } from "../../utils/quickInputPrefill";
 import { OPEN_NAV_RECORDS_EVENT } from "../../layouts/chatHistoryRail";
 import {
@@ -452,6 +455,7 @@ function ChatPageInner() {
     contextUsage,
     pendingPlanPath,
     liveSpeakers,
+    lastTurn,
     activeTurnId,
     sendMessage,
     editAndResend,
@@ -515,9 +519,6 @@ function ChatPageInner() {
     [messages],
   );
   const pendingAsk = useMemo(() => findPendingAsk(messages), [messages]);
-  const todoPlan = useMemo(() => latestTodoPlan(messages), [messages]);
-  const todoPlanLive =
-    Boolean(todoPlan?.inLatestTurn) && (isStreaming || liveSpeakers.length > 0);
 
   const refreshBrowserRef = useRef<() => void>(() => {});
 
@@ -803,6 +804,8 @@ function ChatPageInner() {
     preferredModel,
     reasoningMode,
     reasoningEffort,
+    modelReasoning,
+    setModelReasoning,
     handleReasoningChange,
     conversationMode,
     handleConversationModeChange,
@@ -870,6 +873,13 @@ function ChatPageInner() {
   const decisionSaved =
     (sessionUsage?.decision_saved ?? 0) +
     (isStreaming ? runUsage?.decision_saved ?? 0 : 0);
+  const sessionUsageLabel = formatRunUsage(sessionUsage, {
+    input: t("chatUsage.input"),
+    output: t("chatUsage.output"),
+    total: t("chatUsage.total"),
+    cacheHit: t("chatUsage.cacheHit"),
+    decisionSaved: t("chatUsage.decisionSaved"),
+  });
 
   const { resetNavForAgentSwitch, markInitialNavDone } = useChatNavigation({
     routeAgentId,
@@ -1925,6 +1935,35 @@ function ChatPageInner() {
                         hasBrowserTool ? openBrowserTab : undefined
                       }
                       onEditFile={sharedExpertViewer ? undefined : openFileList}
+                      turnStatusNotice={
+                        !isTeamChat &&
+                        lastTurn &&
+                        shouldShowTurnOutcome(lastTurn) ? (
+                          <TurnOutcomeNotice
+                            lastTurn={lastTurn}
+                            canResume={Boolean(
+                              composerSession?.owned !== false &&
+                                activeThreadId &&
+                                resolvedAgentId &&
+                                !hasPendingHitlPause,
+                            )}
+                            isStreaming={isStreaming}
+                            onResume={(resumeTurnId) => {
+                              if (!activeThreadId || !resolvedAgentId) return;
+                              void chatStore.sendTurn(
+                                activeThreadId,
+                                { resumeTurnId },
+                                resolvedAgentId,
+                                "",
+                                undefined,
+                                () => void refreshHistory(),
+                                null,
+                                activeThreadId,
+                              );
+                            }}
+                          />
+                        ) : null
+                      }
                     />
                   </ChatAgentProfileProvider>
                 </>
@@ -2199,6 +2238,15 @@ function ChatPageInner() {
               showCard={!hasPendingHitlPause}
               onDecision={handleHitlDecision}
             />
+            <TodoProgressDock
+              key={activeThreadId ?? ""}
+              messages={messages}
+              isStreaming={isStreaming || liveSpeakers.length > 0}
+              turnStatus={
+                hasPendingHitlPause || pendingAsk ? "running" : lastTurn?.status
+              }
+            />
+            <ChatComposerChrome sessionUsageLabel={sessionUsageLabel} />
             <ChatInput
               ref={chatInputRef}
               leading={
@@ -2206,15 +2254,6 @@ function ChatPageInner() {
                   <LocalExecutionBar
                     agentId={resolvedAgentId}
                     threadId={activeThreadId}
-                  />
-                ) : null
-              }
-              taskDock={
-                todoPlan ? (
-                  <TodoListView
-                    key={activeThreadId ?? ""}
-                    items={todoPlan.items}
-                    isStreaming={todoPlanLive}
                   />
                 ) : null
               }
@@ -2247,6 +2286,8 @@ function ChatPageInner() {
               onModelChange={setSelectedModel}
               reasoningMode={reasoningMode}
               reasoningEffort={reasoningEffort}
+              modelReasoning={modelReasoning}
+              onModelReasoningChange={setModelReasoning}
               onReasoningChange={handleReasoningChange}
               conversationMode={conversationMode}
               onConversationModeChange={handleConversationModeChange}

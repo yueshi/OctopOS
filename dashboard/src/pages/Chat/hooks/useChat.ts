@@ -1,3 +1,4 @@
+import type { TurnOutcome } from "../../../api/modules/octopThreads";
 import {
   useState,
   useCallback,
@@ -17,20 +18,16 @@ import * as chatStore from "./chatStore";
 import { shouldBlockHistoryRefresh } from "./wsResumeGate";
 import {
   generateId,
-  extractToolData,
+  extractToolBlocks,
   extractContentBlocks,
   extractText,
   mergeAttachments,
-  type ContentBlock,
 } from "../../../utils/messageParser";
 import { normalizeComposerContext } from "../utils/chatMessages";
-import { isPlaceholderToolName, preferToolName } from "./toolDisplayNames";
+import { applyToolEvent } from "./toolMessages";
 import { resolveMessageTimestampMs } from "../../../utils/formatMessageTime";
 import { inferKindFromNameAndMime } from "../utils/chatAttachments";
-import {
-  agentAttachmentAccessUrl,
-  parseToolExecutionFeedback,
-} from "../../../utils/toolMediaBlocks";
+import { agentAttachmentAccessUrl } from "../../../utils/toolMediaBlocks";
 import { injectPendingHitlMessage } from "../../../utils/injectPendingHitlMessage";
 import {
   mergeHistoryWithLocalTail,
@@ -53,6 +50,14 @@ import {
   type HitlRequestData,
   type UserComposerContext,
 } from "./sseHelpers";
+import { HistoryEnvelopeError, HistoryLoad } from "./historyDiagnostics";
+import {
+  asImageUrlString,
+  asNonEmptyString,
+  asTrimmedString,
+  isPlainRecord,
+  toHistoryContentBlocks,
+} from "./historyFields";
 import { normalizeHitlRequest } from "../../../api/types/hitl";
 
 export type {
@@ -70,10 +75,6 @@ export {
   extractContentBlocks,
   extractText,
 } from "../../../utils/messageParser";
-
-interface InternalChatMessage extends ChatMessage {
-  _toolKind?: "call" | "result";
-}
 
 function normalizeTokenUsage(value: unknown): TokenUsage | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -214,26 +215,22 @@ function normalizeExtractedAttachmentUrl(
 
 export function extractAttachments(content: unknown): ChatAttachment[] {
   if (!Array.isArray(content)) return [];
-  return (content as ContentBlock[])
+  return content
     .map((c) => {
-      const anyBlock = c as Record<string, unknown>;
-      const type = String(c.type || "");
+      if (!isPlainRecord(c)) return null;
+      const anyBlock = c;
+      const type = asNonEmptyString(anyBlock.type);
+      if (!type) return null;
       const filename =
-        (anyBlock.filename as string | undefined) ||
-        (anyBlock.name as string | undefined) ||
+        asNonEmptyString(anyBlock.filename) ??
+        asNonEmptyString(anyBlock.name) ??
         "";
       let workspacePath =
-        (anyBlock.workspace_path as string | undefined) ||
-        (anyBlock.workspacePath as string | undefined);
+        asTrimmedString(anyBlock.workspace_path) ??
+        asTrimmedString(anyBlock.workspacePath);
 
       if (type === "image_url") {
-        const imageUrlField = anyBlock.image_url;
-        const rawUrl =
-          typeof imageUrlField === "string"
-            ? imageUrlField
-            : typeof imageUrlField === "object" && imageUrlField !== null
-            ? String((imageUrlField as { url?: string }).url || "")
-            : "";
+        const rawUrl = asImageUrlString(anyBlock.image_url) ?? "";
         const normalized = normalizeExtractedAttachmentUrl(
           rawUrl,
           workspacePath,
@@ -241,10 +238,10 @@ export function extractAttachments(content: unknown): ChatAttachment[] {
         workspacePath = normalized.workspacePath;
         if (!normalized.url && !workspacePath) return null;
         const mediaType =
-          (anyBlock.mime_type as string | undefined) ||
-          (anyBlock.media_type as string | undefined) ||
+          asNonEmptyString(anyBlock.mime_type) ??
+          asNonEmptyString(anyBlock.media_type) ??
           (normalized.url.startsWith("data:")
-            ? normalized.url.slice(5).split(";")[0]
+            ? asNonEmptyString(normalized.url.slice(5).split(";")[0])
             : undefined);
         return {
           url: normalized.url,
@@ -263,33 +260,28 @@ export function extractAttachments(content: unknown): ChatAttachment[] {
       )
         return null;
 
-      const previewUrl = anyBlock.preview_url as string | undefined;
-      const source = anyBlock.source as
-        | string
-        | { type?: string; url?: string; media_type?: string; data?: string }
-        | undefined;
+      const previewUrl = asNonEmptyString(anyBlock.preview_url);
+      const source = anyBlock.source;
+      const sourceObj = isPlainRecord(source) ? source : undefined;
+      const sourceType = asNonEmptyString(sourceObj?.type);
       const sourceUrl =
-        typeof source === "string"
-          ? source
-          : source?.type === "url"
-          ? source.url
-          : undefined;
+        asNonEmptyString(source) ??
+        (sourceType === "url" ? asNonEmptyString(sourceObj?.url) : undefined);
+      const sourceMediaType = asNonEmptyString(sourceObj?.media_type);
       const mediaType =
-        (typeof source === "string" ? undefined : source?.media_type) ||
-        (anyBlock.media_type as string | undefined);
+        sourceMediaType ??
+        asNonEmptyString(anyBlock.media_type) ??
+        asNonEmptyString(anyBlock.mime_type);
+      const base64Data =
+        sourceType === "base64" ? asNonEmptyString(sourceObj?.data) : undefined;
 
-      if (
-        source &&
-        typeof source !== "string" &&
-        source.type === "base64" &&
-        source.data
-      ) {
+      if (base64Data) {
         return {
           url: `data:${
-            source.media_type || "application/octet-stream"
-          };base64,${source.data}`,
+            mediaType || "application/octet-stream"
+          };base64,${base64Data}`,
           filename,
-          mediaType: source.media_type,
+          mediaType,
           workspacePath,
           kind: inferKindFromNameAndMime(
             mediaType,
@@ -302,12 +294,10 @@ export function extractAttachments(content: unknown): ChatAttachment[] {
       }
 
       const finalUrl =
-        previewUrl ||
-        (typeof anyBlock.image_url === "string"
-          ? (anyBlock.image_url as string)
-          : undefined) ||
-        (anyBlock.file_url as string | undefined) ||
-        (anyBlock.url as string | undefined) ||
+        previewUrl ??
+        asImageUrlString(anyBlock.image_url) ??
+        asNonEmptyString(anyBlock.file_url) ??
+        asNonEmptyString(anyBlock.url) ??
         sourceUrl;
       const normalized = normalizeExtractedAttachmentUrl(
         finalUrl || "",
@@ -340,14 +330,16 @@ function attachmentsFromInboundMeta(
   if (!Array.isArray(raw)) return [];
   return raw
     .map((item) => {
-      if (!item || typeof item !== "object") return null;
-      const row = item as Record<string, unknown>;
-      const workspacePath = String(
-        row.workspace_path || row.workspacePath || "",
-      ).trim();
-      const filename = String(row.filename || "attachment");
-      const mediaType = String(row.media_type || row.mediaType || "");
-      const kindRaw = String(row.kind || "");
+      if (!isPlainRecord(item)) return null;
+      const row = item;
+      const workspacePath =
+        asTrimmedString(row.workspace_path) ??
+        asTrimmedString(row.workspacePath);
+      if (!workspacePath) return null;
+      const filename = asNonEmptyString(row.filename) ?? "attachment";
+      const mediaType =
+        asNonEmptyString(row.media_type) ?? asNonEmptyString(row.mediaType);
+      const kindRaw = asNonEmptyString(row.kind);
       const kind = inferKindFromNameAndMime(
         mediaType,
         filename,
@@ -355,11 +347,10 @@ function attachmentsFromInboundMeta(
           ? kindRaw
           : "file",
       );
-      if (!workspacePath) return null;
       return {
         url: "",
         filename,
-        mediaType: mediaType || undefined,
+        mediaType,
         workspacePath,
         kind,
       } satisfies ChatAttachment;
@@ -432,7 +423,7 @@ function enrichAttachmentPreviewUrls(
 }
 
 function messageAuthor(raw: unknown): ChatMessage["author"] {
-  if (!raw || typeof raw !== "object") return undefined;
+  if (!isPlainRecord(raw)) return undefined;
   const row = raw as {
     user_id?: unknown;
     display_name?: unknown;
@@ -440,7 +431,12 @@ function messageAuthor(raw: unknown): ChatMessage["author"] {
     avatar_url?: unknown;
     avatar_icon?: unknown;
   };
-  if (typeof row.user_id !== "number" || row.user_id <= 0) return undefined;
+  if (
+    typeof row.user_id !== "number" ||
+    !Number.isFinite(row.user_id) ||
+    row.user_id <= 0
+  )
+    return undefined;
   return {
     userId: row.user_id,
     displayName: typeof row.display_name === "string" ? row.display_name : "",
@@ -450,11 +446,15 @@ function messageAuthor(raw: unknown): ChatMessage["author"] {
   };
 }
 
-function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
-  const raw: InternalChatMessage[] = entries.map((entry, index) => {
-    const tool = extractToolData(entry.content);
-    const toolFeedback = parseToolExecutionFeedback(tool?.data.output);
-    const toolErrorCode = toolFeedback?.code || tool?.data.errorCode;
+interface HistoryEntry extends CallEntry {
+  steer?: boolean;
+  speakerFace?: ChatMessage["speakerFace"];
+}
+
+function convertCallEntries(entries: HistoryEntry[]): ChatMessage[] {
+  const merged: ChatMessage[] = [];
+  const byCallId = new Map<string, number[]>();
+  entries.forEach((entry, index) => {
     const fromMeta =
       entry.role === "user"
         ? attachmentsFromInboundMeta(
@@ -480,7 +480,7 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
         ? stripInlineImageMarkdown(textContent, attachments)
         : textContent;
 
-    return {
+    const message: ChatMessage = {
       id: entry.message_id || entry.entry_index || `call-${index}`,
       role:
         entry.role === "user"
@@ -491,6 +491,7 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
           ? "system"
           : "assistant",
       content: cleanedText,
+      steer: entry.role === "user" && entry.steer === true ? true : undefined,
       contentBlocks:
         cleanedText !== textContent && contentBlocks
           ? contentBlocks.map((b) =>
@@ -514,7 +515,6 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
                 ?.composer_context,
             )
           : undefined,
-      toolData: tool?.data,
       hitlData: parseHistoryHitl(entry.hitl),
       usage: normalizeTokenUsage(entry.usage ?? undefined) ?? undefined,
       durationMs:
@@ -525,14 +525,7 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
           : undefined,
       metadata: normalizeMessageMetadata(entry.metadata ?? undefined),
       errorInfo:
-        tool?.kind === "result" && (toolFeedback?.isError || toolErrorCode)
-          ? {
-              message: toolFeedback?.message || tool?.data.output,
-              code: toolErrorCode || "tool_error",
-              source: "tool_result",
-              retryable: toolFeedback?.retryable,
-            }
-          : entry.status === "error"
+        entry.status === "error"
           ? {
               code:
                 typeof entry.error_code === "string" && entry.error_code
@@ -541,19 +534,14 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
               source: "history",
             }
           : undefined,
-      _toolKind: tool?.kind,
-      status:
-        tool?.kind === "result" && (toolFeedback?.isError || toolErrorCode)
-          ? "error"
-          : entry.status === "error"
-          ? "error"
-          : "done",
+      status: entry.status === "error" ? "error" : "done",
       timestamp: resolveEntryTimestamp(entry),
       speakerAgentId:
         typeof entry.speaker_agent_id === "string" &&
         entry.speaker_agent_id.trim()
           ? entry.speaker_agent_id.trim()
           : undefined,
+      speakerFace: entry.speakerFace,
       teamWrapup: Boolean(entry.team_wrapup),
       author: messageAuthor(entry.author),
       decision: parseDecisionNotice(entry.decision) ?? undefined,
@@ -565,82 +553,31 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
             .map((p) => p.trim())
         : undefined,
     };
-  });
 
-  const merged: ChatMessage[] = [];
-  const callIdToMergedIndex: Record<string, number> = {};
-  for (const cur of raw) {
-    const { _toolKind, ...current } = cur;
-    if (_toolKind === "call") {
-      const callId = current.toolData?.callId;
-      const existingIdx = callId ? callIdToMergedIndex[callId] : undefined;
-      if (existingIdx !== undefined) {
-        const existing = merged[existingIdx];
-        const name = preferToolName(
-          current.toolData?.name,
-          existing.toolData?.name,
-        );
-        const existingArgs = existing.toolData?.arguments?.trim() ?? "";
-        const incomingArgs = current.toolData?.arguments?.trim() ?? "";
-        const argumentsJson =
-          !existingArgs || existingArgs === "{}"
-            ? incomingArgs || existing.toolData?.arguments
-            : existing.toolData?.arguments;
-        if (
-          (name && name !== existing.toolData?.name) ||
-          argumentsJson !== existing.toolData?.arguments
-        ) {
-          merged[existingIdx] = {
-            ...existing,
-            toolData: {
-              ...existing.toolData,
-              name: name || existing.toolData?.name,
-              arguments: argumentsJson,
-              displayName: isPlaceholderToolName(current.toolData?.name)
-                ? existing.toolData?.displayName
-                : current.toolData?.displayName ||
-                  existing.toolData?.displayName,
-            },
-          };
-        }
-        continue;
-      }
-      merged.push(current);
-      if (callId) callIdToMergedIndex[callId] = merged.length - 1;
-      continue;
-    }
-    if (_toolKind === "result") {
-      const callId = current.toolData?.callId;
-      const targetIdx = callId ? callIdToMergedIndex[callId] : undefined;
-      if (targetIdx !== undefined) {
-        const existing = merged[targetIdx];
-        merged[targetIdx] = {
-          ...existing,
-          toolData: {
-            ...existing.toolData,
-            output: current.toolData?.output,
-            errorCode: current.toolData?.errorCode,
-            returnCode: current.toolData?.returnCode,
-            ...(current.toolData?.artifact != null
-              ? { artifact: current.toolData.artifact }
-              : {}),
-          },
-          status: current.status,
-          errorInfo: current.errorInfo,
-        };
-        continue;
-      }
-      // Unmatched tool results still belong to the assistant turn — keep them
-      // as assistant so history grouping does not split process summaries.
-      merged.push({ ...current, role: "assistant" });
-      continue;
-    }
-    if (current.role === "tool" && current.toolData) {
-      merged.push({ ...current, role: "assistant" });
-      continue;
-    }
-    merged.push(current);
-  }
+    const tools = extractToolBlocks(entry.content);
+    if (!tools.length) merged.push(message);
+    tools.forEach((tool, i) => {
+      // Text, attachments, duration and usage belong to the parent only.
+      const row: ChatMessage =
+        i === 0
+          ? message
+          : {
+              id: `${message.id}:tool:${i}`,
+              role: message.role,
+              content: "",
+              timestamp: message.timestamp,
+              status: message.status,
+              errorInfo: message.errorInfo,
+              speakerAgentId: message.speakerAgentId,
+              speakerFace: message.speakerFace,
+              teamWrapup: message.teamWrapup,
+            };
+      applyToolEvent(merged, tool, {
+        speaker: row.speakerAgentId,
+        history: { message: row, byCallId },
+      });
+    });
+  });
 
   // Roll up usage across a Turn so the UI reflects Turn-level totals.
   //
@@ -760,14 +697,6 @@ function convertCallEntries(entries: CallEntry[]): ChatMessage[] {
   return merged.map(promoteAskUserToolMessage);
 }
 
-function toHistoryContentBlocks(content: unknown): unknown[] {
-  if (Array.isArray(content)) return content;
-  if (typeof content === "string" && content.trim()) {
-    return [{ type: "text", text: content }];
-  }
-  return [];
-}
-
 function isDisplayableHistoryMessage(message: ChatMessage): boolean {
   if (message.hitlData) return true;
   if (message.toolData) return true;
@@ -780,6 +709,7 @@ function isDisplayableHistoryMessage(message: ChatMessage): boolean {
 export function convertHistoryMessages(
   messages: Array<{
     role: string;
+    steer?: boolean;
     content: unknown;
     id?: string;
     usage?: unknown;
@@ -790,6 +720,7 @@ export function convertHistoryMessages(
     status?: string;
     error_code?: string;
     agent_id?: string;
+    speakerFace?: ChatMessage["speakerFace"];
     team_wrapup?: boolean;
     edited_files?: string[];
     decision?: unknown;
@@ -804,7 +735,9 @@ export function convertHistoryMessages(
   }>,
   agentId?: string,
 ): ChatMessage[] {
-  const entries: CallEntry[] = messages.map((message, index) => {
+  if (!Array.isArray(messages)) return [];
+  const entries = messages.flatMap<HistoryEntry>((message, index) => {
+    if (!isPlainRecord(message)) return [];
     const meta: Record<string, unknown> = {};
     if (message.composer_context) {
       meta.composer_context = message.composer_context;
@@ -813,24 +746,27 @@ export function convertHistoryMessages(
       meta.inbound_attachments = message.inbound_attachments;
     }
     return {
-      message_id: message.id,
+      message_id: asNonEmptyString(message.id),
       entry_index: `hist-${index}`,
-      role: message.role,
+      role: typeof message.role === "string" ? message.role : "",
       content: toHistoryContentBlocks(message.content),
+      steer: message.steer,
+      speakerFace: message.speakerFace,
       usage: normalizeTokenUsage(message.usage ?? undefined),
       duration_ms:
-        typeof message.duration_ms === "number"
+        typeof message.duration_ms === "number" &&
+        Number.isFinite(message.duration_ms)
           ? message.duration_ms
           : undefined,
       timestamp:
-        typeof message.timestamp === "number" ? message.timestamp : undefined,
-      metadata: Object.keys(meta).length > 0 ? meta : undefined,
-      status: message.status,
-      error_code: message.error_code,
-      speaker_agent_id:
-        typeof message.agent_id === "string" && message.agent_id.trim()
-          ? message.agent_id.trim()
+        typeof message.timestamp === "number" &&
+        Number.isFinite(message.timestamp)
+          ? message.timestamp
           : undefined,
+      metadata: Object.keys(meta).length > 0 ? meta : undefined,
+      status: typeof message.status === "string" ? message.status : undefined,
+      error_code: asNonEmptyString(message.error_code),
+      speaker_agent_id: asTrimmedString(message.agent_id),
       author: message.author,
       team_wrapup: message.team_wrapup === true,
       decision: message.decision,
@@ -860,18 +796,23 @@ export function convertHistoryMessages(
 
 async function loadThreadHistory(
   agentId: string,
-  threadId: string,
-  params: { limit?: number; offset?: number; cursor?: string | null } = {},
+  load: HistoryLoad,
+  cursor?: string | null,
 ): Promise<{
   messages: ChatMessage[];
   hasMore: boolean;
   nextOffset: number;
   nextCursor: string | null;
+  lastTurn?: TurnOutcome | null;
   turnActive: boolean;
   artifacts: ThreadArtifact[];
   projectionLoading: boolean;
   retryAfterMs: number;
+  applySessionMeta?: () => void;
 }> {
+  const { threadId, offset } = load;
+  load.stage = "request";
+  load.httpStatus = undefined;
   const { octopThreadsApi, CHAT_HISTORY_PAGE_SIZE, normalizeThreadArtifacts } =
     await import("../../../api/modules/octopThreads");
   const {
@@ -880,51 +821,65 @@ async function loadThreadHistory(
     syncSessionHitlPolicy,
     syncSessionMode,
   } = await import("./useSessions");
-  const limit = params.limit ?? CHAT_HISTORY_PAGE_SIZE;
-  const offset = params.offset ?? 0;
+  const limit = CHAT_HISTORY_PAGE_SIZE;
+  load.limit = limit;
   const history = await octopThreadsApi.history(agentId, threadId, {
     limit,
     offset,
-    cursor: params.cursor,
+    cursor,
+    onResponseStatus: (status) => {
+      load.httpStatus = status;
+    },
   });
+  load.stage = "parse_envelope";
+  if (!isPlainRecord(history) || !asNonEmptyString(history.thread_id))
+    throw new HistoryEnvelopeError("invalid_envelope");
   if (history.thread_id !== threadId)
-    throw new Error("History response belongs to another thread");
+    throw new HistoryEnvelopeError("thread_mismatch");
+  if (!Array.isArray(history.messages))
+    throw new HistoryEnvelopeError("invalid_messages");
+
+  load.stage = "convert";
   const artifacts = normalizeThreadArtifacts(
     history.artifacts,
     agentId,
     history.artifact_refs,
   );
-  if (offset === 0) {
-    syncSessionArtifacts(threadId, artifacts);
-    syncSessionConversationMode(
-      threadId,
-      history.conversation_mode,
-      history.pending_plan_path,
-    );
-    syncSessionHitlPolicy(threadId, history.hitl_policy);
-    syncSessionMode(threadId, history.session_mode);
-    chatStore.setPendingPlanPath(threadId, history.pending_plan_path);
-  }
   const converted = convertHistoryMessages(
     history.messages.filter(
       (message) =>
-        message.role === "user" ||
-        message.role === "assistant" ||
-        message.role === "tool",
+        message?.role === "user" ||
+        message?.role === "assistant" ||
+        message?.role === "tool",
     ),
     agentId,
   );
-  // The pending pause belongs to the latest page. Injecting it into an older
-  // page would hand its pending id to an older orphan ask card.
+  // An older orphan ask card must not inherit the latest pending id.
   const messages =
     offset === 0
       ? injectPendingHitlMessage(converted, history.hitl_pending)
       : converted;
+  // Apply metadata only once the caller has checked the read is still current.
+  const applySessionMeta =
+    offset === 0
+      ? () => {
+          syncSessionArtifacts(threadId, artifacts);
+          syncSessionConversationMode(
+            threadId,
+            history.conversation_mode,
+            history.pending_plan_path,
+          );
+          syncSessionHitlPolicy(threadId, history.hitl_policy);
+          syncSessionMode(threadId, history.session_mode);
+          chatStore.setPendingPlanPath(threadId, history.pending_plan_path);
+        }
+      : undefined;
   return {
     messages,
     hasMore: Boolean(history.has_more),
     nextOffset: offset + limit,
     nextCursor: history.next_cursor ?? null,
+    lastTurn: history.last_turn,
     turnActive: Boolean(history.turn_active),
     artifacts,
     projectionLoading: Boolean(history.history_loading),
@@ -932,6 +887,7 @@ async function loadThreadHistory(
       typeof history.history_retry_after_ms === "number"
         ? history.history_retry_after_ms
         : 1500,
+    applySessionMeta,
   };
 }
 
@@ -1032,6 +988,7 @@ export function useChat(
     pendingPlanPath,
     liveSpeakers,
     activeTurnId,
+    lastTurn,
   } = useSyncExternalStore(subscribeStore, getStoreSnapshot);
 
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -1178,12 +1135,11 @@ export function useChat(
 
       const epoch = chatStore.beginHistoryRead(key);
       const gen = ++loadGenRef.current;
+      const load = new HistoryLoad("initial", targetThreadId);
       setHistoryLoading(true);
 
       try {
-        let loaded = await loadThreadHistory(agentId, targetThreadId, {
-          offset: 0,
-        });
+        let loaded = await loadThreadHistory(agentId, load);
         // Bounded: a stalled projection worker must not keep this loop polling
         // forever. 20 attempts ≈ 30s worst case, then we surface the state.
         let projectionAttempts = 0;
@@ -1205,15 +1161,16 @@ export function useChat(
             !chatStore.isHistoryReadCurrent(key, epoch)
           )
             return;
-          loaded = await loadThreadHistory(agentId, targetThreadId, {
-            offset: 0,
-          });
+          loaded = await loadThreadHistory(agentId, load);
         }
         if (
           loadGenRef.current !== gen ||
           !chatStore.isHistoryReadCurrent(key, epoch)
         )
           return;
+        load.stage = "apply";
+        loaded.applySessionMeta?.();
+        chatStore.hydrateTurn(key, loaded.lastTurn, loaded.turnActive);
         // Re-read after the await. A send during this fetch appends a local
         // turn the server page does not have yet; replacing the list drops
         // that bubble while the websocket turn keeps running. A browser cache
@@ -1260,14 +1217,17 @@ export function useChat(
         ) {
           failedHistoryOperation.current = "initial";
           setHistoryError(true);
+          load.stage = "projection_timeout";
+          load.warn();
         }
-      } catch {
+      } catch (err) {
         if (
           loadGenRef.current === gen &&
           chatStore.isHistoryReadCurrent(key, epoch)
         ) {
           failedHistoryOperation.current = "initial";
           setHistoryError(true);
+          load.warn(err);
         }
       } finally {
         if (loadGenRef.current === gen) {
@@ -1295,6 +1255,7 @@ export function useChat(
     const offset = snap.historyNextOffset;
     const gen = loadGenRef.current;
     const epoch = chatStore.beginHistoryRead(key);
+    const load = new HistoryLoad("older", stableSessionId, offset);
     loadMoreInFlightRef.current = gen;
 
     try {
@@ -1303,15 +1264,13 @@ export function useChat(
         hasMore,
         nextOffset,
         nextCursor,
-      } = await loadThreadHistory(agentId, stableSessionId, {
-        offset,
-        cursor: snap.historyNextCursor,
-      });
+      } = await loadThreadHistory(agentId, load, snap.historyNextCursor);
       if (
         loadGenRef.current !== gen ||
         !chatStore.isHistoryReadCurrent(key, epoch)
       )
         return false;
+      load.stage = "apply";
       chatStore.prependHistoryMessages(key, older, {
         hasMore,
         nextOffset,
@@ -1319,13 +1278,14 @@ export function useChat(
       });
       if (loadGenRef.current === gen) setHistoryError(false);
       return true;
-    } catch {
+    } catch (err) {
       if (
         loadGenRef.current === gen &&
         chatStore.isHistoryReadCurrent(key, epoch)
       ) {
         failedHistoryOperation.current = "older";
         setHistoryError(true);
+        load.warn(err);
       }
       return false;
     } finally {
@@ -1369,17 +1329,21 @@ export function useChat(
       // Always clear the refreshing flag in finally so the footer cannot stick.
       const gen = ++loadGenRef.current;
       const epoch = chatStore.beginHistoryRead(key);
+      const load = new HistoryLoad("latest", key);
       refreshInFlightRef.current = gen;
       setHistoryRefreshing(true);
 
       try {
         const {
+          lastTurn,
           messages: latest,
           hasMore,
           nextOffset,
           nextCursor,
+
           turnActive,
-        } = await loadThreadHistory(agentId, key, { offset: 0 });
+          applySessionMeta,
+        } = await loadThreadHistory(agentId, load);
         // Stale after a concurrent loadHistory / newer refresh — drop apply only.
         if (
           loadGenRef.current !== gen ||
@@ -1387,6 +1351,9 @@ export function useChat(
         )
           return;
 
+        load.stage = "apply";
+        applySessionMeta?.();
+        chatStore.hydrateTurn(key, lastTurn, turnActive);
         // Keep older pages and any local turn sent while this refresh was
         // in flight. `snap` is from before the await and must not be the
         // message source — a send during the fetch lives only on the store.
@@ -1413,13 +1380,14 @@ export function useChat(
         );
         dropInflightCacheIfCaughtUp(key, latest);
         setHistoryError(false);
-      } catch {
+      } catch (err) {
         if (
           loadGenRef.current === gen &&
           chatStore.isHistoryReadCurrent(key, epoch)
         ) {
           failedHistoryOperation.current = "latest";
           setHistoryError(true);
+          load.warn(err);
         }
       } finally {
         if (refreshInFlightRef.current === gen) {
@@ -1529,6 +1497,7 @@ export function useChat(
     pendingPlanPath,
     liveSpeakers,
     activeTurnId,
+    lastTurn,
     sendMessage,
     editAndResend,
     cancelStream,

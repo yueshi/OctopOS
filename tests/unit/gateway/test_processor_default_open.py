@@ -32,6 +32,7 @@ async def test_im_call_merges_default_open_mcp_servers(
         yield MessageEvent.completed()
 
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=["docs__1"])
     agent_manager.default_mcp_servers = MagicMock(return_value=[])
     agent_manager.default_knowledge_base_ids = MagicMock(return_value=[])
@@ -105,6 +106,7 @@ async def test_im_call_honours_web_turn_metadata() -> None:
         yield MagicMock()
 
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
     agent_manager.default_mcp_servers = MagicMock(return_value=[])
     agent_manager.default_knowledge_base_ids = MagicMock(return_value=[])
@@ -179,6 +181,7 @@ async def test_im_call_skips_default_open_mcp_for_team_host() -> None:
         yield MessageEvent.completed()
 
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
     agent_manager.default_mcp_servers = MagicMock(return_value=["docs__1"])
     agent_manager.default_knowledge_base_ids = MagicMock(return_value=[])
@@ -240,6 +243,7 @@ async def test_dashboard_request_ignores_explicit_mcp_for_team_host(
 ) -> None:
     """Team hosts never attach connectors, even when the client sends picks."""
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=["docs__1"])
     agent_manager.prepare_chat_mcp = AsyncMock(return_value=[])
     agent_manager.get_row = MagicMock(return_value=MagicMock(kind="team"))
@@ -298,6 +302,7 @@ async def test_dashboard_request_ignores_explicit_mcp_for_team_host(
 async def test_dashboard_request_trusts_explicit_opt_out() -> None:
     """Dashboard mcp_servers=[] must not re-inject default_open connectors."""
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
     agent_manager.prepare_chat_mcp = AsyncMock(return_value=[])
     agent_manager.get_row = MagicMock(return_value=None)
@@ -348,6 +353,7 @@ async def test_dashboard_request_trusts_explicit_opt_out() -> None:
 @pytest.mark.asyncio
 async def test_dashboard_request_attaches_knowledge_base_ids_without_prepending() -> None:
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=None)
     agent_manager.get_row = MagicMock(return_value=None)
     agent_manager.default_mcp_servers = MagicMock(return_value=[])
@@ -417,6 +423,7 @@ async def test_dashboard_request_attaches_knowledge_base_ids_without_prepending(
 @pytest.mark.asyncio
 async def test_resolve_turn_mcp_servers_raises_when_prepare_fails() -> None:
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=["bad__1"])
     agent_manager.prepare_chat_mcp = AsyncMock(return_value=["bad__1"])
     agent_manager.default_mcp_servers = MagicMock(return_value=[])
@@ -455,6 +462,7 @@ async def test_resolve_turn_mcp_servers_names_connectors_that_need_authorization
         }
     ]
     agent_manager = MagicMock()
+    agent_manager.ensure_expert_runtime = AsyncMock()
     agent_manager.merge_turn_mcp_servers = MagicMock(return_value=["notion__1", "ok"])
     agent_manager.prepare_chat_mcp = AsyncMock(return_value=["notion__1"])
     agent_manager.default_mcp_servers = MagicMock(return_value=[])

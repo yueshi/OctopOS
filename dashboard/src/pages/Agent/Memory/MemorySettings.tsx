@@ -109,8 +109,8 @@ export default function MemorySettings({
   agentId,
   savedDefaults,
   globalDefaultsEntry,
-  children,
   onSaved,
+  children,
 }: Props) {
   const { t } = useTranslation();
   const loadFailedMessage = t("memory.settings.loadFailed", "记忆设置加载失败");

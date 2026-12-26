@@ -1,3 +1,4 @@
+import type { TurnOutcome } from "../../../api/modules/octopThreads";
 /**
  * Module-level chat store that survives React component unmount/remount cycles.
  *
@@ -14,7 +15,10 @@ import type { TokenUsage } from "../../../api/types";
 import { octopThreadsApi } from "../../../api/modules/octopThreads";
 import { buildDashboardChatWsUrl } from "../../../api/modules/wsChat";
 import { rewritePeerSpeakerId } from "../../../utils/remoteExpert";
-import { generateId } from "../../../utils/messageParser";
+import {
+  generateId,
+  extractStreamToolResults,
+} from "../../../utils/messageParser";
 import {
   parseDecisionNotice,
   type ChatAttachment,
@@ -30,11 +34,10 @@ import {
   type UsageChunk,
 } from "../../../utils/parseHarnessChunk";
 import { isChatStreamError } from "../../../utils/chatStreamError";
-import { parseToolExecutionFeedback } from "../../../utils/toolMediaBlocks";
 import { buildUserMessageContent } from "../utils/chatAttachments";
 import { localDirectoryForTurn } from "../localExecution";
 import { hasPendingHitl } from "../utils/pendingHitl";
-import { isPlaceholderToolName, preferToolName } from "./toolDisplayNames";
+import { applyToolEvent } from "./toolMessages";
 import { sealPriorStreamingAssistants as sealPriorStreamingAssistantsMessages } from "./sealPriorStreamingAssistants";
 import {
   findSpeakerTextToContinue,
@@ -49,10 +52,8 @@ import {
   normalizeHitlRequest,
   parseActionArgs,
 } from "../../../api/types/hitl";
-import {
-  isPausedAskTool,
-  promoteAskUserToolMessage,
-} from "../utils/pendingHitl";
+import { isPausedAskTool } from "../utils/pendingHitl";
+import { trackLocalTurn } from "./completedLocalTurn";
 import { frameBelongsToThread } from "./frameThread";
 import { inFlightTail, preferLocalTranscript } from "../utils/mergeHistoryTail";
 import { clipThreadTitle } from "../utils/threadTitle";
@@ -350,6 +351,7 @@ export type StreamEventKind =
 export interface StreamEvent {
   kind: StreamEventKind;
   sessionId: string;
+  cancelled?: boolean;
   /** ``streamEnd`` only: the local transcript may be missing streamed text. */
   incomplete?: boolean;
 }
@@ -427,6 +429,7 @@ export type SessionEventKind =
   | "sessionRenamed"
   | "turnSettled";
 export interface SessionEvent {
+  lastTurn?: TurnOutcome;
   kind: SessionEventKind;
   sessionId: string;
   /** Owning agent, when the event comes from a server push. */
@@ -516,6 +519,7 @@ function buildSnapshot(state: SessionStreamState): SessionSnapshot {
     historyHydrated: state.historyHydrated,
     pendingPlanPath: state.pendingPlanPath ?? null,
     liveSpeakers: [...state.liveSpeakers].sort(),
+    lastTurn: state.lastTurn,
     activeTurnId: state.activeTurnId ?? null,
   };
 }
@@ -704,7 +708,7 @@ function beginStream(state: SessionStreamState, sessionId: string): void {
 function emitStreamEnd(
   state: SessionStreamState,
   sessionId: string,
-  opts?: { deferIncomplete?: boolean },
+  opts?: { deferIncomplete?: boolean; cancelled?: boolean },
 ): void {
   const incomplete = !opts?.deferIncomplete && state.streamIncomplete;
   if (!opts?.deferIncomplete) state.streamIncomplete = false;
@@ -716,6 +720,7 @@ function emitStreamEnd(
   emitStreamEvent({
     kind: "streamEnd",
     sessionId,
+    ...(opts?.cancelled ? { cancelled: true } : {}),
     ...(incomplete ? { incomplete: true } : {}),
   });
 }
@@ -975,6 +980,28 @@ export function isHistoryReadCurrent(
   epoch: number,
 ): boolean {
   return sessionStates.get(sessionId)?.historyEpoch === epoch;
+}
+
+/** Apply history only while idle. The following setHistoryPage publishes the snapshot. */
+export function hydrateTurn(
+  sessionId: string,
+  result: TurnOutcome | null | undefined,
+  turnActive: boolean,
+) {
+  const state = getOrCreate(sessionId);
+  if (
+    state.isStreaming ||
+    (state.activeTurnId && state.activeTurnId !== result?.id)
+  )
+    return;
+  // A process exit can leave a stored running phase without a live stream.
+  // Never start a graph from a history read or assume that it succeeded.
+  state.lastTurn =
+    !turnActive &&
+    result?.status === "running" &&
+    result.phase !== "waiting_approval"
+      ? { ...result, phase: "unconfirmed", can_resume: false }
+      : result;
 }
 
 /** Get a read-only snapshot of the session state (referentially stable). */
@@ -1289,7 +1316,7 @@ export function cancelStream(
   if (target?.threadId) settled.add(target.threadId);
   for (const id of settled) {
     if (!id || id === "__empty__") continue;
-    emitStreamEvent({ kind: "streamEnd", sessionId: id });
+    emitStreamEvent({ kind: "streamEnd", sessionId: id, cancelled: true });
     emitSessionEvent({ kind: "turnSettled", sessionId: id });
   }
   if (!state) return;
@@ -1714,7 +1741,7 @@ function handleHarnessChunk(
     case "tool_result":
       // Keep the speaker live across the tool→next-token gap.
       markSpeakerLive(state, speaker);
-      closeToolCall(state, chunk.messages, sessionId, speaker);
+      closeToolCalls(state, chunk.messages, sessionId, speaker);
       break;
     case "done":
       if (!chunk.team_wrapup) {
@@ -2450,79 +2477,38 @@ function unregisterToolCallKeys(
   }
 }
 
-function extractToolCallIdFromResult(messages: unknown[]): string | undefined {
-  for (const raw of messages) {
-    if (!raw || typeof raw !== "object") continue;
-    const obj = raw as Record<string, unknown>;
-    const tid = obj.tool_call_id ?? obj.toolCallId;
-    if (typeof tid === "string" && tid.trim()) return tid.trim();
-  }
-  return undefined;
-}
-
 function upsertToolCall(
   state: SessionStreamState,
   chunk: ToolCallChunk,
   sessionId?: string,
   speaker?: string,
 ): void {
-  const id = chunk.id?.trim() || undefined;
-  const indexKey = toolIndexKey(chunk.index);
-  const callId = id ?? indexKey;
-  const existingMsgId = resolveToolMessageId(state, chunk, speaker);
-  if (existingMsgId) {
-    const idx = state.messages.findIndex((m) => m.id === existingMsgId);
-    if (idx >= 0) {
-      const m = state.messages[idx];
-      const prevArgs = m.toolData?.arguments ?? "";
-      const nextArgs = prevArgs + (chunk.args ?? "");
-      const nextName = preferToolName(chunk.name, m.toolData?.name);
-      const nextDisplay = isPlaceholderToolName(chunk.name)
-        ? m.toolData?.displayName
-        : chunk.display_name || m.toolData?.displayName;
-      const nextCallId =
-        m.toolData?.callId?.startsWith("idx-") && id
-          ? id
-          : m.toolData?.callId ?? callId;
-      state.messages = [
-        ...state.messages.slice(0, idx),
-        promoteAskUserToolMessage({
-          ...m,
-          speakerAgentId: speaker ?? m.speakerAgentId,
-          toolData: {
-            ...(m.toolData ?? {}),
-            name: nextName,
-            displayName: nextDisplay,
-            callId: nextCallId,
-            arguments: nextArgs,
-          },
-        }),
-        ...state.messages.slice(idx + 1),
-      ];
-      registerToolCallKeys(state, existingMsgId, chunk, speaker);
-    }
-    return;
-  }
-  sealPriorStreamingAssistants(state, speaker);
-  const msgId = generateId();
-  registerToolCallKeys(state, msgId, chunk, speaker);
-  state.messages = [
-    ...state.messages,
-    promoteAskUserToolMessage({
-      id: msgId,
-      role: "assistant",
-      content: "",
-      toolData: {
+  const callId = chunk.id?.trim() || toolIndexKey(chunk.index);
+  const draft = state.messages.slice();
+  const next = applyToolEvent(
+    draft,
+    {
+      kind: "delta",
+      data: {
         name: chunk.name,
         displayName: chunk.display_name,
         callId,
         arguments: chunk.args ?? "",
       },
-      status: "streaming",
-      timestamp: Date.now(),
-      speakerAgentId: speaker,
-    }),
-  ];
+    },
+    {
+      speaker,
+      hostId: sessionHostAgentId(state, sessionId),
+      teamRoom: state.isTeamRoom,
+      messageId: resolveToolMessageId(state, chunk, speaker),
+    },
+  );
+  if (!next) return;
+  const started = draft.length > state.messages.length;
+  registerToolCallKeys(state, next.id, chunk, speaker);
+  state.messages = draft;
+  if (!started) return;
+  sealPriorStreamingAssistants(state, speaker);
   emitToolEvent({
     kind: "toolStart",
     sessionId: sessionId ?? "",
@@ -2531,175 +2517,37 @@ function upsertToolCall(
   });
 }
 
-/** Close the tool bubble that matches ``tool_call_id`` in the result, or the
- *  most recently opened streaming tool bubble as a fallback. */
-function extractToolResultOutput(messages: unknown[]): string {
-  const mediaTypes = new Set(["image", "file", "audio", "video"]);
-  for (const raw of messages) {
-    if (!raw || typeof raw !== "object") continue;
-    const obj = raw as Record<string, unknown>;
-    const content = obj.content;
-
-    if (Array.isArray(content)) {
-      const hasMedia = content.some(
-        (part) =>
-          part &&
-          typeof part === "object" &&
-          mediaTypes.has(String((part as Record<string, unknown>).type || "")),
-      );
-      if (hasMedia) {
-        return JSON.stringify(content);
-      }
-      const textParts: string[] = [];
-      for (const part of content) {
-        if (
-          part &&
-          typeof part === "object" &&
-          typeof (part as Record<string, unknown>).text === "string"
-        ) {
-          textParts.push(String((part as Record<string, unknown>).text));
-        }
-      }
-      if (textParts.length > 0) {
-        return textParts.join("\n");
-      }
-      // Non-text structured blocks (rare) — keep JSON for UI parsers.
-      if (content.length > 0) {
-        return JSON.stringify(content);
-      }
-      continue;
-    }
-
-    // Already-parsed JSON object (e.g. octop_ui envelope) — must not drop.
-    if (content && typeof content === "object") {
-      return JSON.stringify(content);
-    }
-
-    if (typeof content === "string" && content) {
-      return content;
-    }
-
-    // Some runtimes put the payload on ``output`` / ``artifact`` instead.
-    for (const key of ["output", "artifact", "result"] as const) {
-      const v = obj[key];
-      if (typeof v === "string" && v) return v;
-      if (v && typeof v === "object") return JSON.stringify(v);
-    }
-  }
-  return "";
-}
-
-/** First non-null ToolMessage ``artifact`` in a tool_result frame, if any. */
-function extractToolResultArtifact(messages: unknown[]): unknown {
-  for (const raw of messages) {
-    if (!raw || typeof raw !== "object") continue;
-    const artifact = (raw as Record<string, unknown>).artifact;
-    if (artifact !== undefined && artifact !== null) return artifact;
-  }
-  return undefined;
-}
-
-function closeToolCall(
+function closeToolCalls(
   state: SessionStreamState,
   messages: unknown[],
   sessionId?: string,
   speaker?: string,
 ): void {
-  const toolCallId = extractToolCallIdFromResult(messages);
-  let toolIdx = -1;
-
-  if (toolCallId) {
-    const mapped =
-      state.toolCallIdIndex[speakerToolKey(speaker, toolCallId)] ??
-      state.toolCallIdIndex[toolCallId];
-    if (mapped) {
-      toolIdx = state.messages.findIndex((m) => m.id === mapped);
-    }
-    if (toolIdx < 0) {
-      for (let i = state.messages.length - 1; i >= 0; i--) {
-        const m = state.messages[i];
-        if (
-          m.role === "assistant" &&
-          m.toolData?.callId === toolCallId &&
-          (m.status === "streaming" || m.toolData.output === undefined) &&
-          sameStreamingSpeaker(
-            m.speakerAgentId,
-            speaker,
-            sessionHostAgentId(state, sessionId),
-            Boolean(state.isTeamRoom),
-          )
-        ) {
-          toolIdx = i;
-          break;
-        }
-      }
-    }
+  const context = {
+    speaker,
+    hostId: sessionHostAgentId(state, sessionId),
+    teamRoom: state.isTeamRoom,
+  };
+  const draft = state.messages.slice();
+  const closed: ChatMessage[] = [];
+  for (const result of extractStreamToolResults(messages)) {
+    const next = applyToolEvent(draft, result, context);
+    if (next) closed.push(next);
   }
-
-  if (toolIdx < 0) {
-    for (let i = state.messages.length - 1; i >= 0; i--) {
-      const m = state.messages[i];
-      if (
-        m.role === "assistant" &&
-        m.toolData &&
-        m.status === "streaming" &&
-        sameStreamingSpeaker(
-          m.speakerAgentId,
-          speaker,
-          sessionHostAgentId(state, sessionId),
-          Boolean(state.isTeamRoom),
-        )
-      ) {
-        toolIdx = i;
-        break;
-      }
+  if (!closed.length) return;
+  state.messages = draft;
+  for (const target of closed) {
+    unregisterToolCallKeys(state, target.id);
+    if (target.toolData?.name === "ask_agent") {
+      sealPriorStreamingAssistants(state, speaker);
     }
+    emitToolEvent({
+      kind: "toolDone",
+      sessionId: sessionId ?? "",
+      toolName: target.toolData?.name ?? "",
+      toolId: target.toolData?.callId ?? "",
+    });
   }
-  if (toolIdx < 0) return;
-  const target = state.messages[toolIdx];
-  const output = extractToolResultOutput(messages);
-  const artifact = extractToolResultArtifact(messages);
-  const explicitToolError = messages.some(
-    (raw) =>
-      raw !== null &&
-      typeof raw === "object" &&
-      (raw as Record<string, unknown>).status === "error",
-  );
-  const feedback = parseToolExecutionFeedback(output);
-  const isToolError = explicitToolError || feedback?.isError === true;
-  const errorCode = feedback?.code || (isToolError ? "tool_error" : undefined);
-  state.messages = [
-    ...state.messages.slice(0, toolIdx),
-    {
-      ...target,
-      status: isToolError ? "error" : "done",
-      errorInfo: isToolError
-        ? {
-            message: feedback?.message || output,
-            code: errorCode,
-            source: "tool_result",
-            retryable: feedback?.retryable,
-          }
-        : undefined,
-      toolData: {
-        ...(target.toolData ?? {}),
-        output,
-        errorCode,
-        ...(artifact != null ? { artifact } : {}),
-      },
-    },
-    ...state.messages.slice(toolIdx + 1),
-  ];
-  unregisterToolCallKeys(state, target.id);
-  if ((target.toolData?.name || "") === "ask_agent") {
-    sealPriorStreamingAssistants(state, speaker);
-  }
-  emitToolEvent({
-    kind: "toolDone",
-    sessionId: sessionId ?? "",
-    toolName: target.toolData?.name ?? "",
-    toolId: target.toolData?.callId ?? "",
-  });
 }
 
 /**
@@ -3116,7 +2964,7 @@ export async function attachThread(
   state.abortController = controller;
 
   let finished = false;
-  const finish = (mode: "all" | "host" = "all") => {
+  const finish = (mode: "all" | "host" = "all", cancelled = false) => {
     if (finished) return;
     finished = true;
     clearStreamingFlags(state);
@@ -3136,6 +2984,7 @@ export async function attachThread(
     notify(state);
     emitStreamEnd(state, sessionId, {
       deferIncomplete: mode === "host",
+      ...(cancelled ? { cancelled: true } : {}),
     });
     onStreamEnd?.();
   };
@@ -3159,7 +3008,7 @@ export async function attachThread(
       } catch {
         // ignore
       }
-      finish();
+      finish("all", true);
     };
     controller.signal.addEventListener("abort", onAbort, { once: true });
 
@@ -3392,7 +3241,7 @@ async function sendTurnWebSocket(
   text: string,
   messageContent: string | Array<Record<string, unknown>>,
   controller: AbortController,
-  finish: (mode?: "all" | "host") => void,
+  finish: (mode?: "all" | "host", cancelled?: boolean) => void,
   modelRef?: string | null,
   threadId?: string | null,
   mcpServers?: string[] | null,
@@ -3406,6 +3255,7 @@ async function sendTurnWebSocket(
   replyVia?: "im" | "web",
   clientMessageId?: string | null,
   sessionMode?: string | null,
+  resumeId?: string,
 ): Promise<boolean> {
   const state = getOrCreate(sessionId);
   const resolvedThreadId = (threadId || sessionId).trim();
@@ -3437,6 +3287,13 @@ async function sendTurnWebSocket(
     liveSockets.set(sessionId, live);
 
     let settled = false;
+    const localTurn =
+      clientMessageId &&
+      !state.isTeamRoom &&
+      !text.trimStart().startsWith("/") &&
+      (text.trim() || Array.isArray(messageContent))
+        ? trackLocalTurn(resolvedThreadId, clientMessageId)
+        : null;
     let sawTurnStarted = false;
     const settle = (ok: boolean) => {
       if (settled) return;
@@ -3456,7 +3313,7 @@ async function sendTurnWebSocket(
       } catch {
         // ignore
       }
-      finish();
+      finish("all", true);
       settle(true);
     };
     controller.signal.addEventListener("abort", onAbort, { once: true });
@@ -3465,6 +3322,16 @@ async function sendTurnWebSocket(
       if (liveSockets.get(sessionId)?.ws !== ws) return;
       openedForTurn = true;
       startSocketPing(live);
+      if (resumeId) {
+        ws.send(
+          JSON.stringify({
+            type: "resume_turn",
+            thread_id: resolvedThreadId,
+            expected_turn_id: resumeId,
+          }),
+        );
+        return;
+      }
       const payload: Record<string, unknown> = {
         type: "user_turn",
         text: typeof messageContent === "string" ? messageContent : text,
@@ -3519,6 +3386,15 @@ async function sendTurnWebSocket(
         ) {
           live.awaitingTurnStart = false;
         }
+        if (frameType === "resume.rejected") {
+          if (state.lastTurn)
+            state.lastTurn = { ...state.lastTurn, can_resume: false };
+          live.listenOnly = true;
+          finish();
+          settle(true);
+          return;
+        }
+        localTurn?.observe(data as unknown as Record<string, unknown>);
         if (frameType === "turn.started" || frameType === "turn.resumed") {
           sawTurnStarted = true;
         }
@@ -3589,6 +3465,17 @@ async function sendTurnWebSocket(
               } else {
                 finish("all");
                 closeLiveSocket(sessionId, { intentional: true });
+                if (
+                  !live.userCancelled &&
+                  !controller.signal.aborted &&
+                  !state.isTeamRoom
+                ) {
+                  localTurn?.finish(
+                    data as unknown as Record<string, unknown>,
+                    sessionId,
+                    state.messages,
+                  );
+                }
               }
             }
             settle(true);
@@ -3736,7 +3623,7 @@ async function sendTurnWebSocket(
 
 export async function sendTurn(
   sessionId: string,
-  text: string,
+  input: string | { resumeTurnId: string },
   agentId: string,
   sessionKey: string,
   attachments?: ChatAttachment[],
@@ -3755,6 +3642,16 @@ export async function sendTurn(
   sessionMode?: string | null,
 ): Promise<void> {
   const state = getOrCreate(sessionId);
+  const resumeId = typeof input === "string" ? undefined : input.resumeTurnId;
+  const text = typeof input === "string" ? input : "";
+  if (
+    resumeId &&
+    (state.isStreaming ||
+      state.lastTurn?.id !== resumeId ||
+      !state.lastTurn.can_resume)
+  )
+    return;
+  if (!resumeId) state.lastTurn = null;
   rememberRoomAgent(state, agentId);
 
   if (sessionId === "__pending__" || threadId === "__pending__") {
@@ -3824,7 +3721,7 @@ export async function sendTurn(
   const messageContent = buildUserMessageContent(text, attachments);
 
   let finished = false;
-  const finish = (mode: "all" | "host" = "all") => {
+  const finish = (mode: "all" | "host" = "all", cancelled = false) => {
     if (finished) return;
     finished = true;
     clearStreamingFlags(state);
@@ -3842,6 +3739,7 @@ export async function sendTurn(
     notify(state);
     emitStreamEnd(state, sessionId, {
       deferIncomplete: mode === "host",
+      ...(cancelled ? { cancelled: true } : {}),
     });
     onStreamEnd?.();
   };
@@ -3867,6 +3765,7 @@ export async function sendTurn(
     replyVia,
     clientMessageId,
     sessionMode,
+    resumeId,
   );
   if (!wsOk) {
     state.messages = [
@@ -4365,6 +4264,43 @@ function applySteerProtocolFrame(
   sessionId?: string,
 ): boolean {
   const type = String(data.type || "");
+  // Some sockets close at the error frame before turn.ended arrives.
+  // Preserve the outcome and still let the normal error renderer run.
+  if (
+    (type === "turn.ended" || type === "error") &&
+    data.last_turn &&
+    typeof data.last_turn === "object"
+  ) {
+    const result = data.last_turn as TurnOutcome;
+    if (state.activeTurnId && state.activeTurnId !== result.id) return true;
+    state.lastTurn = result;
+    if (sessionId && result.status !== "running")
+      emitSessionEvent({ kind: "turnSettled", sessionId, lastTurn: result });
+  }
+  if (type === "model.retry" || type === "turn.retrying") {
+    if (
+      data.turn_id &&
+      state.activeTurnId &&
+      data.turn_id !== state.activeTurnId
+    )
+      return true;
+    if (type === "turn.retrying")
+      state.lastTurn = data as unknown as TurnOutcome;
+    if (type === "model.retry" || data.phase === "waiting") {
+      state.messages = state.messages.filter(
+        (m) =>
+          !(
+            m.id === state.streamId &&
+            m.role === "assistant" &&
+            m.status === "streaming"
+          ),
+      );
+      state.streamMsg = "";
+      state.streamId = "";
+      state.streamBlockType = "";
+    }
+    return true;
+  }
   if (type === "turn.busy") {
     const messageId = String(data.message_id || "").trim();
     if (messageId) {
@@ -4388,6 +4324,7 @@ function applySteerProtocolFrame(
   if (type === "turn.started" || type === "turn.resumed") {
     const turnId = String(data.turn_id || "").trim();
     if (type === "turn.started" && turnId) {
+      state.lastTurn = null;
       const previous = (state.activeTurnId || "").trim();
       const foreignStream = state.messages.some(
         (message) =>
@@ -4570,6 +4507,7 @@ function applySteerProtocolFrame(
         {
           id: messageId,
           role: "user",
+          steer: true,
           content,
           attachments,
           status: "done",

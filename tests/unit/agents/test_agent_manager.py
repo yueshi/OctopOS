@@ -912,7 +912,13 @@ def test_memory_extract_budget_reaches_actual_extractor(tmp_path: Path) -> None:
         extractor = CandidateExtractor(
             llm=runtime._llm_client, max_tokens=service._runtime._extraction_cfg()["max_tokens"]
         )
-        result = extractor._call_with_retry(prompt="test", session_id="test", raw_event_ids=set())
+        result = extractor._call_with_retry(
+            prompt="test",
+            chars=len("test"),
+            depth=0,
+            session_id="test",
+            raw_event_ids=set(),
+        )
         assert result.failure_reason is None
         assert model.bind.call_args.kwargs["max_tokens"] == 1024
         assert model.bind.call_args.kwargs["timeout"] == 45
@@ -1315,6 +1321,35 @@ def test_build_harness_config_keeps_memory_after_bootstrap(
     assert cfg.memory is None
 
 
+def test_build_harness_config_passes_turn_clock_when_supported(
+    manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.agents import manager as module
+
+    monkeypatch.setattr(
+        manager,
+        "_config",
+        OctopConfig(default_timezone="America/New_York", inject_current_time=False),
+    )
+    # Exercise the host contract even with a pre-clock Harness installed.
+    original = module.HarnessAgentConfig
+    supported = module._HARNESS_AGENT_CONFIG_FIELDS
+    received = []
+
+    def capture(**kwargs: Any) -> Any:
+        received.append(kwargs.get("inject_current_time"))
+        if "inject_current_time" not in supported:
+            kwargs.pop("inject_current_time", None)
+        return original(**kwargs)
+
+    monkeypatch.setattr(module, "HarnessAgentConfig", capture)
+    for fields in (supported | {"inject_current_time"}, supported - {"inject_current_time"}):
+        monkeypatch.setattr(module, "_HARNESS_AGENT_CONFIG_FIELDS", fields)
+        cfg = manager._build_harness_config(_row(agent_id="AGT001"))
+        assert cfg.default_timezone == "America/New_York"
+    assert received == [False, None]
+
+
 def test_build_harness_config_language_follows_owner_locale(manager: AgentManager) -> None:
     from dataclasses import replace
 
@@ -1446,6 +1481,110 @@ def test_apply_pending_bootstrap_graph_refresh_recompiles_graph(manager: AgentMa
 
 def test_is_bootstrapped_returns_false_when_agent_not_running(manager: AgentManager) -> None:
     assert manager.is_bootstrapped("NOPE") is False
+
+
+def test_is_bootstrapped_reads_marker_when_harness_is_cold(
+    manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id = "cold-marker"
+    manager._repos.agent_repo.create(agent_id=agent_id, user_id=None, name="cold")
+    seen = {"exists": False}
+    monkeypatch.setattr(manager, "workspace_for_agent", lambda _agent_id: object())
+
+    def _marker(workspace: object, **_kwargs: object) -> bool:
+        return seen["exists"]
+
+    monkeypatch.setattr(
+        "octop_harness.middleware.bootstrap.bootstrap_marker_exists",
+        _marker,
+    )
+    assert manager.is_bootstrapped(agent_id) is False
+    seen["exists"] = True
+    assert manager.is_bootstrapped(agent_id) is True
+
+
+@pytest.mark.asyncio
+async def test_push_host_seed_skips_runtime_files(manager: AgentManager) -> None:
+    agent_id = "push-1"
+    manager._repos.agent_repo.create(agent_id=agent_id, user_id=None, name="push")
+    host = manager.resolve_workspace_dir(agent_id)
+    (host / "SOUL.md").write_text("# published", encoding="utf-8")
+    (host / "memory.sqlite").write_bytes(b"db")
+    (host / "sessions").mkdir()
+    (host / "sessions" / "a.jsonl").write_text("x", encoding="utf-8")
+    uploaded: list[tuple[str, bytes]] = []
+
+    class _Workspace:
+        async def aupload_many(self, pairs: list[tuple[str, bytes]]) -> None:
+            uploaded.extend(pairs)
+
+    row = manager.get_row(agent_id)
+    assert row is not None
+    await manager._push_host_seed_into_live(row, SimpleNamespace(workspace=_Workspace()))
+    names = [name for name, _body in uploaded]
+    assert names == ["SOUL.md"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_seeds_remote_template_and_pushes_published_snapshot(
+    manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager._repos.agent_repo.create(
+        agent_id="remote-template",
+        user_id=None,
+        name="remote-template",
+        template_name="my-expert",
+        config_json=json.dumps({"expert_runtime_pending": True}),
+    )
+    manager._repos.agent_repo.create(
+        agent_id="remote-published",
+        user_id=None,
+        name="remote-published",
+        published_expert_id="pub-1",
+        config_json=json.dumps({"expert_runtime_pending": True}),
+    )
+
+    async def _start(self: AgentManager, row: AgentRow, *, init_workspace: bool = True) -> Any:
+        return SimpleNamespace()
+
+    seeded: list[str] = []
+    pushed: list[str] = []
+
+    async def _seed(self: AgentManager, row: AgentRow, template_name: str) -> None:
+        seeded.append(template_name)
+
+    async def _push(self: AgentManager, row: AgentRow, agent: Any) -> None:
+        pushed.append(row.agent_id)
+
+    monkeypatch.setattr(AgentManager, "_start_agent", _start)
+    monkeypatch.setattr(
+        AgentManager, "_authorized_backend_spec_for_row", lambda self, row, **_kw: {}
+    )
+    monkeypatch.setattr(AgentManager, "_spec_is_ephemeral_remote", lambda self, _spec: True)
+    monkeypatch.setattr(AgentManager, "_seed_expert_template", _seed)
+    monkeypatch.setattr(AgentManager, "_push_host_seed_into_live", _push)
+
+    await manager.ensure_expert_runtime("remote-template")
+    await manager.ensure_expert_runtime("remote-published")
+
+    assert seeded == ["my-expert"]
+    assert pushed == ["remote-published"]
+
+
+def test_is_loaded_follows_the_live_harness_handle(manager: AgentManager) -> None:
+    manager._repos.agent_repo.create(agent_id="cold-loaded", user_id=None, name="cold")
+    assert manager.is_loaded("cold-loaded") is False
+    harness_manager = MagicMock()
+    harness_manager.get_agent.return_value = MagicMock(agent=MagicMock())
+    manager._harness_manager = harness_manager
+    assert manager.is_loaded("cold-loaded") is True
+    manager._harness_manager = SimpleNamespace()
+    assert manager.is_loaded("cold-loaded") is False
+
+
+def test_sync_skills_disabled_is_noop_when_agent_is_cold(manager: AgentManager) -> None:
+    manager._repos.agent_repo.create(agent_id="cold-skills", user_id=None, name="cold")
+    manager.sync_skills_disabled("cold-skills", {"pdf"})
 
 
 def test_is_bootstrapped_does_not_cache_an_incomplete_marker(manager: AgentManager) -> None:
@@ -2912,6 +3051,7 @@ async def test_templated_agent_keeps_expert_soul_on_reload(
             config=dict(_MEMORY_OFF),
         ),
     )
+    await manager.ensure_expert_runtime(row.agent_id)
     agent = manager.get_agent(row.agent_id)
     soul_text = agent.workspace.read_text("SOUL.md") or ""
     assert expected_soul.strip() in soul_text.strip()
@@ -3886,6 +4026,7 @@ def test_hitl_resume_context_restores_weixin_session(manager: AgentManager) -> N
     # tool gate does not block the tool that was approved.
     assert context["source"] == f"dashboard/{user_id + 1}"
 
+
 @pytest.mark.asyncio
 async def test_schedule_workspace_archive_coalesces_overlapping_calls() -> None:
     import threading as _threading
@@ -4019,11 +4160,8 @@ async def test_delete_destroys_named_e2b_compat_sandbox_only_for_persistent_agen
     destroyed: bool,
 ) -> None:
     """Only persistent agent-scoped e2b_compat sandboxes are destroyed on expert delete."""
-    from octop.infra.backend import e2b_compat_deps, e2b_compat_sandbox
+    from octop_harness.backends import e2b_compat_sandbox
 
-    monkeypatch.setattr(
-        e2b_compat_deps, "ensure_e2b_compat_deps", lambda allow_install=True: "ready"
-    )
     user_id = manager._repos.user_repo.create(username="bob", password_hash="x", role="admin")
     manager._repos.storage_backend_repo.create(
         name="e2b-custom",
@@ -4061,10 +4199,108 @@ async def test_delete_destroys_named_e2b_compat_sandbox_only_for_persistent_agen
 
     assert bool(created and created[0].get("destroyed")) is destroyed
     if destroyed:
+        assert "api_url" not in created[0]
+        assert "api_key" not in created[0]
         assert created[0]["octop_agent"] == agent_id
         assert created[0]["octop_scope"] == "agent"
         assert created[0]["octop_backend"] == "e2b-custom"
         assert created[0]["reuse_only"] is True
+
+
+@pytest.mark.asyncio
+async def test_delete_destroys_only_agent_scoped_routes_in_composite_e2b_compat(
+    manager: AgentManager,
+    monkeypatch: Any,
+) -> None:
+    """Composite backends destroy every agent-scoped persistent sandbox and keep user-scoped ones."""
+    from octop_harness.backends import e2b_compat_sandbox
+
+    user_id = manager._repos.user_repo.create(username="dana", password_hash="x", role="admin")
+    manager._repos.storage_backend_repo.create(
+        name="e2b-agent-route",
+        kind="e2b_compat",
+        bucket="tpl-agent",
+        config_json=json.dumps({"lifecycle": "persistent", "sandbox_scope": "agent"}),
+    )
+    manager._repos.storage_backend_repo.create(
+        name="e2b-user-route",
+        kind="e2b_compat",
+        bucket="tpl-user",
+        config_json=json.dumps({"lifecycle": "persistent", "sandbox_scope": "user"}),
+    )
+    agent_id = "AGT_E2B_COMP"
+    manager._repos.agent_repo.create(
+        agent_id=agent_id,
+        user_id=user_id,
+        name="e2b-comp",
+        config_json=json.dumps(
+            {
+                "backend": {
+                    "type": "composite",
+                    "default": {"type": "filesystem", "virtual_mode": True},
+                    "routes": {
+                        "/agent-box": {"type": "named", "name": "e2b-agent-route"},
+                        "/user-box": {"type": "named", "name": "e2b-user-route"},
+                    },
+                }
+            }
+        ),
+    )
+    created: list[dict[str, Any]] = []
+
+    class _FakeSandbox:
+        def __init__(self, **kwargs: Any) -> None:
+            created.append(kwargs)
+
+        def destroy(self) -> None:
+            created[-1]["destroyed"] = True
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(e2b_compat_sandbox, "E2BCompatSandbox", _FakeSandbox)
+    harness_manager = MagicMock()
+    harness_manager.aremove_agent = AsyncMock()
+    manager._harness_manager = harness_manager
+
+    await manager.delete(agent_id)
+
+    assert len(created) == 1
+    assert created[0]["octop_backend"] == "e2b-agent-route"
+    assert created[0]["octop_scope"] == "agent"
+    assert created[0]["octop_agent"] == agent_id
+    assert created[0]["reuse_only"] is True
+    assert created[0]["destroyed"] is True
+
+
+def test_e2b_compat_spec_strips_connection_fields_and_binds_owner(manager: AgentManager) -> None:
+    row = _row(agent_id="e2b-agent")
+    spec = {
+        "type": "e2b_compat",
+        "template": "base",
+        "lifecycle": "persistent",
+        "octop_user": "another-user",
+        "octop_agent": "another-agent",
+        "api_url": "https://untrusted.example",
+        "api_key": "untrusted",
+        "domain": "untrusted.example",
+        "headers": {"X-Untrusted": "1"},
+        "lock_dsn": "postgresql://untrusted",
+    }
+    assert manager._prepare_e2b_compat_backend(spec, row) == {
+        "type": "e2b_compat",
+        "lifecycle": "persistent",
+        "template": "base",
+        "octop_scope": "agent",
+        "octop_user": "1",
+        "octop_agent": "e2b-agent",
+    }
+    ephemeral = {**spec, "lifecycle": "ephemeral"}
+    assert manager._prepare_e2b_compat_backend(ephemeral, row) == {
+        "type": "e2b_compat",
+        "lifecycle": "ephemeral",
+        "template": "base",
+    }
 
 
 def test_build_harness_config_reuses_e2b_compat_backend_instance(
@@ -4073,12 +4309,8 @@ def test_build_harness_config_reuses_e2b_compat_backend_instance(
 ) -> None:
     """Starting an expert reuses ws.backend so e2b_compat does not spawn two sandboxes."""
     from deepagents.backends.protocol import LsResult, ReadResult, WriteResult
+    from octop_harness.backends import e2b_compat_sandbox
 
-    from octop.infra.backend import e2b_compat_deps, e2b_compat_sandbox
-
-    monkeypatch.setattr(
-        e2b_compat_deps, "ensure_e2b_compat_deps", lambda allow_install=True: "ready"
-    )
     instantiated: list[dict[str, Any]] = []
 
     class _FakeLiveSandbox:
@@ -4181,3 +4413,133 @@ async def test_authorized_backend_spec_and_start_enforce_allowed_backend_types(
     updated = manager._repos.agent_repo.get("AGT_OMITTED")
     assert updated is not None
     assert updated.last_state == "failed"
+
+
+def test_prepare_stream_request_stamps_observability_identity(manager: AgentManager) -> None:
+    """Langfuse traces get readable username / expert_name / channel fields (#3654)."""
+    user_id = manager._repos.user_repo.create(
+        username="zhangsan",
+        role="user",
+        display_name="张三",
+    )
+    manager._repos.agent_repo.create(
+        agent_id="AGT_OBS",
+        user_id=user_id,
+        name="AI助手-研发",
+    )
+    req = manager._prepare_stream_request(
+        "AGT_OBS",
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "thread_id": "t-obs",
+            "user": str(user_id),
+            "source": "wecom/wwid-42",
+            "agent_id": "AGT_OBS",
+        },
+    )
+    metadata = req["metadata"]
+    assert metadata["username"] == "zhangsan"
+    assert metadata["user_display_name"] == "张三"
+    assert metadata["expert_name"] == "AI助手-研发"
+    assert metadata["channel"] == "wecom"
+
+
+def test_prepare_stream_request_observability_fallbacks(manager: AgentManager) -> None:
+    """Caller metadata wins; missing display name stays empty; unknown users stay empty."""
+    user_id = manager._repos.user_repo.create(username="lisi", role="user")
+    manager._repos.agent_repo.create(agent_id="AGT_OBS2", user_id=user_id, name="bot")
+    req = manager._prepare_stream_request(
+        "AGT_OBS2",
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "thread_id": "t-obs2",
+            "user": str(user_id),
+            "source": "dashboard",
+        },
+    )
+    metadata = req["metadata"]
+    assert metadata["username"] == "lisi"
+    assert metadata["user_display_name"] == ""
+    assert metadata["expert_name"] == "bot"
+    assert metadata["channel"] == "dashboard"
+
+    # Unknown user id -> empty identity fields, expert/channel still stamped.
+    anon = manager._prepare_stream_request(
+        "AGT_OBS2",
+        {"messages": [], "thread_id": "t2", "user": "404", "source": "feishu/g-1"},
+    )
+    assert anon["metadata"]["username"] == ""
+    assert anon["metadata"]["user_display_name"] == ""
+    assert anon["metadata"]["expert_name"] == "bot"
+    assert anon["metadata"]["channel"] == "feishu"
+
+    # Source without a "/" (cron / channel_type only) -> channel is the whole source.
+    flat = manager._prepare_stream_request(
+        "AGT_OBS2",
+        {"messages": [], "thread_id": "t3", "user": str(user_id), "source": "wecom"},
+    )
+    assert flat["metadata"]["channel"] == "wecom"
+
+
+def test_prepare_stream_request_observability_skips_db_when_supplied(
+    manager: AgentManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Present metadata fields skip their identity DB lookups entirely."""
+    user_id = manager._repos.user_repo.create(username="zhangsan", role="user")
+    manager._repos.agent_repo.create(agent_id="AGT_OBS3", user_id=user_id, name="bot")
+
+    user_calls = {"count": 0}
+    original_user_get = manager._repos.user_repo.get
+
+    def counting_user_get(uid: int) -> Any:
+        user_calls["count"] += 1
+        return original_user_get(uid)
+
+    row_calls = {"count": 0}
+    original_row_get = manager.get_row
+
+    def counting_row_get(agent_id: str) -> Any:
+        row_calls["count"] += 1
+        return original_row_get(agent_id)
+
+    monkeypatch.setattr(manager._repos.user_repo, "get", counting_user_get)
+    monkeypatch.setattr(manager, "get_row", counting_row_get)
+
+    req = manager._prepare_stream_request(
+        "AGT_OBS3",
+        {
+            "messages": [],
+            "thread_id": "t-skip",
+            "user": str(user_id),
+            "source": "wecom/wwid-1",
+            "agent_id": "AGT_OBS3",
+            "metadata": {
+                "username": "custom-user",
+                "user_display_name": "Custom User",
+                "expert_name": "custom-expert",
+                "channel": "wecom",
+            },
+        },
+    )
+    assert req["metadata"]["username"] == "custom-user"
+    assert req["metadata"]["expert_name"] == "custom-expert"
+    assert user_calls["count"] == 0
+    assert row_calls["count"] == 0
+
+    # Without caller metadata, each missing identity field costs one lookup,
+    # and repeated turns reuse the same derived values (no growth).
+    derived = manager._prepare_stream_request(
+        "AGT_OBS3",
+        {
+            "messages": [],
+            "thread_id": "t-derive",
+            "user": str(user_id),
+            "source": "wecom/wwid-1",
+            "agent_id": "AGT_OBS3",
+        },
+    )
+    assert derived["metadata"]["username"] == "zhangsan"
+    assert derived["metadata"]["expert_name"] == "bot"
+    assert row_calls["count"] == 1
+    assert user_calls["count"] == 1

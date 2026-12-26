@@ -85,30 +85,30 @@ def test_apply_is_idempotent(tmp_path: Path) -> None:
 
 
 def test_core_version_above_split_runs_its_sql(tmp_path: Path, monkeypatch) -> None:
-    """A future upstream 030 must run its file, not a fork version branch.
+    """A future upstream 033 must run its file, not a fork version branch.
 
-    Fork 025-053 live in the ``octopos`` namespace; a leftover ``version ==``
+    Fork 025-055 live in the ``octopos`` namespace; a leftover ``version ==``
     branch in the core loop would execute fork helpers for upstream's next
     migration and advance the watermark without applying its SQL.
     """
     db = _fresh(tmp_path)
-    probe = tmp_path / "030_collision_probe.sql"
+    probe = tmp_path / "033_collision_probe.sql"
     probe.write_text(
         "CREATE TABLE collision_probe (id INTEGER PRIMARY KEY);\n"
-        "UPDATE _schema_version SET version = 30;\n",
+        "UPDATE _schema_version SET version = 33;\n",
         encoding="utf-8",
     )
     original = migrate._discover
     monkeypatch.setattr(
         migrate,
         "_discover",
-        lambda dialect: [*original(dialect), (30, probe)],
+        lambda dialect: [*original(dialect), (33, probe)],
     )
 
     run_migrations(db)
 
     assert _has_table(db, "collision_probe")
-    assert _core_version(db) == 30
+    assert _core_version(db) == 33
     assert current_version(db) == 55
 
 

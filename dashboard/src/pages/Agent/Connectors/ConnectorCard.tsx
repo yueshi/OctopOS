@@ -1,5 +1,4 @@
 import { memo } from "react";
-import { Button } from "antd";
 import { CheckCircle2, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -20,6 +19,7 @@ import {
   OctopCardId,
   OctopCardName,
   OctopCardNameRow,
+  OctopCardOutlineBtn,
   OctopCardState,
   OctopCardTitleBlock,
 } from "../../../components/OctopCard";
@@ -45,14 +45,17 @@ export const ConnectorCard = memo(function ConnectorCard({
   const accent = connectorAccent(entry);
   const disabled = entry.phase !== "available";
   const isConnected = connectedCount > 0;
+  // CalDAV is a protocol template. The catalog card only adds instances;
+  // a saved URL and username are edited on that specific connector.
+  const isTemplate = entry.kind === "caldav";
   const openTarget = () => {
-    if (disabled) return;
+    if (disabled || isTemplate) return;
     onConfigure(entry, isConnected ? connectedInstance : null);
   };
 
   return (
     <OctopCard
-      clickable={!disabled}
+      clickable={!disabled && !isTemplate}
       style={
         {
           opacity: disabled ? 0.62 : 1,
@@ -60,9 +63,9 @@ export const ConnectorCard = memo(function ConnectorCard({
           "--connector-accent": accent,
         } as React.CSSProperties
       }
-      onClick={openTarget}
-      role="button"
-      tabIndex={disabled ? -1 : 0}
+      onClick={disabled || isTemplate ? undefined : openTarget}
+      role={disabled || isTemplate ? undefined : "button"}
+      tabIndex={disabled || isTemplate ? -1 : 0}
       onKeyDown={(e) => e.key === "Enter" && openTarget()}
     >
       <OctopCardHeader>
@@ -76,7 +79,7 @@ export const ConnectorCard = memo(function ConnectorCard({
               {t(`connectors.category.${entry.category}`, entry.category)}
             </OctopCardFlag>
             {isConnected ? (
-              <OctopCardState>
+              <OctopCardState tone="success">
                 <CheckCircle2 size={12} aria-hidden />
                 {t("connectors.configuredBadge", "已连接")}
                 {connectedCount > 1 ? ` (${connectedCount})` : ""}
@@ -107,27 +110,26 @@ export const ConnectorCard = memo(function ConnectorCard({
         <OctopCardFooterStart>
           {!disabled ? (
             <OctopCardHint>
-              {isConnected && connectedInstance
+              {isTemplate
+                ? t("connectors.addInstanceHint", "添加实例")
+                : isConnected && connectedInstance
                 ? t("common.edit", "编辑")
                 : t("connectors.clickToConnect", "点击连接")}
             </OctopCardHint>
           ) : null}
         </OctopCardFooterStart>
-        {isConnected && connectedInstance ? (
+        {(isTemplate && !disabled) || (isConnected && connectedInstance) ? (
           <OctopCardFooterRight>
-            <Button
-              type="link"
-              size="small"
-              icon={<Plus size={12} aria-hidden />}
-              style={{ padding: 0, height: "auto" }}
+            <OctopCardOutlineBtn
               onClick={(e) => {
                 e.stopPropagation();
                 onConfigure(entry, null);
               }}
               onKeyDown={(e) => e.stopPropagation()}
             >
+              <Plus size={13} aria-hidden />
               {t("common.add", "添加")}
-            </Button>
+            </OctopCardOutlineBtn>
           </OctopCardFooterRight>
         ) : null}
       </OctopCardFooter>

@@ -31,6 +31,11 @@ from octop_harness.plugins import (
     unload_plugin,
 )
 
+from octop.infra.agents.plugins.apps import (
+    PluginAppDef,
+    parse_plugin_apps,
+    plugin_app_to_dict,
+)
 from octop.infra.agents.plugins.installation import (
     MAX_ARCHIVE_BYTES,
     MAX_EXTRACTED_BYTES,
@@ -38,6 +43,7 @@ from octop.infra.agents.plugins.installation import (
     install_dependencies,
 )
 from octop.infra.agents.plugins.legacy_imports import ensure_legacy_harness_agent_alias
+from octop.infra.agents.plugins.seed import BUILTIN_INFRA_PLUGIN_IDS
 from octop.infra.db.repos.control_files import ControlFileRepo
 from octop.infra.db.repos.settings import SettingsRepo
 from octop.infra.errors import ErrorCode, OctopError, corrupt_config_error
@@ -527,7 +533,8 @@ class PluginManager:
     def plugins_dir(self) -> Path:
         return self._plugins_dir
 
-    def global_enabled_map(self) -> dict[str, bool]:
+    def _stored_enabled_map(self) -> dict[str, bool]:
+        """Flags exactly as persisted: shared settings when attached, else ``config.json``."""
         settings = self._plugin_settings
         if settings is not None:
             raw = settings.get(PLUGINS_ENABLED)
@@ -540,6 +547,15 @@ class PluginManager:
                     return {str(key): bool(value) for key, value in data.items()}
             return {}
         return _read_global_plugins(self._config_path)
+
+    def global_enabled_map(self) -> dict[str, bool]:
+        flags = self._stored_enabled_map()
+        # Built-in infra plugins are opt-in. Settings written before such a
+        # plugin shipped have no entry for it, and a missing entry reads as
+        # enabled everywhere else, so default it to off here.
+        for plugin_id in BUILTIN_INFRA_PLUGIN_IDS:
+            flags.setdefault(plugin_id, False)
+        return flags
 
     def attach_control_plane(self, files: ControlFileRepo, settings: SettingsRepo) -> None:
         """Use the shared file table as the plugin source of truth."""
@@ -577,7 +593,7 @@ class PluginManager:
         if settings is None:
             _write_global_plugin_enabled(self._config_path, plugin_id, enabled)
             return
-        current = self.global_enabled_map()
+        current = self._stored_enabled_map()
         current[plugin_id] = bool(enabled)
         settings.set(PLUGINS_ENABLED, json.dumps(current, sort_keys=True))
 
@@ -644,8 +660,12 @@ class PluginManager:
         )
         self._bump_plugin_revision()
 
+    def persist_plugin_tree(self, plugin_id: str) -> None:
+        """Persist an installed plugin directory into the cluster control plane if enabled."""
+        self._persist_plugin_tree(plugin_id)
+
     def seed_bundled(self) -> list[str]:
-        """Upgrade already-installed bundled plugins when catalog versions are newer."""
+        """Seed built-in infra plugins and upgrade installed bundled copies."""
         from octop.infra.agents.plugins.bundled import default_bundled_plugins_root
         from octop.infra.agents.plugins.seed import seed_bundled_plugins
 
@@ -915,6 +935,7 @@ class PluginManager:
                 continue
             loaded = PluginRegistry().get(manifest.id)
             ui_meta = parse_plugin_ui_meta(plugin_dir)
+            apps_meta = [plugin_app_to_dict(a) for a in parse_plugin_apps(plugin_dir, manifest.id)]
             if loaded is not None:
                 tools_meta = [
                     {
@@ -959,6 +980,7 @@ class PluginManager:
                     "registration_error": self._channel_registration_error(manifest.id),
                     "enabled": enabled_map.get(manifest.id, True),
                     "ui": ui_meta,
+                    "apps": apps_meta,
                     "tools": tools_meta,
                     "skills": skill_names,
                     "hooks": hook_count,
@@ -966,6 +988,29 @@ class PluginManager:
                 },
             )
         return out
+
+    def list_enabled_apps(self) -> list[PluginAppDef]:
+        """Return all valid frontend apps declared by globally enabled plugins."""
+        self._ensure_plugin_cache()
+        enabled_map = self.global_enabled_map()
+        out: list[PluginAppDef] = []
+        for plugin_dir in discover_plugin_dirs(self._plugins_dir):
+            try:
+                manifest = PluginManifest.load(plugin_dir / "plugin.yaml")
+            except Exception:
+                continue
+            if enabled_map.get(manifest.id, True) is False:
+                continue
+            out.extend(parse_plugin_apps(plugin_dir, manifest.id))
+        out.sort(key=lambda a: (a.order, a.plugin_id, a.app_id))
+        return out
+
+    def get_enabled_app(self, plugin_id: str, app_id: str) -> PluginAppDef | None:
+        """Return one enabled plugin app by ``(plugin_id, app_id)``, or ``None``."""
+        for app in self.list_enabled_apps():
+            if app.plugin_id == plugin_id and app.app_id == app_id:
+                return app
+        return None
 
     def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, Any]:
         """Toggle global plugin enablement in ``config.json`` and load/unload registry."""
@@ -1313,6 +1358,9 @@ class PluginManager:
         if self._control_files is not None:
             self._control_files.delete_owner(ControlFileRepo.PLUGIN, plugin_id)
             self._bump_plugin_revision()
+        if plugin_id in BUILTIN_INFRA_PLUGIN_IDS:
+            # The next boot seeds it again; it must come back switched off.
+            self._set_enabled_flag(plugin_id, False)
 
     def plugin_skill_names(self, plugin_id: str) -> set[str]:
         """Return skill directory names registered by one loaded plugin."""

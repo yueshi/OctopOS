@@ -226,9 +226,8 @@ def _render_authorize_page(req: AuthorizeRequest, *, nonce: str) -> str:
         "code_challenge_method": "S256",
         "resource": req.resource,
     }
-    return (
-        _AUTHORIZE_PAGE.replace("__NONCE__", nonce)
-        .replace("__OAUTH_REQUEST__", _json_for_script(data))
+    return _AUTHORIZE_PAGE.replace("__NONCE__", nonce).replace(
+        "__OAUTH_REQUEST__", _json_for_script(data)
     )
 
 
