@@ -28,7 +28,7 @@ describe("sidebarNav", () => {
     const apps = buildNavSections(adminUser, { mobileEnabled: true })
       .flatMap((section) => section.items)
       .find((item) => item.key === "apps");
-    expect(apps?.path).toBe("/apps/all");
+    expect(apps?.path).toBe("/miniapps/all");
   });
 
   it("places grouped keys only under sections with groupKey", () => {
@@ -97,7 +97,7 @@ describe("sidebarNav", () => {
 
     expect(items.map(({ key, path }) => [key, path])).toEqual([
       ["chat", "/chat"],
-      ["apps", "/apps/all"],
+      ["apps", "/miniapps/all"],
       ["personalization", "/personalization/memory"],
       ["external-events", "/external-events"],
     ]);

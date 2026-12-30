@@ -123,7 +123,7 @@ export function AppPermissionCard({ data }: ToolRenderProps) {
 
   const manageCollaborators = useCallback(() => {
     if (!info.app_id) return;
-    navigate(`/apps/${encodeURIComponent(info.app_id)}?share=1`);
+    navigate(`/miniapps/${encodeURIComponent(info.app_id)}?share=1`);
   }, [info.app_id, navigate]);
 
   const requestAccess = useCallback(async () => {

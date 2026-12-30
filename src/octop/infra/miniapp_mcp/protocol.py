@@ -283,7 +283,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "name": "miniapp_apps_link",
         "description": (
             "Create a one-time passwordless login link that signs the current "
-            "OctopOS user in and opens the MiniApp list page (/apps/all). Use this "
+            "OctopOS user in and opens the MiniApp list page (/miniapps/all). Use this "
             "when the user wants to browse all their MiniApps in the dashboard. The "
             "link is single-use and short-lived (default 600s, max 3600s); it grants "
             "a full OctopOS session for that user — never share it."

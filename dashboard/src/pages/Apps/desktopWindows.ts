@@ -89,7 +89,8 @@ export const EXTERNAL_PROTOCOL = /^https?:\/\//i;
 
 /** Console pages that boot the full dashboard SPA (not `/p/*` public apps). */
 const CONSOLE_ROUTE_PREFIXES = [
-  "/apps",
+  "/miniapps",
+  "/apps", // PluginApp pages still boot the console SPA
   "/chat",
   "/agents",
   "/experts",
@@ -116,7 +117,7 @@ const CONSOLE_ROUTE_PREFIXES = [
  * True when *url* points at this dashboard's own console SPA.
  *
  * Loading it inside a desktop web window starts a second full console —
- * its own React tree, polls and (on `/apps/desktop`) its own restored
+ * its own React tree, polls and (on `/miniapps/desktop`) its own restored
  * windows — which is the most expensive thing a window can host. Public
  * MiniApp links (`/p/*`) and API pages are intentionally not flagged.
  */

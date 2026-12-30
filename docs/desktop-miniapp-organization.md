@@ -2,7 +2,7 @@
 
 > 快照：2026-11-17，分支 `feature/miniapp-capabilities`。
 >
-> 范围：Agent 桌面（`/apps/desktop`）上的用户 MiniApp 与平台系统应用。工作台看板、公开链接、聊天侧栏不在本文范围内，只在边界处提及。
+> 范围：Agent 桌面（`/miniapps/desktop`）上的用户 MiniApp 与平台系统应用。工作台看板、公开链接、聊天侧栏不在本文范围内，只在边界处提及。
 
 ---
 

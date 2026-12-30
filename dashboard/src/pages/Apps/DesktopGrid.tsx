@@ -1270,7 +1270,7 @@ export default function DesktopGrid({
       path:
         frame.deep_link ||
         (frame.app_id
-          ? `/apps/${encodeURIComponent(frame.app_id)}`
+          ? `/miniapps/${encodeURIComponent(frame.app_id)}`
           : undefined),
       dedupeKey: `access:${frame.request_id}`,
     });
@@ -1301,7 +1301,7 @@ export default function DesktopGrid({
             title: tr("apps.desktop.accessRequestTitle", "Access request"),
             body: `${request.requester_username} → ${appName}`,
             path: request.app_id
-              ? `/apps/${encodeURIComponent(request.app_id)}`
+              ? `/miniapps/${encodeURIComponent(request.app_id)}`
               : undefined,
             dedupeKey: `access:${request.request_id}`,
           });
@@ -2805,7 +2805,7 @@ export default function DesktopGrid({
       </div>
       <div className={styles.desktopMenuBar}>
         <span className={styles.desktopMenuBrand}>
-          {t("apps.title", "Workbench")}
+          {t("apps.title", "MiniApps")}
         </span>
         {spaces.length > 0 && (
           <div className={styles.desktopSpaces} data-testid="desktop-switcher">

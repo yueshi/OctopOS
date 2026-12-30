@@ -2,7 +2,7 @@
 
 Status: 设计提案（P0 + 独立 HTML 窗口已实现，2026-11-16）
 Date: 2026-11-16
-Scope: Agent OS 桌面（`/apps?view=desktop`，`dashboard/src/pages/Apps/`）
+Scope: Agent OS 桌面（`/miniapps/desktop`，`dashboard/src/pages/Apps/`）
 相关文档：`docs/agent-os-roadmap.md`、`docs/miniapp-overview.md`、`docs/agent-backend-file-io.md`
 
 > 本文里的「桌面」指工作台里的 Agent OS 桌面视图（专家桌面、窗口、Dock）。
@@ -655,7 +655,7 @@ preview token 是只读、单专家、单目录、10 分钟的能力凭据，泄
   显示休眠占位，点击/置顶/从 Dock 激活时唤醒并挤掉最久未用的窗口。
   预算只影响 iframe 类窗口；聊天窗口不计入。该状态是渲染期派生值，不持久化。
 - **控制台自嵌套保护**：在同源窗口里打开 Octop 控制台本身会再跑一整套 SPA
-  （`/apps/desktop` 还会恢复第二套桌面窗口）。浏览器/external 窗口默认显示
+  （`/miniapps/desktop` 还会恢复第二套桌面窗口）。浏览器/external 窗口默认显示
   资源提示，用户可显式「仍在此窗口加载」；API 路径（`/api/*`）不拦截。
 - **iframe 本身的成本**：每个 MiniApp 窗口是 wrapper + app 两层 iframe，网页窗口
   是一层完整文档；HTML 页面里的复杂图表/动画也会持续占用 CPU。隐藏窗口卸载后

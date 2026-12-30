@@ -275,7 +275,7 @@ dry-run 导入
 ### 4.5 Agent 协作层（P2）
 
 - **应用即交付物**：`goal_deliverables.artifact_type` 增加 `app`，`artifact_ref=app_id`；
-  数字员工自报，团队 host 汇总 roster 成员的应用；看板卡片可跳转 `/apps/{id}`。
+  数字员工自报，团队 host 汇总 roster 成员的应用；看板卡片可跳转 `/miniapps/{id}`。
 - **专家自带应用壳**：
   - 专家目录新增 `app_templates/<name>/{schema.json, app.html}`（**不含 data.csv**）；
   - 发布快照允许打包 `app_templates/`，安装后 seed 到工作区；
@@ -370,7 +370,7 @@ P2 覆盖 Case 6/7/8；P3 覆盖后置项。
 
 | 项目 | 状态 | 说明 |
 |---|---|---|
-| 应用即交付物 | ✅ | `goal_deliverables.artifact_type="app"`；团队校验 roster 成员/数字员工自有应用；看板交付物可跳转 `/apps/{id}` |
+| 应用即交付物 | ✅ | `goal_deliverables.artifact_type="app"`；团队校验 roster 成员/数字员工自有应用；看板交付物可跳转 `/miniapps/{id}` |
 | 专家自带应用壳 | ✅ | `app_templates/<name>/{schema.json,app.html}` 随专家发布/安装；`GET /apps/templates`、`POST /apps/from-template`、`app_create_from_template`；工作台「从模板创建」 |
 | 自动写入来源 | ✅ | agent 写入标记 `source=agent`；`row_meta.source` 暴露，表格视图显示来源列 |
 | 助手引用 | ✅ 引用 / 🟡 模型选择 | 助手查询返回 `row_meta`，提示词要求引用 `row_id`；前端显示引用并切换到数据 tab；敏感列对助手脱敏；模型选择未做 |

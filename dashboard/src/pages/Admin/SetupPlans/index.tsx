@@ -407,7 +407,7 @@ export default function AdminSetupPlansPage() {
                   size="small"
                   onClick={() =>
                     navigate(
-                      `/apps/${encodeURIComponent(detail.app_id as string)}`,
+                      `/miniapps/${encodeURIComponent(detail.app_id as string)}`,
                     )
                   }
                 >

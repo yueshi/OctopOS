@@ -33,7 +33,7 @@ function serverRow(
     kind: "approval",
     title: "Server approval",
     body: "",
-    path: "/apps/app1",
+    path: "/miniapps/app1",
     dedupe_key: "access:req1",
     read: false,
     created_at: 100,

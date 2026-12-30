@@ -301,7 +301,7 @@ class AppTaskRunner:
                 kind="app_task",
                 title=tr(f"{key}.title", locale),
                 body=tr(f"{key}.body", locale),
-                path=f"/apps/{task.app_id}?tab=tasks",
+                path=f"/miniapps/{task.app_id}?tab=tasks",
                 dedupe_key=f"app_task:{task.task_id}",
             )
         except Exception:  # noqa: BLE001 - notification failure must not affect the task

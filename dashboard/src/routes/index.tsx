@@ -58,6 +58,21 @@ function RedirectPreserveSearch({ to, hash }: { to: string; hash?: string }) {
   );
 }
 
+/** Legacy `/apps/...` MiniApp URL → `/miniapps/...`, keeping search and hash. */
+export function LegacyMiniappRedirect() {
+  const location = useLocation();
+  return (
+    <Navigate
+      to={{
+        pathname: `/miniapps${location.pathname.slice("/apps".length)}`,
+        search: location.search,
+        hash: location.hash,
+      }}
+      replace
+    />
+  );
+}
+
 export interface RouteConfig {
   path: string;
   element: React.ReactNode;
@@ -67,7 +82,7 @@ export interface RouteConfig {
 
 export const pathToKey: Record<string, string> = {
   "/chat": "chat",
-  "/apps": "apps",
+  "/miniapps": "apps",
   // Common
   "/experts": "experts",
   "/tasks": "tasks",
@@ -123,7 +138,8 @@ export const pathToKey: Record<string, string> = {
  * Pages that should fill the entire content area without padding/scroll wrapper.
  */
 export const FULLSCREEN_PATHS = new Set([
-  "/apps",
+  "/apps", // PluginApp routes; MiniApp fullscreen comes from "/miniapps"
+  "/miniapps",
   "/workbench",
   "/workbench/terminal",
   "/workbench/browser",
@@ -147,7 +163,7 @@ export const MOBILE_FULLSCREEN_PATHS = new Set<string>([]);
 
 /** Standalone board presentation: hide the dashboard shell in this tab. */
 export function isBoardPresentPath(pathname: string): boolean {
-  return /^\/apps\/boards\/[^/]+\/view\/?$/.test(pathname);
+  return /^\/miniapps\/boards\/[^/]+\/view\/?$/.test(pathname);
 }
 
 export function isWorkbenchPath(pathname: string): boolean {
@@ -177,7 +193,7 @@ export function resolveSelectedKey(pathname: string): string {
     }
   }
   if (pathname.startsWith("/chat/")) return "chat";
-  if (pathname.startsWith("/apps/")) return "apps";
+  if (pathname.startsWith("/miniapps/")) return "apps";
   if (pathname.startsWith("/teams/")) return "experts";
   if (pathname.endsWith("/board") && pathname.startsWith("/agents/"))
     return "experts";
@@ -194,12 +210,12 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/chat/:agentId/:threadId", element: null, useWrapper: true },
 
   // Common
-  { path: "/apps", element: <AppsPage /> },
-  { path: "/apps/all", element: <AppsPage /> },
-  { path: "/apps/desktop", element: <AppsPage /> },
-  { path: "/apps/boards/:boardId", element: <AppsPage /> },
-  { path: "/apps/boards/:boardId/view", element: <BoardViewPage /> },
-  { path: "/apps/:appId", element: <AppDetailPage /> },
+  { path: "/miniapps", element: <AppsPage /> },
+  { path: "/miniapps/all", element: <AppsPage /> },
+  { path: "/miniapps/desktop", element: <AppsPage /> },
+  { path: "/miniapps/boards/:boardId", element: <AppsPage /> },
+  { path: "/miniapps/boards/:boardId/view", element: <BoardViewPage /> },
+  { path: "/miniapps/:appId", element: <AppDetailPage /> },
   { path: "/experts", element: <ExpertsPage /> },
   { path: "/teams/:teamId/board", element: <TeamBoardPage /> },
   // A digital employee's board is the same page; the host is just an agent.
@@ -364,6 +380,14 @@ export const routeConfigs: RouteConfig[] = [
   },
   { path: "/sessions", element: <Navigate to="/chat" replace /> },
   { path: "/cron-jobs", element: <Navigate to="/tasks" replace /> },
+  // Legacy MiniApp URLs (bookmarks, stored notifications, SSO redirects).
+  // Two-segment `/apps/:pluginId/:appId` stays PluginApp, so no `/apps/*` catch-all.
+  { path: "/apps", element: <LegacyMiniappRedirect /> },
+  { path: "/apps/all", element: <LegacyMiniappRedirect /> },
+  { path: "/apps/desktop", element: <LegacyMiniappRedirect /> },
+  { path: "/apps/boards/:boardId", element: <LegacyMiniappRedirect /> },
+  { path: "/apps/boards/:boardId/view", element: <LegacyMiniappRedirect /> },
+  { path: "/apps/:appId", element: <LegacyMiniappRedirect /> },
 
   // Misc
   { path: "/pwa-debug", element: <PwaDebugPage /> },

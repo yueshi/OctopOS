@@ -133,14 +133,14 @@ function savedBoard(items: BoardItem[], version = 2): BoardDetail {
   };
 }
 
-function renderPage(initialEntry = "/apps/boards/board_1") {
+function renderPage(initialEntry = "/miniapps/boards/board_1") {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
-        <Route path="/apps" element={<AppsPage />} />
-        <Route path="/apps/all" element={<AppsPage />} />
-        <Route path="/apps/desktop" element={<AppsPage />} />
-        <Route path="/apps/boards/:boardId" element={<AppsPage />} />
+        <Route path="/miniapps" element={<AppsPage />} />
+        <Route path="/miniapps/all" element={<AppsPage />} />
+        <Route path="/miniapps/desktop" element={<AppsPage />} />
+        <Route path="/miniapps/boards/:boardId" element={<AppsPage />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -166,7 +166,7 @@ beforeEach(() => {
 
 describe("workbench board", () => {
   it("lands on the board gallery and opens a board card", async () => {
-    renderPage("/apps");
+    renderPage("/miniapps");
 
     expect(await screen.findByTestId("board-gallery")).toBeInTheDocument();
     const cards = await screen.findAllByTestId("board-gallery-card");
@@ -184,7 +184,7 @@ describe("workbench board", () => {
   });
 
   it("opens the full MiniApp catalog from the gallery", async () => {
-    renderPage("/apps");
+    renderPage("/miniapps");
 
     await screen.findByTestId("board-gallery");
     fireEvent.click(screen.getByText("所有小程序"));
@@ -200,7 +200,7 @@ describe("workbench board", () => {
       board,
       { ...board, board_id: "board_2", name: "运营看板" },
     ]);
-    renderPage("/apps");
+    renderPage("/miniapps");
 
     expect(await screen.findAllByTestId("board-gallery-card")).toHaveLength(2);
     expect(screen.getByText("运营看板")).toBeInTheDocument();
@@ -211,14 +211,14 @@ describe("workbench board", () => {
     vi.mocked(boardsApi.get).mockResolvedValue(
       savedBoard([{ app_id: "app_1", x: 0, y: 0, w: 4, h: 4 }], 2),
     );
-    renderPage("/apps");
+    renderPage("/miniapps");
 
     expect(await screen.findByTitle("客户跟进台账")).toBeInTheDocument();
   });
 
   it("defaults to board mode even when desktop mode was stored", async () => {
     localStorage.setItem("octop:apps-view-mode:v1", "desktop");
-    renderPage("/apps");
+    renderPage("/miniapps");
 
     expect(await screen.findByTestId("board-gallery")).toBeInTheDocument();
     expect(screen.queryByTestId("desktop-root")).not.toBeInTheDocument();
@@ -242,7 +242,9 @@ describe("workbench board", () => {
 
   it("loads the selected board and lists every MiniApp", async () => {
     renderPage();
-    expect(await screen.findByText("工作台")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "小程序" }),
+    ).toBeInTheDocument();
     await screen.findByText(/看板上还没有小程序/);
     expect(boardsApi.get).toHaveBeenCalledWith("board_1");
     // The global view switcher stays available on a board; board actions live
@@ -263,7 +265,7 @@ describe("workbench board", () => {
   });
 
   it("switches to desktop mode and shows every MiniApp", async () => {
-    renderPage("/apps");
+    renderPage("/miniapps");
     expect(await screen.findByTestId("board-gallery")).toBeInTheDocument();
     await waitFor(() => expect(appsApi.list).toHaveBeenCalled());
 
@@ -558,7 +560,7 @@ describe("workbench board", () => {
     vi.mocked(boardsApi.setLayout).mockResolvedValue(migrated);
     vi.mocked(boardsApi.get).mockResolvedValue(migrated);
 
-    renderPage("/apps");
+    renderPage("/miniapps");
 
     await waitFor(() =>
       expect(boardsApi.create).toHaveBeenCalledWith({ name: "我的看板" }),
@@ -607,7 +609,7 @@ describe("workbench board", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "全屏展示" }));
     expect(window.open).toHaveBeenCalledWith(
-      "/apps/boards/board_1/view",
+      "/miniapps/boards/board_1/view",
       "_blank",
       "noopener,noreferrer",
     );

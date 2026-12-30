@@ -438,7 +438,7 @@ agent 级 `external_sharing_policy`（`agents` 表 JSON 列）：
 ### 6.1 四条路径
 
 1. **Dashboard 应用库**：`list_for_user` 返回 owned + collaborator + agent owner 可见；新增“我参与的”，列出 `participate` 成员的应用。
-2. **深链 `/apps/{app_id}`**：平台 JWT + 应用 ACL + 表可见性；无权限时展示权限卡片并发起 `app_access_requests`。
+2. **深链 `/miniapps/{app_id}`**：平台 JWT + 应用 ACL + 表可见性；无权限时展示权限卡片并发起 `app_access_requests`。
 3. **邀请 / 按用户名添加**：应用 owner 把平台用户加为成员；跨 owner / 外部参与者先过 host policy。
 4. **申请审批**：`view` / `participate` 只需 app owner（+ host 如需）；`edit_data` 及以上或需要 Agent 聊天，保留双 owner 流程。
 

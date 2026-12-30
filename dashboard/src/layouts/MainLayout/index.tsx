@@ -266,11 +266,11 @@ export default function MainLayout({
 
   if (
     hideSidebar &&
-    currentPath !== "/apps" &&
-    !currentPath.startsWith("/apps/")
+    currentPath !== "/miniapps" &&
+    !currentPath.startsWith("/miniapps/")
   ) {
     // Passwordless sessions stay inside the MiniApp workspace.
-    return <Navigate replace to="/apps/all" />;
+    return <Navigate replace to="/miniapps/all" />;
   }
 
   return (

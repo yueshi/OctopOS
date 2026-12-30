@@ -594,7 +594,7 @@ export function useDashboardPushToast(): void {
         notificationRef.current.destroy(noticeKey);
         const path =
           frame.deep_link ||
-          (frame.app_id ? `/apps/${encodeURIComponent(frame.app_id)}` : "");
+          (frame.app_id ? `/miniapps/${encodeURIComponent(frame.app_id)}` : "");
         if (path) navigateRef.current(path);
       },
     });

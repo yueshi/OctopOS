@@ -139,12 +139,12 @@ export default function JoinPage() {
         return;
       }
       if (getAuthToken()) {
-        navigate(`/apps/${encodeURIComponent(result.app_id)}`, {
+        navigate(`/miniapps/${encodeURIComponent(result.app_id)}`, {
           replace: true,
         });
       } else {
         // Enter guest mode: a fresh document re-evaluates the guest session.
-        window.location.replace(`/apps/${encodeURIComponent(result.app_id)}`);
+        window.location.replace(`/miniapps/${encodeURIComponent(result.app_id)}`);
       }
     } catch (err) {
       const code = parseApiError(err)?.code;
@@ -238,7 +238,7 @@ export default function JoinPage() {
           type="primary"
           style={{ marginTop: 16 }}
           onClick={() =>
-            pendingGuest ? window.location.replace("/my") : navigate("/apps")
+            pendingGuest ? window.location.replace("/my") : navigate("/miniapps")
           }
         >
           {pendingGuest ? t("join.goMy") : t("join.goApps")}

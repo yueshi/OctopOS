@@ -200,7 +200,7 @@ async def exchange_app_access(
         scope="app",
         app_id=row.app_id,
         user=_user_json(user, locale=user.locale),
-        redirect=f"/apps/{row.app_id}",
+        redirect=f"/miniapps/{row.app_id}",
         guest_token=guest.guest_token if guest is not None else None,
         refresh_token=guest.refresh_token if guest is not None else None,
         guest_expires_in=guest.guest_expires_in if guest is not None else None,
@@ -249,7 +249,7 @@ async def preview_apps_portal_link(
     summary="Exchange an apps portal link for a regular user session",
     description=(
         "Consumes the one-time code and returns a normal OctopOS access token so "
-        "the dashboard opens /apps/all with the user's full permissions. The code "
+        "the dashboard opens /miniapps/all with the user's full permissions. The code "
         "is single-use; a second exchange returns APP_ACCESS_LINK_INVALID."
     ),
 )

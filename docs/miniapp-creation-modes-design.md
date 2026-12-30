@@ -443,7 +443,7 @@ Dashboard ──► Octop API ──► Market Catalog（HTTPS，签名 JSON）
 - 切换模式不丢已上传文件和已填字段；
 - 快速模式字段表可直接改 `label/type/required`，对应 `app_alter_schema` 的能力；
 - 创建按钮防重复点击；
-- 创建成功跳转 `/apps/{id}`；
+- 创建成功跳转 `/miniapps/{id}`；
 - 失败展示后端错误码对应的中文文案。
 
 ---

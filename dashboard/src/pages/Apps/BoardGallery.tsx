@@ -203,7 +203,7 @@ export default function BoardGallery({
           {boards.map((board) => (
             <a
               key={board.board_id}
-              href={`/apps/boards/${encodeURIComponent(board.board_id)}`}
+              href={`/miniapps/boards/${encodeURIComponent(board.board_id)}`}
               className={styles.boardGalleryCard}
               data-testid="board-gallery-card"
               data-board-id={board.board_id}

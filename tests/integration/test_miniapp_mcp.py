@@ -173,7 +173,7 @@ async def test_miniapp_mcp_full_flow_over_oauth(
     assert created_body["isError"] is False, created_body
     app_id = created_body["structuredContent"]["app_id"]
     assert app_id.startswith("app_")
-    assert created_body["structuredContent"]["url"] == f"http://testserver/apps/{app_id}"
+    assert created_body["structuredContent"]["url"] == f"http://testserver/miniapps/{app_id}"
 
     html = (
         "<!doctype html><html><head><meta charset='utf-8'><title>Follow-ups</title></head>"
@@ -263,7 +263,7 @@ async def test_miniapp_mcp_full_flow_over_oauth(
     exchanged = exchange.json()
     assert exchanged["scope"] == "app"
     assert exchanged["app_id"] == app_id
-    assert exchanged["redirect"] == f"/apps/{app_id}"
+    assert exchanged["redirect"] == f"/miniapps/{app_id}"
     app_scoped = {"Authorization": f"Bearer {exchanged['access_token']}"}
     opened = await client.get(f"/api/apps/{app_id}", headers=app_scoped)
     assert opened.status_code == 200
@@ -317,7 +317,7 @@ async def test_miniapp_apps_link_signs_in_and_opens_app_list(
     result = issued.json()["result"]
     assert result["isError"] is False, issued.text
     link = result["structuredContent"]
-    assert link["redirect"] == "/apps/all"
+    assert link["redirect"] == "/miniapps/all"
     assert link["single_use"] is True
     assert "/login/app-access?code=" in link["url"]
     assert "target=apps" in link["url"]
@@ -334,7 +334,7 @@ async def test_miniapp_apps_link_signs_in_and_opens_app_list(
     assert exchange.status_code == 200, exchange.text
     exchanged = exchange.json()
     assert exchanged["scope"] == "apps"
-    assert exchanged["redirect"] == "/apps/all"
+    assert exchanged["redirect"] == "/miniapps/all"
     assert exchanged["user"]["username"] == "admin"
     session = {"Authorization": f"Bearer {exchanged['access_token']}"}
 

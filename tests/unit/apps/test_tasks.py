@@ -310,7 +310,7 @@ async def test_task_completion_notifies_the_actor(world: World) -> None:  # noqa
     rows = notification_repo.list_for_user(world.alice_id)
     assert len(rows) == 1
     assert rows[0].kind == "app_task"
-    assert rows[0].path == f"/apps/{row.app_id}?tab=tasks"  # type: ignore[attr-defined]
+    assert rows[0].path == f"/miniapps/{row.app_id}?tab=tasks"  # type: ignore[attr-defined]
     assert rows[0].dedupe_key == f"app_task:{task.task_id}"
     push.assert_awaited_once()
     assert push.await_args.args[0] == world.alice_id

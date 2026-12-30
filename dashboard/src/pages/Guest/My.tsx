@@ -106,7 +106,7 @@ export default function GuestMyPage() {
     try {
       const session = await appsApi.guestAppSession(app.app_id);
       setAppToken(app.app_id, session.access_token, session.expires_in);
-      navigate(`/apps/${encodeURIComponent(app.app_id)}`);
+      navigate(`/miniapps/${encodeURIComponent(app.app_id)}`);
     } catch (err) {
       message.error(apiErrorMessage(err, t("guest.openFailed"), t));
     } finally {

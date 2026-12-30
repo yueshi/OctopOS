@@ -374,7 +374,7 @@ Octop 能跑批、能推结果，但推出来的结论**没有落点、没有口
 
 - ❌ **没有简报/驾驶舱页面**。`dashboard/src/pages/` 只有 Admin / Agent / Apps / Chat / Control /
   Experts / Invite / KnowledgeBases / Login / PwaDebug / Settings / Setup / SkillPackages / Teams；
-  路由里最接近的是 `/apps/boards/:boardId`（MiniApp 看板）。
+  路由里最接近的是 `/miniapps/boards/:boardId`（MiniApp 看板）。
 - ✅ MiniApp 能做卡片式看板：绑定数据源 `light_app_services`
   （`allowed_tools` + `allowed_url_prefixes` + `cache_ttl_seconds`，
   `infra/db/repos/app_services.py:31-46`）、行级动作 `app_update_row` / `app_append_row`、

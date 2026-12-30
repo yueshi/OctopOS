@@ -248,7 +248,7 @@ miniapp_boards (
 
 - 工作台从“单个 localStorage Board”升级为“服务端 Board 列表 + 切换器”。
 - 12 列网格拖拽/缩放，使用 `react-grid-layout`（新增依赖）。
-- 路由：`/apps/boards/{board_id}`（带工作台外壳）、`/apps/boards/{board_id}/view`（全屏、无侧栏/顶栏，在新标签页打开）。
+- 路由：`/miniapps/boards/{board_id}`（带工作台外壳）、`/miniapps/boards/{board_id}/view`（全屏、无侧栏/顶栏，在新标签页打开）。
 - 每个 Board 有稳定 URL，多 Tab 可各开一个；服务端状态避免 localStorage 跨 Tab 互相覆盖。
 - 首次加载时把旧 `octop:apps-board:v1` 迁移为默认 Board。
 

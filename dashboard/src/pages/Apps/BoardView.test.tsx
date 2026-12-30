@@ -81,10 +81,10 @@ beforeEach(() => {
 describe("board presentation view", () => {
   it("renders the board name and its MiniApps read-only", async () => {
     render(
-      <MemoryRouter initialEntries={["/apps/boards/board_1/view"]}>
+      <MemoryRouter initialEntries={["/miniapps/boards/board_1/view"]}>
         <Routes>
           <Route
-            path="/apps/boards/:boardId/view"
+            path="/miniapps/boards/:boardId/view"
             element={<BoardViewPage />}
           />
         </Routes>
@@ -123,10 +123,10 @@ describe("board presentation view", () => {
 
     try {
       render(
-        <MemoryRouter initialEntries={["/apps/boards/board_1/view"]}>
+        <MemoryRouter initialEntries={["/miniapps/boards/board_1/view"]}>
           <Routes>
             <Route
-              path="/apps/boards/:boardId/view"
+              path="/miniapps/boards/:boardId/view"
               element={<BoardViewPage />}
             />
           </Routes>

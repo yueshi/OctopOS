@@ -379,7 +379,7 @@
     "APP_CONFLICT": "The row changed since you loaded it; refresh and retry."
   },
   "nav": {
-    "apps": "Apps",
+    "miniapps": "MiniApps",
     "tokens": "Terminal access",
     "chat": "Conversation",
     "common": "Common",
@@ -9890,8 +9890,8 @@
     }
   },
   "apps": {
-    "title": "Workbench",
-    "subtitle": "Small tools your experts build from chat — lists, trackers and dashboards backed by their own data",
+    "title": "MiniApps",
+    "subtitle": "MiniApps your experts build from chat — lists, trackers and dashboards backed by their own data, shareable with teammates",
     "system": {
       "usage": {
         "title": "Usage & budget",
@@ -10342,6 +10342,7 @@
       "extensionTimeout": "{{seconds}}s timeout",
       "connector": "Connector instance",
       "selectConnector": "Select a connector instance",
+      "customMcpHint": "Gateway and built-in MCP connectors are supported; custom MCP servers are not supported yet.",
       "publicHttp": "Public HTTP (built-in)",
       "publicHttpHint": "Leave the connector empty to use the built-in public HTTP source; URL prefixes are required.",
       "allowedTools": "Read-only tools",
@@ -10546,6 +10547,7 @@
     "sourcePathLabel": "Workspace file path",
     "sourcePathHint": "CSV, TSV, JSON or Excel inside the agent workspace",
     "sourceInstanceLabel": "Connector instance",
+    "sourceInstanceHint": "Gateway and built-in MCP connectors are supported; custom MCP servers are not supported yet.",
     "sourceToolLabel": "Tool",
     "sourceToolHint": "Only read-only tools are listed",
     "sourceToolsEmpty": "No tools available on this connector",

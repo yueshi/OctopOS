@@ -125,9 +125,9 @@ const detail: AppDetail = {
 function renderPage() {
   return render(
     <AntdApp>
-      <MemoryRouter initialEntries={["/apps/app_1"]}>
+      <MemoryRouter initialEntries={["/miniapps/app_1"]}>
         <Routes>
-          <Route path="/apps/:appId" element={<AppDetailPage />} />
+          <Route path="/miniapps/:appId" element={<AppDetailPage />} />
         </Routes>
       </MemoryRouter>
     </AntdApp>,
@@ -220,10 +220,10 @@ describe("app detail header actions", () => {
   it("returns to the all-MiniApps gallery from the back button", async () => {
     render(
       <AntdApp>
-        <MemoryRouter initialEntries={["/apps/app_1"]}>
+        <MemoryRouter initialEntries={["/miniapps/app_1"]}>
           <Routes>
-            <Route path="/apps/:appId" element={<AppDetailPage />} />
-            <Route path="/apps/all" element={<div>all-miniapps-gallery</div>} />
+            <Route path="/miniapps/:appId" element={<AppDetailPage />} />
+            <Route path="/miniapps/all" element={<div>all-miniapps-gallery</div>} />
           </Routes>
         </MemoryRouter>
       </AntdApp>,

@@ -8,7 +8,7 @@ import { ToolDetailsInline } from "./MessageBubble";
 
 vi.mock("react-router-dom", () => ({
   useNavigate: () => vi.fn(),
-  useLocation: () => ({ pathname: "/apps" }),
+  useLocation: () => ({ pathname: "/miniapps" }),
 }));
 
 const appCard = {

@@ -54,7 +54,7 @@ function renderAt(path: string) {
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/join" element={<JoinPage />} />
-        <Route path="/apps/:appId" element={<div>runtime-app</div>} />
+        <Route path="/miniapps/:appId" element={<div>runtime-app</div>} />
       </Routes>
     </MemoryRouter>,
   );

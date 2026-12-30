@@ -95,7 +95,7 @@ class MiniappMcpService:
         app_id = str(app_id or "").strip()
         if not app_id or not self._public_base_url:
             return None
-        return f"{self._public_base_url}/apps/{app_id}"
+        return f"{self._public_base_url}/miniapps/{app_id}"
 
     # ----- tool definitions ----------------------------------------------
 
@@ -286,7 +286,7 @@ class MiniappMcpService:
         )
 
     def _apps_link(self, user: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        """One-time login link that signs the current user in and opens /apps/all."""
+        """One-time login link that signs the current user in and opens /miniapps/all."""
         self._service()
         if not self._public_base_url:
             return {"error": "public_base_url is not configured on this OctopOS instance"}, True

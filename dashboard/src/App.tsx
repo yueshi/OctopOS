@@ -49,6 +49,7 @@ import {
   setAppToken,
 } from "./api";
 import { brandTokensFor } from "./styles/themePalettes";
+import { LegacyMiniappRedirect } from "./routes";
 import "./styles/theme-vars.css";
 import "./styles/layout.css";
 import "./styles/form-override.css";
@@ -351,7 +352,8 @@ function ThemedApp() {
               <Route path="/join" element={<JoinPage />} />
               <Route path="/invite" element={<InvitePage />} />
               <Route path="/my" element={<GuestMyPage />} />
-              <Route path="/apps/:appId" element={<GuestAppRoute />} />
+              <Route path="/miniapps/:appId" element={<GuestAppRoute />} />
+              <Route path="/apps/:appId" element={<LegacyMiniappRedirect />} />
               <Route path="*" element={<Navigate replace to="/my" />} />
             </Routes>
           ) : scopedAppId ? (
@@ -361,7 +363,7 @@ function ThemedApp() {
             <Routes key={location.pathname}>
               <Route path="/login/app-access" element={<AppAccessComplete />} />
               <Route
-                path="/apps/:appId"
+                path="/miniapps/:appId"
                 element={
                   <Suspense
                     fallback={
@@ -384,7 +386,7 @@ function ThemedApp() {
               />
               <Route
                 path="*"
-                element={<Navigate replace to={`/apps/${scopedAppId}`} />}
+                element={<Navigate replace to={`/miniapps/${scopedAppId}`} />}
               />
             </Routes>
           ) : (

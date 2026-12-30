@@ -1278,7 +1278,10 @@ export default function AppDetailPage({
     setSourceOpen(true);
     void connectorsApi
       .listInstances()
-      .then((data) => setSourceInstances(data))
+      // Custom MCP servers cannot back MiniApp data sources yet.
+      .then((data) =>
+        setSourceInstances(data.filter((item) => item.kind !== "custom-mcp")),
+      )
       .catch(() => setSourceInstances([]));
     if (existing?.kind === "external") {
       void loadSourceTools(String(existing.params.instance_id || ""));
@@ -1396,7 +1399,7 @@ export default function AppDetailPage({
     try {
       await appsApi.remove(appId);
       message.success(t("apps.deleteSuccess"));
-      navigate("/apps", { replace: true });
+      navigate("/miniapps", { replace: true });
     } catch (err) {
       message.error(apiErrorMessage(err, t("apps.deleteFailed"), t));
     }
@@ -1475,7 +1478,7 @@ export default function AppDetailPage({
           {t("apps.forbiddenUseCode")}
         </Button>
       )}
-      <Button onClick={() => navigate("/apps/all")}>{t("apps.back")}</Button>
+      <Button onClick={() => navigate("/miniapps/all")}>{t("apps.back")}</Button>
     </Space>
   );
 
@@ -1489,7 +1492,7 @@ export default function AppDetailPage({
         extra={
           <Button
             onClick={() =>
-              platform ? navigate("/apps") : window.location.replace("/my")
+              platform ? navigate("/miniapps") : window.location.replace("/my")
             }
           >
             {platform ? t("join.goApps") : t("join.goMy")}
@@ -1598,7 +1601,7 @@ export default function AppDetailPage({
     return (
       <PageShell title={t("apps.title")}>
         <Empty description={t("apps.notFound")} style={{ padding: "64px 0" }}>
-          <Button onClick={() => navigate("/apps/all")}>
+          <Button onClick={() => navigate("/miniapps/all")}>
             {t("apps.back")}
           </Button>
         </Empty>
@@ -1713,7 +1716,7 @@ export default function AppDetailPage({
             type="text"
             icon={<ArrowLeft size={18} />}
             aria-label={t("apps.back")}
-            onClick={() => navigate("/apps/all")}
+            onClick={() => navigate("/miniapps/all")}
           />
         </Tooltip>
       }
@@ -2184,7 +2187,10 @@ export default function AppDetailPage({
             </Form.Item>
           ) : (
             <>
-              <Form.Item label={t("apps.sourceInstanceLabel")}>
+              <Form.Item
+                label={t("apps.sourceInstanceLabel")}
+                extra={t("apps.sourceInstanceHint")}
+              >
                 <Select
                   value={sourceInstance || undefined}
                   onChange={(value) => {

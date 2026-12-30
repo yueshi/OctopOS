@@ -72,7 +72,7 @@ export default function BoardViewPage() {
   }, []);
 
   const openApp = useCallback(
-    (appId: string) => navigate(`/apps/${appId}`),
+    (appId: string) => navigate(`/miniapps/${appId}`),
     [navigate],
   );
 
@@ -93,7 +93,7 @@ export default function BoardViewPage() {
           <Button
             type="text"
             icon={<ArrowLeft size={16} />}
-            onClick={() => navigate("/apps")}
+            onClick={() => navigate("/miniapps")}
           >
             {t("apps.board.back", "Back to workbench")}
           </Button>
@@ -122,7 +122,7 @@ export default function BoardViewPage() {
         ) : error || !board ? (
           <div className={styles.boardState}>
             <Empty description={error || t("apps.board.none", "No board yet.")}>
-              <Button type="primary" onClick={() => navigate("/apps")}>
+              <Button type="primary" onClick={() => navigate("/miniapps")}>
                 {t("apps.board.back", "Back to workbench")}
               </Button>
             </Empty>

@@ -904,7 +904,7 @@ export function AppInspectCard({ data, status }: ToolRenderProps) {
         {appId &&
         (planStatus === "imported" || planStatus === "import_partial") ? (
           <Button
-            onClick={() => navigate(`/apps/${encodeURIComponent(appId)}`)}
+            onClick={() => navigate(`/miniapps/${encodeURIComponent(appId)}`)}
           >
             {t("apps.planOpenApp")}
           </Button>

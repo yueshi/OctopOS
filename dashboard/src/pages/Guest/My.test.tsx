@@ -59,7 +59,7 @@ function renderPage() {
       <MemoryRouter initialEntries={["/my"]}>
         <Routes>
           <Route path="/my" element={<GuestMyPage />} />
-          <Route path="/apps/:appId" element={<div>runtime-app</div>} />
+          <Route path="/miniapps/:appId" element={<div>runtime-app</div>} />
         </Routes>
       </MemoryRouter>
     </AntdApp>,

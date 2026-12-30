@@ -210,8 +210,8 @@ export default function AppsPage() {
   const [boardPreviews, setBoardPreviews] = useState<
     Record<string, BoardDetail>
   >({});
-  const allAppsVisible = location.pathname === "/apps/all";
-  const desktopVisible = location.pathname === "/apps/desktop";
+  const allAppsVisible = location.pathname === "/miniapps/all";
+  const desktopVisible = location.pathname === "/miniapps/desktop";
   const viewValue: AppsView = allAppsVisible
     ? "all"
     : desktopVisible
@@ -219,9 +219,9 @@ export default function AppsPage() {
     : "board";
   const changeView = useCallback(
     (next: AppsView) => {
-      if (next === "all") navigate("/apps/all");
-      else if (next === "desktop") navigate("/apps/desktop");
-      else navigate("/apps");
+      if (next === "all") navigate("/miniapps/all");
+      else if (next === "desktop") navigate("/miniapps/desktop");
+      else navigate("/miniapps");
     },
     [navigate],
   );
@@ -385,7 +385,7 @@ export default function AppsPage() {
         }
         if (!alive) return;
         setBoards(list);
-        // Landing on /apps shows the gallery; only an explicit board route
+        // Landing on /miniapps shows the gallery; only an explicit board route
         // (or a card click) selects a board.
       } catch (err) {
         if (alive) {
@@ -405,7 +405,7 @@ export default function AppsPage() {
   }, [portalReadOnly, t]);
 
   // Each board has a stable URL so multiple tabs (or a shared link) can open
-  // different boards side by side. /apps itself is the gallery.
+  // different boards side by side. /miniapps itself is the gallery.
   useEffect(() => {
     if (routeBoardId) {
       if (routeBoardId !== activeId) setActiveId(routeBoardId);
@@ -423,13 +423,13 @@ export default function AppsPage() {
   const selectBoard = useCallback(
     (value: string) => {
       setActiveId(value);
-      navigate(`/apps/boards/${encodeURIComponent(value)}`);
+      navigate(`/miniapps/boards/${encodeURIComponent(value)}`);
     },
     [navigate],
   );
 
   const openBoardGallery = useCallback(() => {
-    navigate("/apps");
+    navigate("/miniapps");
   }, [navigate]);
 
   const galleryVisible = !routeBoardId && !allAppsVisible && !desktopVisible;
@@ -514,7 +514,7 @@ export default function AppsPage() {
   }, [activeId, applyBoard, bootReady, t]);
 
   const openApp = useCallback(
-    (appId: string) => navigate(`/apps/${appId}`),
+    (appId: string) => navigate(`/miniapps/${appId}`),
     [navigate],
   );
 
@@ -689,7 +689,7 @@ export default function AppsPage() {
         }));
         setActiveId(created.board_id);
         applyBoard(created);
-        navigate(`/apps/boards/${encodeURIComponent(created.board_id)}`);
+        navigate(`/miniapps/boards/${encodeURIComponent(created.board_id)}`);
       } else {
         const updated = await boardsApi.update(dialog.board.board_id, {
           name: values.name.trim(),
@@ -743,7 +743,7 @@ export default function AppsPage() {
               : activeId;
           setActiveId(nextId);
           navigate(
-            nextId ? `/apps/boards/${encodeURIComponent(nextId)}` : "/apps",
+            nextId ? `/miniapps/boards/${encodeURIComponent(nextId)}` : "/miniapps",
             { replace: true },
           );
         } catch (err) {
@@ -764,7 +764,7 @@ export default function AppsPage() {
     const current = boardRef.current;
     if (!current || itemsRef.current.length === 0) return;
     window.open(
-      `/apps/boards/${encodeURIComponent(current.board_id)}/view`,
+      `/miniapps/boards/${encodeURIComponent(current.board_id)}/view`,
       "_blank",
       "noopener,noreferrer",
     );
@@ -802,7 +802,7 @@ export default function AppsPage() {
         try {
           const detail = await appsApi.restore(values.agent_id, file);
           setRestoreOpen(false);
-          navigate(`/apps/${detail.app_id}`);
+          navigate(`/miniapps/${detail.app_id}`);
         } catch (err) {
           message.error(apiErrorMessage(err, t("apps.loadFailed"), t));
         } finally {
@@ -963,8 +963,11 @@ export default function AppsPage() {
     <PageShell
       flush
       fill
-      title={t("apps.title", "Workbench")}
-      subtitle={t("apps.subtitle", "MiniApps built by your agents")}
+      title={t("apps.title", "MiniApps")}
+      subtitle={t(
+        "apps.subtitle",
+        "MiniApps your experts build from chat — lists, trackers and dashboards backed by their own data, shareable with teammates",
+      )}
       actions={
         portalReadOnly ? undefined : (
           <Space wrap size={12} align="center">
@@ -1330,7 +1333,7 @@ export default function AppsPage() {
         onCancel={() => setCreateOpen(false)}
         onCreated={(appId) => {
           setCreateOpen(false);
-          navigate(`/apps/${appId}`);
+          navigate(`/miniapps/${appId}`);
         }}
       />
 

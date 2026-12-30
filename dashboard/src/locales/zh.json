@@ -379,7 +379,7 @@
     "APP_CONFLICT": "该记录已被修改，请刷新后重试。"
   },
   "nav": {
-    "apps": "应用",
+    "miniapps": "小程序",
     "tokens": "终端接入",
     "chat": "对话",
     "common": "常用",
@@ -9890,8 +9890,8 @@
     }
   },
   "apps": {
-    "title": "工作台",
-    "subtitle": "由专家在对话中搭建的小工具：清单、追踪表和轻量看板，数据保存在专家工作区",
+    "title": "小程序",
+    "subtitle": "由专家在对话中搭建的小程序：清单、追踪表和轻量看板，数据保存在专家工作区，可分享给同事一起用",
     "system": {
       "usage": {
         "title": "用量与预算",
@@ -10342,6 +10342,7 @@
       "extensionTimeout": "{{seconds}} 秒超时",
       "connector": "连接器实例",
       "selectConnector": "选择连接器实例",
+      "customMcpHint": "支持网关与内置 MCP 连接器；自定义 MCP 暂不支持。",
       "publicHttp": "公开 HTTP（内置）",
       "publicHttpHint": "连接器留空即使用内置公开 HTTP 取数；必须填写 URL 前缀。",
       "allowedTools": "只读工具",
@@ -10546,6 +10547,7 @@
     "sourcePathLabel": "工作区文件路径",
     "sourcePathHint": "Agent 工作区内的 CSV、TSV、JSON 或 Excel 文件",
     "sourceInstanceLabel": "连接器实例",
+    "sourceInstanceHint": "支持网关与内置 MCP 连接器；自定义 MCP 暂不支持。",
     "sourceToolLabel": "工具",
     "sourceToolHint": "仅列出只读工具",
     "sourceToolsEmpty": "该连接器没有可用工具",

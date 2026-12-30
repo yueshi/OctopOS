@@ -30,7 +30,7 @@ describe("DesktopWebView", () => {
   });
 
   it("guards the console and loads it only on request", () => {
-    const url = `${window.location.origin}/apps/desktop`;
+    const url = `${window.location.origin}/miniapps/desktop`;
     render(<DesktopWebView windowId="external:agent_1:url" url={url} />);
 
     expect(screen.getByTestId("desktop-console-notice")).toBeInTheDocument();

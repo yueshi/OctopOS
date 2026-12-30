@@ -293,9 +293,9 @@ export function buildNavSections(
     },
     {
       key: "apps",
-      path: "/apps/all",
+      path: "/miniapps/all",
       icon: <AppWindow size={iconSize} strokeWidth={iconStroke} />,
-      labelKey: "nav.apps",
+      labelKey: "nav.miniapps",
     },
   ];
   if (navAllowed(user, "experts")) {

@@ -58,7 +58,7 @@ async def test_preview_does_not_consume_and_exchange_returns_jwt(
     assert exchanged.status_code == 200
     login = exchanged.json()
     assert login["access_token"]
-    assert login["redirect"] == f"/apps/{app.app_id}"
+    assert login["redirect"] == f"/miniapps/{app.app_id}"
     assert login["user"]["username"] == "alice"
     assert login["scope"] == "app"
     assert login["app_id"] == app.app_id

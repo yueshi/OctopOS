@@ -214,7 +214,7 @@ queued → running → waiting_provider → succeeded
 - 按钮置灰 + 服务端校验；防重复提交。
 - 状态同步：同步动作（create/confirm/cancel）由 Octop 代理在调用成功后立即写投影；异步阶段由扩展服务经 `light_app_ingress` 回写，带 `status_seq`；旧事件不得回退状态。
 - 列表读取投影，详情以 `runs.get` 为准；投影滞后时详情优先，列表可显示 `synced_at`。
-- 完成/失败/待确认进 `notifications`（`kind=app_run`），点击打开 `/apps/{id}?tab=runs&run=...`。
+- 完成/失败/待确认进 `notifications`（`kind=app_run`），点击打开 `/miniapps/{id}?tab=runs&run=...`。
 
 ---
 

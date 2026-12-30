@@ -229,7 +229,7 @@ export default function SessionAppInfoDrawer({
   const openDetailPage = () => {
     if (!detail) return;
     onClose();
-    navigate(`/apps/${encodeURIComponent(detail.app_id)}`);
+    navigate(`/miniapps/${encodeURIComponent(detail.app_id)}`);
   };
 
   return (

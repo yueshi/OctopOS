@@ -188,10 +188,46 @@ describe("pathPermissionKeys", () => {
 
 describe("board presentation path", () => {
   it("only matches the standalone /view route", () => {
-    expect(isBoardPresentPath("/apps/boards/board_1/view")).toBe(true);
-    expect(isBoardPresentPath("/apps/boards/board_1/view/")).toBe(true);
-    expect(isBoardPresentPath("/apps/boards/board_1")).toBe(false);
-    expect(isBoardPresentPath("/apps/app_1")).toBe(false);
+    expect(isBoardPresentPath("/miniapps/boards/board_1/view")).toBe(true);
+    expect(isBoardPresentPath("/miniapps/boards/board_1/view/")).toBe(true);
+    expect(isBoardPresentPath("/miniapps/boards/board_1")).toBe(false);
+    expect(isBoardPresentPath("/miniapps/app_1")).toBe(false);
+    expect(isBoardPresentPath("/apps/boards/board_1/view")).toBe(false);
+  });
+});
+
+describe("miniapp selected keys", () => {
+  it("highlights the apps nav item for /miniapps routes", () => {
+    expect(resolveSelectedKey("/miniapps")).toBe("apps");
+    expect(resolveSelectedKey("/miniapps/all")).toBe("apps");
+    expect(resolveSelectedKey("/miniapps/boards/board_1")).toBe("apps");
+    expect(resolveSelectedKey("/miniapps/app_1")).toBe("apps");
+  });
+
+  it("keeps plugin app keys on /apps/:pluginId/:appId", () => {
+    expect(resolveSelectedKey("/apps/expert-workbench-app/workbench")).toBe(
+      "app:expert-workbench-app:workbench",
+    );
+    expect(
+      resolveSelectedKey("/apps/expert-workbench-app/workbench/sub"),
+    ).toBe("app:expert-workbench-app:workbench");
+  });
+
+  it("registers legacy MiniApp redirects without a catch-all", () => {
+    const paths = routeConfigs.map((rc) => rc.path);
+    for (const legacy of [
+      "/apps",
+      "/apps/all",
+      "/apps/desktop",
+      "/apps/boards/:boardId",
+      "/apps/boards/:boardId/view",
+      "/apps/:appId",
+    ]) {
+      expect(paths).toContain(legacy);
+    }
+    expect(paths).not.toContain("/apps/*");
+    expect(paths).toContain("/apps/:pluginId/:appId");
+    expect(paths).toContain("/miniapps/:appId");
   });
 });
 

@@ -11,7 +11,7 @@ interface DesktopConsoleNoticeProps {
 
 /**
  * Shown instead of embedding the dashboard in one of its own web windows.
- * A second console SPA (plus a desktop restore, on `/apps/desktop`) is the
+ * A second console SPA (plus a desktop restore, on `/miniapps/desktop`) is the
  * heaviest page a window can host, so loading it is opt-in.
  */
 function DesktopConsoleNotice({

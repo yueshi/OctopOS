@@ -470,7 +470,7 @@ export default function GoalDrawer({
                 {deliverable.artifact_type === "app" &&
                 deliverable.artifact_ref ? (
                   <a
-                    href={`/apps/${encodeURIComponent(
+                    href={`/miniapps/${encodeURIComponent(
                       deliverable.artifact_ref,
                     )}`}
                     target="_blank"

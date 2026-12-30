@@ -30,7 +30,7 @@ describe("normalizeBrowserUrl", () => {
 describe("isDashboardConsoleUrl", () => {
   it("flags same-origin SPA pages but not API pages", () => {
     expect(
-      isDashboardConsoleUrl(`${window.location.origin}/apps/desktop`),
+      isDashboardConsoleUrl(`${window.location.origin}/miniapps/desktop`),
     ).toBe(true);
     expect(isDashboardConsoleUrl(`${window.location.origin}/api/docs`)).toBe(
       false,
@@ -39,6 +39,9 @@ describe("isDashboardConsoleUrl", () => {
       false,
     );
     expect(isDashboardConsoleUrl("https://example.com/apps")).toBe(false);
+    expect(
+      isDashboardConsoleUrl(`${window.location.origin}/apps/expert-workbench-app/workbench`),
+    ).toBe(true);
   });
 });
 
@@ -92,7 +95,7 @@ describe("DesktopBrowserWindow", () => {
   });
 
   it("does not embed the dashboard itself until the user opts in", () => {
-    const consoleUrl = `${window.location.origin}/apps/desktop`;
+    const consoleUrl = `${window.location.origin}/miniapps/desktop`;
     render(
       <DesktopBrowserWindow
         windowId="browser:agent_1"

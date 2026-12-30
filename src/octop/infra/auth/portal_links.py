@@ -1,4 +1,4 @@
-"""One-time passwordless links that open the MiniApp workspace (/apps/all).
+"""One-time passwordless links that open the MiniApp workspace (/miniapps/all).
 
 Unlike the app-scoped access links, a portal link exchanges for a regular
 user session, so the dashboard behaves normally. Codes are stored hashed as
@@ -18,7 +18,7 @@ from octop.infra.auth.tokens import PURPOSE_ACCESS, sign_token
 from octop.infra.errors import ErrorCode, OctopError
 
 KIND_APPS_PORTAL = "apps_portal"
-PORTAL_REDIRECT = "/apps/all"
+PORTAL_REDIRECT = "/miniapps/all"
 PORTAL_LINK_TTL_SECONDS = 600
 MAX_PORTAL_LINK_TTL_SECONDS = 3600
 

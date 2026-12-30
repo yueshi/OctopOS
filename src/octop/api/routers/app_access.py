@@ -131,7 +131,7 @@ async def _push_owner(
         "app_id": request.app_id,
         "app_name": app_name,
         "requester": requester_name,
-        "deep_link": (f"/apps/{request.app_id}" if request.app_id else None),
+        "deep_link": (f"/miniapps/{request.app_id}" if request.app_id else None),
     }
     owner_ids = {
         user_id
@@ -181,7 +181,7 @@ async def _push_requester(server: OctopServer, request: AppAccessRequestRow) -> 
         app = server.services.light_app_repo.get(request.app_id)
         app_name = app.name if app is not None else ""
     target = app_name or request.app_id or request.agent_id
-    deep_link = f"/apps/{request.app_id}" if request.app_id else None
+    deep_link = f"/miniapps/{request.app_id}" if request.app_id else None
     if hub is not None:
         with contextlib.suppress(Exception):
             await hub.push_to_user(
