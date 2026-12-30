@@ -13,6 +13,8 @@ export interface PluginAppItem {
   key: string;
   permission: string;
   plugin_id: string;
+  /** Display name of the owning plugin (empty for legacy payloads). */
+  plugin_name?: string;
   app_id: string;
   name: string;
   labels?: Record<string, string>;

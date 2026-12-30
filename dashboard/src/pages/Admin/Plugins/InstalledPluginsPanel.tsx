@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -31,18 +32,21 @@ import {
   List,
   Package,
   Plus,
+  Search,
   Store,
   Trash2,
   Upload,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import cx from "classnames";
 import { pluginsApi, type InstalledPlugin } from "../../../api/modules/plugins";
 import type { ResourceVisibilityMode } from "../../../api/modules/userGroups";
 import { ResourceVisibilityCollapse } from "../../../components/ResourceVisibilityFields";
 import { ResizableTable } from "../../../components/ResizableTable";
 import { CardSkeleton } from "../../../components/Skeleton";
+import PillScroller from "../../../components/PillScroller";
+import { PLUGIN_GROUP_ORDER, isKnownPluginGroup } from "./pluginGroups";
 import { useCardTableView } from "../../../hooks/useCardTableView";
 import {
   ensureBuiltinToolRenderers,
@@ -137,6 +141,52 @@ export function InstalledPluginsPanel() {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [detail, setDetail] = useState<InstalledPlugin | null>(null);
   const { viewMode, setViewMode, showCardView } = useCardTableView("card");
+  const [query, setQuery] = useState("");
+  const [activeGroup, setActiveGroup] = useState("all");
+  const groupOptions = useMemo(() => {
+    const present = new Set<string>();
+    for (const row of plugins) {
+      const g = (row.group || "").trim().toLowerCase();
+      if (g) present.add(g);
+    }
+    const ordered = PLUGIN_GROUP_ORDER.filter((g) => present.has(g));
+    const extras = [...present]
+      .filter((g) => !isKnownPluginGroup(g))
+      .sort((a, b) => a.localeCompare(b));
+    return [
+      { value: "all", label: t("plugins.groupAll") },
+      ...ordered.map((g) => ({
+        value: g,
+        label: t(`plugins.groups.${g}`),
+      })),
+      ...extras.map((g) => ({ value: g, label: t("plugins.groupUnknown") })),
+    ];
+  }, [plugins, t]);
+  useEffect(() => {
+    if (
+      activeGroup !== "all" &&
+      !groupOptions.some((opt) => opt.value === activeGroup)
+    ) {
+      setActiveGroup("all");
+    }
+  }, [activeGroup, groupOptions]);
+  const filteredPlugins = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    let rows = plugins;
+    if (activeGroup !== "all") {
+      rows = rows.filter(
+        (row) => (row.group || "").trim().toLowerCase() === activeGroup,
+      );
+    }
+    if (!q) return rows;
+    return rows.filter((row) =>
+      [row.name, row.id, row.description, row.group]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [plugins, query, activeGroup]);
 
   const fetchPlugins = useCallback(async () => {
     setLoading(true);
@@ -410,8 +460,30 @@ export function InstalledPluginsPanel() {
       <div className={styles.toolbar}>
         <div className={styles.toolbarLeft}>
           <span className={styles.toolbarCount}>
-            {t("plugins.totalPlugins", { count: plugins.length })}
+            {t("plugins.totalPlugins", { count: filteredPlugins.length })}
           </span>
+          <Input
+            allowClear
+            size="small"
+            prefix={<Search size={14} />}
+            placeholder={t(
+              "plugins.searchPlaceholder",
+              "Search plugins by name or ID",
+            )}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ width: 220 }}
+          />
+          {groupOptions.length > 1 && !query.trim() ? (
+            <PillScroller
+              className={styles.marketGroupScroller}
+              options={groupOptions}
+              active={activeGroup}
+              onSelect={setActiveGroup}
+              prevLabel={t("experts.marketScenePrev")}
+              nextLabel={t("experts.marketSceneNext")}
+            />
+          ) : null}
         </div>
         <div className={styles.toolbarRight}>
           <Segmented
@@ -458,30 +530,37 @@ export function InstalledPluginsPanel() {
             <div className={styles.loadingSkeleton}>
               <CardSkeleton count={3} />
             </div>
-          ) : plugins.length === 0 ? (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={
-                <div className={styles.emptyWithAction}>
-                  <div>{t("plugins.empty")}</div>
-                  <div className={styles.emptyHint}>
-                    {t("plugins.emptyHint")}
+          ) : filteredPlugins.length === 0 ? (
+            query.trim() ? (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={t("plugins.searchEmpty", "No matching plugins")}
+              />
+            ) : (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  <div className={styles.emptyWithAction}>
+                    <div>{t("plugins.empty")}</div>
+                    <div className={styles.emptyHint}>
+                      {t("plugins.emptyHint")}
+                    </div>
+                    <Button
+                      type="primary"
+                      icon={<Store size={16} />}
+                      onClick={() =>
+                        setSearchParams({ tab: "market" }, { replace: true })
+                      }
+                    >
+                      {t("plugins.goToMarket")}
+                    </Button>
                   </div>
-                  <Button
-                    type="primary"
-                    icon={<Store size={16} />}
-                    onClick={() =>
-                      setSearchParams({ tab: "market" }, { replace: true })
-                    }
-                  >
-                    {t("plugins.goToMarket")}
-                  </Button>
-                </div>
-              }
-            />
+                }
+              />
+            )
           ) : (
             <OctopCardGrid className={styles.cardGrid}>
-              {plugins.map((row) => {
+              {filteredPlugins.map((row) => {
                 const enabled = row.enabled !== false;
                 const desc =
                   row.error || row.description || t("plugins.noDescription");
@@ -557,11 +636,16 @@ export function InstalledPluginsPanel() {
             rowKey="id"
             loading={loading}
             columns={columns}
-            dataSource={plugins}
+            dataSource={filteredPlugins}
             pagination={false}
             scroll={{ x: 960 }}
             locale={{
-              emptyText: (
+              emptyText: query.trim() ? (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={t("plugins.searchEmpty", "No matching plugins")}
+                />
+              ) : (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
                   description={
@@ -613,7 +697,19 @@ export function InstalledPluginsPanel() {
               description={detail.description}
               author={detail.author}
               version={detail.version}
-              trailing={statusTag(detail, t)}
+              trailing={
+                <Space size={8}>
+                  {statusTag(detail, t)}
+                  <Switch
+                    checked={detail.enabled !== false}
+                    loading={togglingId === detail.id}
+                    disabled={!!detail.error}
+                    onChange={(checked) =>
+                      void handleToggleEnabled(detail, checked)
+                    }
+                  />
+                </Space>
+              }
             >
               <div className={styles.detailList}>
                 <div className={styles.detailRow}>
@@ -659,27 +755,6 @@ export function InstalledPluginsPanel() {
               apps={detail.apps}
             />
 
-            <section className={styles.drawerSection}>
-              <div className={styles.drawerEnableRow}>
-                <div className={styles.drawerEnableText}>
-                  <span className={styles.drawerSectionTitle}>
-                    {t("plugins.colEnabled")}
-                  </span>
-                  <span className={styles.drawerEnableHint}>
-                    {t("plugins.detailEnableHint")}
-                  </span>
-                </div>
-                <Switch
-                  checked={detail.enabled !== false}
-                  loading={togglingId === detail.id}
-                  disabled={!!detail.error}
-                  onChange={(checked) =>
-                    void handleToggleEnabled(detail, checked)
-                  }
-                />
-              </div>
-            </section>
-
             <ResourceVisibilityCollapse
               allowOwner={false}
               visibility={detail.visibility === "groups" ? "groups" : "all"}
@@ -718,6 +793,27 @@ export function InstalledPluginsPanel() {
                   });
               }}
             />
+
+            <section className={styles.drawerSection}>
+              <Link to="/personalization/plugins">
+                {t(
+                  "plugins.perAgentConfig",
+                  "Per-expert enable & tool config",
+                )}{" "}
+                →
+              </Link>
+            </section>
+
+            <section className={styles.drawerSection}>
+              <Popconfirm
+                title={t("plugins.uninstallConfirm", { id: detail.id })}
+                onConfirm={() => void handleUninstall(detail.id)}
+              >
+                <Button danger type="text" icon={<Trash2 size={14} />}>
+                  {t("plugins.uninstall")}
+                </Button>
+              </Popconfirm>
+            </section>
           </div>
         ) : null}
       </Drawer>

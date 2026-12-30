@@ -1,10 +1,14 @@
-import { LayoutGrid, Wrench } from "lucide-react";
+import { Wrench } from "lucide-react";
+import { Tag } from "antd";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 
 import type {
   InstalledPlugin,
   PluginAppItem,
 } from "../../../api/modules/plugins";
+import { CopyableResourceId } from "../../../components/CopyableResourceId";
+import { PluginAppIcon } from "./PluginAppCover";
 import { formatPluginCounts } from "./pluginCounts";
 import styles from "./index.module.less";
 
@@ -63,13 +67,39 @@ export function PluginCapabilities({
           {listedApps.map((app) => (
             <div key={app.key} className={styles.detailToolItem}>
               <span className={styles.detailToolIcon} aria-hidden>
-                <LayoutGrid size={15} />
+                <PluginAppIcon app={app} size={16} />
               </span>
               <div className={styles.detailToolMeta}>
-                <div className={styles.detailToolName}>{app.name}</div>
+                <div className={styles.detailToolName}>
+                  <Link
+                    to={`/apps/${encodeURIComponent(
+                      app.plugin_id,
+                    )}/${encodeURIComponent(app.app_id)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {app.name} ↗
+                  </Link>
+                </div>
                 {app.description ? (
                   <div className={styles.detailToolDesc}>{app.description}</div>
                 ) : null}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    marginTop: 2,
+                  }}
+                >
+                  <Tag style={{ marginInlineEnd: 0 }}>{app.mode}</Tag>
+                  <CopyableResourceId
+                    inline
+                    label={t("plugins.colPermission")}
+                    value={app.permission}
+                  />
+                </div>
               </div>
             </div>
           ))}

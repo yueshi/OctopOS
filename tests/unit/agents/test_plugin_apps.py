@@ -97,6 +97,7 @@ apps:
     assert kanban.permission_key == "plugin_app:suite:kanban"
     assert kanban.localized_name("zh-CN") == "看板"
     assert kanban.localized_name("en-US") == "Kanban"
+    assert kanban.plugin_name == "Suite"
     assert (
         plugin_app_entry_api_path("suite", kanban.entry)
         == "/api/plugins/suite/ui/kanban/index.html"
@@ -108,6 +109,7 @@ apps:
     assert payload["key"] == "app:suite:report"
     assert payload["permission"] == "plugin_app:suite:report"
     assert payload["mode"] == "esm"
+    assert payload["plugin_name"] == "Suite"
 
 
 def test_example_expert_workbench_app_manifest_is_valid() -> None:
@@ -120,6 +122,7 @@ def test_example_expert_workbench_app_manifest_is_valid() -> None:
     assert app.mode == "iframe"
     assert app.localized_name("zh-CN") == "专家工作台"
     assert app.localized_name("en") == "Expert Workbench"
+    assert app.plugin_name == "专家工作台"
 
 
 def test_plugin_app_dynamic_permissions() -> None:
@@ -147,6 +150,7 @@ def test_plugin_app_dynamic_permissions() -> None:
 def test_sidebar_nav_accepts_apps_group_and_plugin_app_keys() -> None:
     app_key = "app:expert-workbench-app:workbench"
     assert is_valid_sidebar_nav_key(app_key)
+    assert is_valid_sidebar_nav_key("workspace")
     assert not is_valid_sidebar_nav_key("app:invalid")
 
     groups, items = validate_sidebar_nav(

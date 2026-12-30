@@ -103,6 +103,7 @@ export const CONNECTOR_TAB_PERMISSIONS = {
 
 export const PLUGIN_TAB_PERMISSIONS = {
   installed: "plugins",
+  plugin_panels: "plugins",
   themes: "themes",
   market: "plugin_market",
 } as const;

@@ -36,6 +36,7 @@ class PluginAppDef:
     mode: PluginAppMode = "iframe"
     entry: str = ""
     order: int = 100
+    plugin_name: str = ""
 
     @property
     def nav_key(self) -> str:
@@ -122,6 +123,7 @@ def parse_plugin_apps(plugin_dir: Path, plugin_id: str) -> list[PluginAppDef]:
     raw_apps = raw_yaml.get("apps")
     if not isinstance(raw_apps, list):
         return []
+    plugin_name = str(raw_yaml.get("name") or "").strip()
 
     out: list[PluginAppDef] = []
     seen_ids: set[str] = set()
@@ -184,6 +186,7 @@ def parse_plugin_apps(plugin_dir: Path, plugin_id: str) -> list[PluginAppDef]:
                 mode=mode,
                 entry=entry,
                 order=order,
+                plugin_name=plugin_name,
             )
         )
 
@@ -205,6 +208,7 @@ def plugin_app_to_dict(app: PluginAppDef) -> dict[str, Any]:
         "key": app.nav_key,
         "permission": app.permission_key,
         "plugin_id": app.plugin_id,
+        "plugin_name": app.plugin_name,
         "app_id": app.app_id,
         "name": app.name,
         "labels": dict(app.labels),

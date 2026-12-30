@@ -4,14 +4,16 @@ import { useTranslation } from "react-i18next";
 import { Tabs } from "antd";
 import PageShell from "../../../layouts/PageShell";
 import { InstalledPluginsPanel } from "./InstalledPluginsPanel";
+import { PluginPanelsPanel } from "./PluginPanelsPanel";
 import { PluginMarketPanel } from "./PluginMarketPanel";
 import ThemesPanel from "./ThemesPanel";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { PLUGIN_TAB_PERMISSIONS, userCan } from "../../../utils/permissions";
 
-type TabKey = "installed" | "themes" | "market";
+type TabKey = "installed" | "plugin_panels" | "themes" | "market";
 
 function parseTab(raw: string | null): TabKey {
+  if (raw === "plugin_panels") return "plugin_panels";
   if (raw === "themes") return "themes";
   if (raw === "market") return "market";
   // Legacy ?tab=agent-tools redirects to installed (tools live in plugin detail).
@@ -27,8 +29,8 @@ export default function AdminPluginsPage() {
   );
   const visibleTabs = useMemo(
     () =>
-      (["installed", "themes", "market"] as const).filter((key) =>
-        userCan(user, PLUGIN_TAB_PERMISSIONS[key]),
+      (["installed", "plugin_panels", "market", "themes"] as const).filter(
+        (key) => userCan(user, PLUGIN_TAB_PERMISSIONS[key]),
       ),
     [user],
   );
@@ -69,12 +71,12 @@ export default function AdminPluginsPage() {
                 },
               ]
             : []),
-          ...(visibleTabs.includes("themes")
+          ...(visibleTabs.includes("plugin_panels")
             ? [
                 {
-                  key: "themes",
-                  label: t("plugins.tabThemes"),
-                  children: <ThemesPanel />,
+                  key: "plugin_panels",
+                  label: t("plugins.tabPluginPanels"),
+                  children: <PluginPanelsPanel />,
                 },
               ]
             : []),
@@ -84,6 +86,15 @@ export default function AdminPluginsPage() {
                   key: "market",
                   label: t("plugins.tabMarket"),
                   children: <PluginMarketPanel />,
+                },
+              ]
+            : []),
+          ...(visibleTabs.includes("themes")
+            ? [
+                {
+                  key: "themes",
+                  label: t("plugins.tabThemes"),
+                  children: <ThemesPanel />,
                 },
               ]
             : []),
