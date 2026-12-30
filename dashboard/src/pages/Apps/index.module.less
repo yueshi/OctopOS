@@ -5918,66 +5918,87 @@
   gap: 12px;
 }
 
+.appsCatalog {
+  padding-top: 0;
+}
+
 .appsCatalogToolbar {
   display: flex;
   flex: none;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
-  margin-bottom: 14px;
+  gap: 10px 20px;
+  margin-bottom: 16px;
   padding: 0 4px;
 }
 
 .appsSourceTabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid var(--fn-border-secondary);
-  border-radius: 10px;
-  background: var(--fn-bg-secondary);
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
 }
 
 .appsSourceTab {
+  appearance: none;
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
-  padding: 4px 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--fn-text-secondary);
-  font-size: 12.5px;
+  margin: 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--fn-text-tertiary);
+  font-size: 14px;
   font-weight: 500;
+  line-height: 22px;
+  white-space: nowrap;
   cursor: pointer;
-  transition:
-    background 0.15s ease,
-    color 0.15s ease;
+
+  &:hover {
+    color: var(--fn-text-secondary);
+  }
+}
+
+.appsSourceTabActive {
+  color: var(--fn-text-primary);
+  font-weight: 600;
 
   &:hover {
     color: var(--fn-text-primary);
   }
 }
 
-.appsSourceTabActive {
-  background: var(--fn-bg-primary);
-  color: var(--fn-text-primary);
-  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
-}
-
 .appsSourceTabCount {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--fn-bg-tertiary);
   color: var(--fn-text-tertiary);
-  font-size: 10.5px;
-  line-height: 16px;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .appsCatalogSearch {
-  width: 220px;
+  width: 240px;
   max-width: 100%;
+  margin-left: auto;
+
+  @media (max-width: 640px) {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+.appsCatalogSection {
+  & + & {
+    margin-top: 22px;
+  }
+}
+
+.appsCatalogSectionTitle {
+  margin: 0 0 12px 4px;
+  color: var(--fn-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
 }
 
 .appsCatalogEmpty {

@@ -95,7 +95,7 @@ function PluginAppCover({ app }: { app: PluginAppItem }) {
   );
 }
 
-/** Board-style gallery of every app the caller can access: MiniApps + plugin apps. */
+/** Unified catalog of every app the caller can access: MiniApps + plugin apps. */
 export default function AllAppsGallery({
   apps,
   pluginApps,
@@ -113,7 +113,10 @@ export default function AllAppsGallery({
   const pluginLabelById = useMemo(() => {
     const map = new Map<string, string>();
     for (const app of pluginApps) {
-      map.set(`${app.plugin_id}:${app.app_id}`, resolvePluginAppLabel(app, locale));
+      map.set(
+        `${app.plugin_id}:${app.app_id}`,
+        resolvePluginAppLabel(app, locale),
+      );
     }
     return map;
   }, [pluginApps, locale]);
@@ -161,16 +164,6 @@ export default function AllAppsGallery({
 
   const showMini = source !== "plugin_apps" && filteredApps.length > 0;
   const showPlugin = source !== "miniapps" && filteredPluginApps.length > 0;
-  const countText =
-    source === "plugin_apps"
-      ? t("apps.all.pluginCount", "{{count}} plugin apps", {
-          count: pluginApps.length,
-        })
-      : source === "miniapps"
-        ? t("apps.all.count", "{{count}} MiniApps", { count: apps.length })
-        : t("apps.all.countAll", "{{count}} apps", {
-            count: apps.length + pluginApps.length,
-          });
   const emptyText = queryText
     ? t("apps.all.searchEmpty", "No matching apps")
     : source === "plugin_apps"
@@ -178,14 +171,10 @@ export default function AllAppsGallery({
       : t("apps.empty", "No MiniApps yet.");
 
   return (
-    <div className={styles.boardGallery} data-testid="all-apps-gallery">
-      <div className={styles.boardGalleryHeader}>
-        <div>
-          <h2>{t("apps.all.galleryTitle", "All apps")}</h2>
-          <p>{t("apps.all.galleryHint", "Open any app to view or edit it.")}</p>
-        </div>
-        <span className={styles.boardGalleryCount}>{countText}</span>
-      </div>
+    <div
+      className={`${styles.boardGallery} ${styles.appsCatalog}`}
+      data-testid="all-apps-gallery"
+    >
       <div className={styles.appsCatalogToolbar}>
         <div
           className={styles.appsSourceTabs}
@@ -220,113 +209,140 @@ export default function AllAppsGallery({
         />
       </div>
       {showMini || showPlugin ? (
-        <div className={styles.boardGalleryGrid}>
-          {showMini &&
-            filteredApps.map((app) => (
-              <button
-                key={app.app_id}
-                type="button"
-                className={`${styles.boardGalleryCard} ${styles.allAppsCard}`}
-                data-testid="all-apps-card"
-                onClick={() => onOpen(app.app_id)}
-              >
-                <span className={styles.boardGalleryCover}>
-                  <AllAppCover app={app} />
-                  <span className={styles.boardGalleryOpen} aria-hidden>
-                    <ArrowUpRight size={14} />
-                  </span>
-                </span>
-                <span className={styles.boardGalleryBody}>
-                  <span className={styles.boardGalleryTitleRow}>
-                    <span className={styles.boardGalleryTitle}>{app.name}</span>
-                    {app.permission !== "edit_structure" && (
-                      <span className={styles.boardGalleryItemCount}>
-                        {app.permission === "edit_data"
-                          ? t("apps.editData", "Can append rows")
-                          : t("apps.viewOnly", "View only")}
-                      </span>
-                    )}
-                  </span>
-                  <span className={styles.boardGalleryDescription}>
-                    {app.description || "—"}
-                  </span>
-                  <span
-                    className={`${styles.boardGalleryMeta} ${styles.allAppsMeta}`}
+        <>
+          {showMini && (
+            <section
+              className={styles.appsCatalogSection}
+              data-testid="miniapp-section"
+            >
+              {source === "all" && (
+                <h3 className={styles.appsCatalogSectionTitle}>
+                  {t("apps.all.sectionMiniapps", "My MiniApps")}
+                </h3>
+              )}
+              <div className={styles.boardGalleryGrid}>
+                {filteredApps.map((app) => (
+                  <button
+                    key={app.app_id}
+                    type="button"
+                    className={`${styles.boardGalleryCard} ${styles.allAppsCard}`}
+                    data-testid="all-apps-card"
+                    onClick={() => onOpen(app.app_id)}
                   >
-                    <span className={styles.allAppsMetaAgent}>
-                      <AppWindow size={11} />
-                      {app.agent_name || app.agent_id}
-                    </span>
-                    <span>
-                      {t("apps.rows", "{{count}} rows", {
-                        count: app.row_count,
-                      })}
-                    </span>
-                    <span>
-                      {formatServerDateTime(app.updated_at, timeZone)}
-                    </span>
-                  </span>
-                </span>
-              </button>
-            ))}
-          {showPlugin &&
-            filteredPluginApps.map((app) => {
-              const href = `/apps/${encodeURIComponent(
-                app.plugin_id,
-              )}/${encodeURIComponent(app.app_id)}`;
-              const label =
-                pluginLabelById.get(`${app.plugin_id}:${app.app_id}`) ??
-                app.name;
-              return (
-                <a
-                  key={`${app.plugin_id}:${app.app_id}`}
-                  href={href}
-                  className={`${styles.boardGalleryCard} ${styles.allAppsCard}`}
-                  data-testid="plugin-app-card"
-                  onClick={(event) => {
-                    if (
-                      event.metaKey ||
-                      event.ctrlKey ||
-                      event.shiftKey ||
-                      event.altKey ||
-                      event.button !== 0
-                    ) {
-                      return;
-                    }
-                    event.preventDefault();
-                    onOpenPluginApp(app);
-                  }}
-                >
-                  <span className={styles.boardGalleryCover}>
-                    <PluginAppCover app={app} />
-                    <span className={styles.boardGalleryOpen} aria-hidden>
-                      <ArrowUpRight size={14} />
-                    </span>
-                  </span>
-                  <span className={styles.boardGalleryBody}>
-                    <span className={styles.boardGalleryTitleRow}>
-                      <span className={styles.boardGalleryTitle}>{label}</span>
-                      <span className={styles.boardGalleryItemCount}>
-                        {t("apps.all.sourcePluginApps", "Plugin apps")}
+                    <span className={styles.boardGalleryCover}>
+                      <AllAppCover app={app} />
+                      <span className={styles.boardGalleryOpen} aria-hidden>
+                        <ArrowUpRight size={14} />
                       </span>
                     </span>
-                    <span className={styles.boardGalleryDescription}>
-                      {app.description ||
-                        t("apps.all.pluginNoDescription", "No description")}
+                    <span className={styles.boardGalleryBody}>
+                      <span className={styles.boardGalleryTitleRow}>
+                        <span className={styles.boardGalleryTitle}>
+                          {app.name}
+                        </span>
+                        {app.permission !== "edit_structure" && (
+                          <span className={styles.boardGalleryItemCount}>
+                            {app.permission === "edit_data"
+                              ? t("apps.editData", "Can append rows")
+                              : t("apps.viewOnly", "View only")}
+                          </span>
+                        )}
+                      </span>
+                      <span className={styles.boardGalleryDescription}>
+                        {app.description || "—"}
+                      </span>
+                      <span
+                        className={`${styles.boardGalleryMeta} ${styles.allAppsMeta}`}
+                      >
+                        <span className={styles.allAppsMetaAgent}>
+                          <AppWindow size={11} />
+                          {app.agent_name || app.agent_id}
+                        </span>
+                        <span>
+                          {t("apps.rows", "{{count}} rows", {
+                            count: app.row_count,
+                          })}
+                        </span>
+                        <span>
+                          {formatServerDateTime(app.updated_at, timeZone)}
+                        </span>
+                      </span>
                     </span>
-                    <span
-                      className={`${styles.boardGalleryMeta} ${styles.allAppsMeta}`}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+          {showPlugin && (
+            <section
+              className={styles.appsCatalogSection}
+              data-testid="plugin-app-section"
+            >
+              {source === "all" && (
+                <h3 className={styles.appsCatalogSectionTitle}>
+                  {t("apps.all.sectionPluginApps", "Plugin apps")}
+                </h3>
+              )}
+              <div className={styles.boardGalleryGrid}>
+                {filteredPluginApps.map((app) => {
+                  const href = `/apps/${encodeURIComponent(
+                    app.plugin_id,
+                  )}/${encodeURIComponent(app.app_id)}`;
+                  const label =
+                    pluginLabelById.get(`${app.plugin_id}:${app.app_id}`) ??
+                    app.name;
+                  return (
+                    <a
+                      key={`${app.plugin_id}:${app.app_id}`}
+                      href={href}
+                      className={`${styles.boardGalleryCard} ${styles.allAppsCard}`}
+                      data-testid="plugin-app-card"
+                      onClick={(event) => {
+                        if (
+                          event.metaKey ||
+                          event.ctrlKey ||
+                          event.shiftKey ||
+                          event.altKey ||
+                          event.button !== 0
+                        ) {
+                          return;
+                        }
+                        event.preventDefault();
+                        onOpenPluginApp(app);
+                      }}
                     >
-                      <span className={styles.allAppsMetaAgent}>
-                        <AppWindow size={11} />
-                        {app.plugin_id}
+                      <span className={styles.boardGalleryCover}>
+                        <PluginAppCover app={app} />
+                        <span className={styles.boardGalleryOpen} aria-hidden>
+                          <ArrowUpRight size={14} />
+                        </span>
                       </span>
-                    </span>
-                  </span>
-                </a>
-              );
-            })}
-        </div>
+                      <span className={styles.boardGalleryBody}>
+                        <span className={styles.boardGalleryTitleRow}>
+                          <span className={styles.boardGalleryTitle}>
+                            {label}
+                          </span>
+                        </span>
+                        <span className={styles.boardGalleryDescription}>
+                          {app.description ||
+                            t("apps.all.pluginNoDescription", "No description")}
+                        </span>
+                        <span
+                          className={`${styles.boardGalleryMeta} ${styles.allAppsMeta}`}
+                        >
+                          <span className={styles.allAppsMetaAgent}>
+                            <AppWindow size={11} />
+                            {app.plugin_id}
+                          </span>
+                        </span>
+                      </span>
+                    </a>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </>
       ) : (
         <div
           className={styles.appsCatalogEmpty}

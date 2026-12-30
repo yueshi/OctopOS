@@ -655,23 +655,44 @@ describe("unified app catalog", () => {
     );
     expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
     expect(screen.getByText("专家工作台")).toBeInTheDocument();
+    expect(screen.getByTestId("miniapp-section")).toBeInTheDocument();
+    expect(screen.getByTestId("plugin-app-section")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "我的小程序" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "插件应用" }),
+    ).toBeInTheDocument();
   });
 
   it("filters by source tabs", async () => {
     renderPage("/miniapps/all");
     expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "我的小程序" }),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("app-source-plugin_apps"));
     expect(screen.getByTestId("plugin-app-card")).toBeInTheDocument();
     expect(screen.queryByTestId("all-apps-card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("miniapp-section")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "插件应用" })).toBeNull();
 
     fireEvent.click(screen.getByTestId("app-source-miniapps"));
     expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2);
     expect(screen.queryByTestId("plugin-app-card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plugin-app-section")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "我的小程序" })).toBeNull();
 
     fireEvent.click(screen.getByTestId("app-source-all"));
     expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2);
     expect(screen.getByTestId("plugin-app-card")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "我的小程序" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "插件应用" }),
+    ).toBeInTheDocument();
   });
 
   it("searches across both sources and shows an empty state", async () => {
