@@ -57,6 +57,8 @@ import {
   type RestorePreflight,
 } from "../../api/modules/apps";
 import { getAppsScope } from "../../api";
+import { pluginsApi, type PluginAppItem } from "../../api/modules/plugins";
+import { PLUGINS_CHANGED_EVENT } from "../Admin/Plugins/pluginsEvents";
 import {
   boardsApi,
   type BoardDetail,
@@ -195,6 +197,7 @@ export default function AppsPage() {
   const portalReadOnly = Boolean(getAppsScope());
 
   const [apps, setApps] = useState<AppSummary[]>([]);
+  const [pluginApps, setPluginApps] = useState<PluginAppItem[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [boardsLoading, setBoardsLoading] = useState(!portalReadOnly);
@@ -515,6 +518,41 @@ export default function AppsPage() {
 
   const openApp = useCallback(
     (appId: string) => navigate(`/miniapps/${appId}`),
+    [navigate],
+  );
+
+  useEffect(() => {
+    if (portalReadOnly) {
+      setPluginApps([]);
+      return;
+    }
+    let cancelled = false;
+    const loadPluginApps = () => {
+      void pluginsApi
+        .listApps()
+        .then((items) => {
+          if (!cancelled) setPluginApps(items);
+        })
+        .catch(() => {
+          /* plugin apps are optional */
+        });
+    };
+    loadPluginApps();
+    window.addEventListener(PLUGINS_CHANGED_EVENT, loadPluginApps);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(PLUGINS_CHANGED_EVENT, loadPluginApps);
+    };
+  }, [portalReadOnly]);
+
+  const openPluginApp = useCallback(
+    (app: PluginAppItem) => {
+      navigate(
+        `/apps/${encodeURIComponent(app.plugin_id)}/${encodeURIComponent(
+          app.app_id,
+        )}`,
+      );
+    },
     [navigate],
   );
 
@@ -1088,7 +1126,7 @@ export default function AppsPage() {
           <Spin />
         </div>
       ) : allAppsVisible ? (
-        apps.length === 0 ? (
+        apps.length === 0 && pluginApps.length === 0 ? (
           <div className={styles.boardState}>
             <Empty
               image={<AppWindow size={48} strokeWidth={1.2} opacity={0.45} />}
@@ -1102,7 +1140,13 @@ export default function AppsPage() {
             </Empty>
           </div>
         ) : (
-          <AllAppsGallery apps={apps} timeZone={timeZone} onOpen={openApp} />
+          <AllAppsGallery
+            apps={apps}
+            pluginApps={pluginApps}
+            timeZone={timeZone}
+            onOpen={openApp}
+            onOpenPluginApp={openPluginApp}
+          />
         )
       ) : desktopVisible ? (
         <DesktopGrid apps={apps} autoFullscreen />

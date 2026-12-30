@@ -87,7 +87,10 @@ export function navItemLabel(
   return item.label ?? translate(item.labelKey);
 }
 
-function resolvePluginAppLabel(app: PluginAppItem, locale?: string): string {
+export function resolvePluginAppLabel(
+  app: PluginAppItem,
+  locale?: string,
+): string {
   const labels = app.labels;
   if (!labels) return app.name;
   const normalized = (locale ?? "").trim();
@@ -106,9 +109,12 @@ function resolvePluginAppLabel(app: PluginAppItem, locale?: string): string {
   return app.name;
 }
 
-function renderPluginAppIcon(name?: string): ReactNode {
+export function renderPluginAppIcon(
+  name?: string,
+  size: number = iconSize,
+): ReactNode {
   const raw = (name ?? "").trim();
-  const props = { size: iconSize, strokeWidth: iconStroke };
+  const props = { size, strokeWidth: iconStroke };
   switch (raw.toLowerCase()) {
     case "kanban":
       return <Kanban {...props} />;
@@ -157,9 +163,9 @@ function renderPluginAppIcon(name?: string): ReactNode {
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",
-              width: iconSize,
-              height: iconSize,
-              fontSize: 14,
+              width: size,
+              height: size,
+              fontSize: Math.max(10, Math.round(size * 0.85)),
               lineHeight: 1,
             }}
           >

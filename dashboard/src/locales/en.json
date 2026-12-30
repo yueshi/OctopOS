@@ -10265,9 +10265,19 @@
     },
     "all": {
       "title": "Add existing MiniApps",
-      "galleryTitle": "All MiniApps",
-      "galleryHint": "Open any MiniApp to view or edit it.",
-      "count": "{{count}} MiniApps"
+      "galleryTitle": "All apps",
+      "galleryHint": "Open any app to view or edit it.",
+      "count": "{{count}} MiniApps",
+      "countAll": "{{count}} apps",
+      "sourceLabel": "Source",
+      "sourceAll": "All",
+      "sourceMiniapps": "MiniApps",
+      "sourcePluginApps": "Plugin apps",
+      "searchPlaceholder": "Search apps",
+      "searchEmpty": "No matching apps",
+      "pluginCount": "{{count}} plugin apps",
+      "pluginEmpty": "No plugin apps available.",
+      "pluginNoDescription": "No description"
     },
     "empty": "No MiniApps yet. Ask an expert in chat to build one.",
     "emptyHint": "Try: \"Create a reading tracker with title, author and status\"",

@@ -8,6 +8,7 @@ import {
   type BoardDetail,
   type BoardItem,
 } from "../../api/modules/boards";
+import { pluginsApi, type PluginAppItem } from "../../api/modules/plugins";
 import AppsPage from "./index";
 
 vi.mock("react-i18next", async () => {
@@ -76,6 +77,10 @@ vi.mock("../../api/modules/boards", () => ({
   },
 }));
 
+vi.mock("../../api/modules/plugins", () => ({
+  pluginsApi: { listApps: vi.fn() },
+}));
+
 vi.mock("../../components/MiniAppFrame", () => ({
   default: ({ appId }: { appId: string }) => (
     <div data-testid="mini-app-frame" data-app-id={appId} />
@@ -113,6 +118,22 @@ const app1: AppSummary = {
 
 const app2 = { ...app1, app_id: "app_2", name: "本月业绩看板" };
 
+const pluginWorkbench: PluginAppItem = {
+  key: "app:expert-workbench-app:workbench",
+  permission: "plugin_app:expert-workbench-app:workbench",
+  plugin_id: "expert-workbench-app",
+  app_id: "workbench",
+  name: "专家工作台",
+  labels: { zh: "专家工作台", en: "Expert Workbench" },
+  description: "实时监控专家状态",
+  icon: "monitor",
+  mode: "iframe",
+  entry: "ui/workbench/index.html",
+  entry_url: "/api/plugins/expert-workbench-app/ui/workbench/index.html",
+  asset_base_url: "/api/plugins/expert-workbench-app/ui/",
+  order: 10,
+};
+
 const board: BoardDetail = {
   board_id: "board_1",
   name: "我的看板",
@@ -141,6 +162,10 @@ function renderPage(initialEntry = "/miniapps/boards/board_1") {
         <Route path="/miniapps/all" element={<AppsPage />} />
         <Route path="/miniapps/desktop" element={<AppsPage />} />
         <Route path="/miniapps/boards/:boardId" element={<AppsPage />} />
+        <Route
+          path="/apps/:pluginId/:appId"
+          element={<div data-testid="plugin-app-route" />}
+        />
       </Routes>
     </MemoryRouter>,
   );
@@ -157,6 +182,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   window.open = vi.fn();
   vi.mocked(appsApi.list).mockResolvedValue({ apps: [app1, app2] });
+  vi.mocked(pluginsApi.listApps).mockResolvedValue([]);
   vi.mocked(boardsApi.list).mockResolvedValue([board]);
   vi.mocked(boardsApi.get).mockResolvedValue(board);
   vi.mocked(boardsApi.setLayout).mockImplementation(async (_id, input) =>
@@ -613,5 +639,70 @@ describe("workbench board", () => {
       "_blank",
       "noopener,noreferrer",
     );
+  });
+});
+
+describe("unified app catalog", () => {
+  beforeEach(() => {
+    vi.mocked(pluginsApi.listApps).mockResolvedValue([pluginWorkbench]);
+  });
+
+  it("lists MiniApps and plugin apps together on /miniapps/all", async () => {
+    renderPage("/miniapps/all");
+    expect(await screen.findByTestId("all-apps-gallery")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2),
+    );
+    expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
+    expect(screen.getByText("专家工作台")).toBeInTheDocument();
+  });
+
+  it("filters by source tabs", async () => {
+    renderPage("/miniapps/all");
+    expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("app-source-plugin_apps"));
+    expect(screen.getByTestId("plugin-app-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("all-apps-card")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("app-source-miniapps"));
+    expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2);
+    expect(screen.queryByTestId("plugin-app-card")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("app-source-all"));
+    expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2);
+    expect(screen.getByTestId("plugin-app-card")).toBeInTheDocument();
+  });
+
+  it("searches across both sources and shows an empty state", async () => {
+    renderPage("/miniapps/all");
+    expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
+
+    const search = screen.getByTestId("app-catalog-search");
+    fireEvent.change(search, { target: { value: "专家工作台" } });
+    expect(screen.getByTestId("plugin-app-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("all-apps-card")).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "客户跟进" } });
+    expect(screen.getAllByTestId("all-apps-card")).toHaveLength(1);
+    expect(screen.queryByTestId("plugin-app-card")).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "不存在的应用" } });
+    expect(screen.getByTestId("apps-catalog-empty")).toBeInTheDocument();
+    expect(screen.getByText("没有匹配的应用")).toBeInTheDocument();
+  });
+
+  it("opens a plugin app from its card", async () => {
+    renderPage("/miniapps/all");
+    fireEvent.click(await screen.findByTestId("plugin-app-card"));
+    expect(await screen.findByTestId("plugin-app-route")).toBeInTheDocument();
+  });
+
+  it("keeps the gallery when only plugin apps exist", async () => {
+    vi.mocked(appsApi.list).mockResolvedValue({ apps: [] });
+    renderPage("/miniapps/all");
+    expect(await screen.findByTestId("all-apps-gallery")).toBeInTheDocument();
+    expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
+    expect(screen.queryByText(/还没有小程序/)).not.toBeInTheDocument();
   });
 });
