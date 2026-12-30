@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { Button } from "antd";
 import { getApiUrl } from "../../api/config";
 import { getAuthToken, request } from "../../api/request";
 import { pluginsApi, type PluginAppItem } from "../../api/modules/plugins";
@@ -18,7 +19,7 @@ import { useTheme } from "../../context/ThemeContext";
 import { useAgent } from "../../context/AgentContext";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import PageLoading from "../../components/PageLoading";
-import NotFoundPage from "../../components/NotFoundPage";
+import { resolvePluginAppLabel } from "../../layouts/sidebarNav";
 import {
   buildProxyRequestInit,
   fetchAsDataUrl,
@@ -55,8 +56,62 @@ interface PluginAppEsmModule {
   ) => React.ComponentType<{ host: PluginAppHost }> | undefined;
 }
 
+/** Full-bleed failure state for a plugin panel that could not open. */
+function PanelError({
+  title,
+  description,
+  onRetry,
+}: {
+  title: string;
+  description?: string;
+  onRetry?: () => void;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  return (
+    <div
+      role="alert"
+      style={{
+        flex: 1,
+        minHeight: 0,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 8,
+        padding: 32,
+        textAlign: "center",
+      }}
+    >
+      <span aria-hidden style={{ fontSize: 28 }}>
+        ⚠
+      </span>
+      <strong style={{ fontSize: 16 }}>{title}</strong>
+      {description ? (
+        <span style={{ color: "var(--fn-text-secondary)", fontSize: 13 }}>
+          {description}
+        </span>
+      ) : null}
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        {onRetry ? (
+          <Button type="primary" onClick={onRetry}>
+            {t("pluginPanel.retry", "Retry")}
+          </Button>
+        ) : null}
+        <Button onClick={() => navigate("/miniapps/all")}>
+          {t("pluginPanel.backToCatalog", "Back to app catalog")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 class AppErrorBoundary extends Component<
-  { children: ReactNode; resetKey: string },
+  {
+    children: ReactNode;
+    resetKey: string;
+    renderFallback: (error: Error, reset: () => void) => ReactNode;
+  },
   { error: Error | null }
 > {
   state: { error: Error | null } = { error: null };
@@ -77,16 +132,8 @@ class AppErrorBoundary extends Component<
 
   render() {
     if (this.state.error) {
-      return (
-        <div
-          style={{
-            padding: 32,
-            color: "var(--fn-text-secondary)",
-            fontSize: 14,
-          }}
-        >
-          Plugin app failed to render: {this.state.error.message}
-        </div>
+      return this.props.renderFallback(this.state.error, () =>
+        this.setState({ error: null }),
       );
     }
     return this.props.children;
@@ -101,9 +148,11 @@ function IframePluginApp({
   context: PluginAppContext;
 }) {
   const navigate = useNavigate();
+  const { t } = useTranslation();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [iframeSrc, setIframeSrc] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,7 +194,7 @@ function IframePluginApp({
       cancelled = true;
       if (renewTimer !== null) window.clearTimeout(renewTimer);
     };
-  }, [app.plugin_id, app.app_id]);
+  }, [app.plugin_id, app.app_id, retryToken]);
 
   const postHostContext = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
@@ -257,15 +306,14 @@ function IframePluginApp({
 
   if (sessionError) {
     return (
-      <div
-        style={{
-          padding: 32,
-          color: "var(--fn-text-secondary)",
-          fontSize: 14,
+      <PanelError
+        title={t("pluginPanel.errorTitle", "Couldn't open this plugin panel")}
+        description={sessionError}
+        onRetry={() => {
+          setSessionError(null);
+          setRetryToken((value) => value + 1);
         }}
-      >
-        {sessionError}
-      </div>
+      />
     );
   }
   if (!iframeSrc) {
@@ -301,12 +349,14 @@ function EsmPluginApp({
   context: PluginAppContext;
 }) {
   const navigate = useNavigate();
+  const { t } = useTranslation();
   const contextRef = useRef(context);
   const listenersRef = useRef(new Set<(ctx: PluginAppContext) => void>());
   const [LoadedComp, setLoadedComp] = useState<React.ComponentType<{
     host: PluginAppHost;
   }> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
     contextRef.current = context;
@@ -388,19 +438,18 @@ function EsmPluginApp({
       cancelled = true;
       if (blobUrl) URL.revokeObjectURL(blobUrl);
     };
-  }, [app.entry_url, host]);
+  }, [app.entry_url, host, retryToken]);
 
   if (loadError) {
     return (
-      <div
-        style={{
-          padding: 32,
-          color: "var(--fn-text-secondary)",
-          fontSize: 14,
+      <PanelError
+        title={t("pluginPanel.errorTitle", "Couldn't open this plugin panel")}
+        description={loadError}
+        onRetry={() => {
+          setLoadError(null);
+          setRetryToken((value) => value + 1);
         }}
-      >
-        {loadError}
-      </div>
+      />
     );
   }
   if (!LoadedComp) {
@@ -408,7 +457,16 @@ function EsmPluginApp({
   }
 
   return (
-    <AppErrorBoundary resetKey={`${app.plugin_id}:${app.app_id}`}>
+    <AppErrorBoundary
+      resetKey={`${app.plugin_id}:${app.app_id}`}
+      renderFallback={(error, reset) => (
+        <PanelError
+          title={t("pluginPanel.renderFailed", "The plugin panel failed to render")}
+          description={error.message}
+          onRetry={reset}
+        />
+      )}
+    >
       <LoadedComp host={host} />
     </AppErrorBoundary>
   );
@@ -429,7 +487,7 @@ export default function PluginAppPage() {
     "*": string;
   }>();
   const { isDark, palette, customColor } = useTheme();
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { activeAgentId } = useAgent();
   const user = useCurrentUser();
   const locale = i18n.resolvedLanguage || i18n.language || "en";
@@ -464,6 +522,15 @@ export default function PluginAppPage() {
     );
   }, [apps, pluginId, appId]);
 
+  useEffect(() => {
+    if (!app) return;
+    const previous = document.title;
+    document.title = `${resolvePluginAppLabel(app, locale)} · Octop`;
+    return () => {
+      document.title = previous;
+    };
+  }, [app, locale]);
+
   const context = useMemo<PluginAppContext>(
     () => ({
       theme: isDark ? "dark" : "light",
@@ -495,7 +562,18 @@ export default function PluginAppPage() {
     return <PageLoading />;
   }
   if (!app) {
-    return <NotFoundPage />;
+    return (
+      <PanelError
+        title={t(
+          "pluginPanel.notFoundTitle",
+          "This panel doesn't exist, or you don't have access",
+        )}
+        description={t(
+          "pluginPanel.notFoundHint",
+          "Ask an administrator for access, then retry.",
+        )}
+      />
+    );
   }
 
   return (

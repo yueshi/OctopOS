@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { App as AntdApp } from "antd";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AppInvite, AppMember, AppTable } from "../../api/modules/apps";
+import type { AppInvite, AppMember } from "../../api/modules/apps";
 import MembersPanel from "./MembersPanel";
 
 const api = vi.hoisted(() => ({
@@ -12,7 +12,6 @@ const api = vi.hoisted(() => ({
   joinCodes: vi.fn(),
   externalSharing: vi.fn(),
   updateExternalSharing: vi.fn(),
-  setTableMemberVisible: vi.fn(),
   addMember: vi.fn(),
   addGuest: vi.fn(),
   updateMember: vi.fn(),
@@ -82,23 +81,12 @@ const invite: AppInvite = {
   revoked_at: null,
 };
 
-const table: AppTable = {
-  table_key: "main",
-  label: "主表",
-  row_count: 3,
-  is_main: true,
-  public_visible: false,
-  member_visible: false,
-  columns: [],
-};
-
 function renderPanel(canManage: boolean, hostView = false) {
   return render(
     <AntdApp>
       <MembersPanel
         appId="app_1"
         agentId="agent_1"
-        tables={[table]}
         canManage={canManage}
         hostView={hostView}
       />
@@ -119,25 +107,10 @@ describe("MembersPanel", () => {
       can_manage: true,
     });
     api.updateMember.mockResolvedValue({ ...member, status: "active" });
-    api.setTableMemberVisible.mockResolvedValue({
-      ...table,
-      member_visible: true,
-    });
   });
 
-  it("approves a pending member and exposes table visibility", async () => {
-    const onTableUpdated = vi.fn();
-    render(
-      <AntdApp>
-        <MembersPanel
-          appId="app_1"
-          agentId="agent_1"
-          tables={[table]}
-          canManage
-          onTableUpdated={onTableUpdated}
-        />
-      </AntdApp>,
-    );
+  it("approves a pending member", async () => {
+    renderPanel(true);
 
     expect(await screen.findByText("Bob")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /批\s*准/ }));
@@ -147,19 +120,16 @@ describe("MembersPanel", () => {
         status: "active",
       }),
     );
+  });
 
-    await userEvent.click(screen.getByRole("tab", { name: "访问" }));
-    const toggles = await screen.findAllByRole("switch");
-    await userEvent.click(toggles[toggles.length - 1]);
-    await waitFor(() =>
-      expect(api.setTableMemberVisible).toHaveBeenCalledWith(
-        "app_1",
-        "main",
-        false,
-        true,
-      ),
+  it("opens the add-member dialog when autoOpenAdd bumps", async () => {
+    render(
+      <AntdApp>
+        <MembersPanel appId="app_1" agentId="agent_1" canManage autoOpenAdd={1} />
+      </AntdApp>,
     );
-    expect(onTableUpdated).toHaveBeenCalled();
+
+    expect(await screen.findByText("添加平台成员")).toBeInTheDocument();
   });
 
   it("lets the agent host approve without managing roles or join codes", async () => {

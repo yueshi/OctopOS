@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Card,
-  Divider,
   Empty,
   Form,
   Input,
@@ -36,7 +35,6 @@ import {
   type AppJoinCode,
   type AppMember,
   type AppMemberPermission,
-  type AppTable,
   type ExternalSharingPolicy,
 } from "../../api/modules/apps";
 import { apiErrorMessage } from "../../utils/apiError";
@@ -62,20 +60,19 @@ function absoluteLink(url: string): string {
 interface Props {
   appId: string;
   agentId: string;
-  tables: AppTable[];
   canManage: boolean;
   /** The hosting agent's owner: can approve, but not add or edit roles. */
   hostView?: boolean;
-  onTableUpdated?: (table: AppTable) => void;
+  /** Bump to open the add-member dialog (header share menu / ?share=1). */
+  autoOpenAdd?: number;
 }
 
 export default function MembersPanel({
   appId,
   agentId,
-  tables,
   canManage,
   hostView = false,
-  onTableUpdated,
+  autoOpenAdd = 0,
 }: Props) {
   const { t } = useTranslation();
   const timeZone = useServerTimezone();
@@ -100,6 +97,12 @@ export default function MembersPanel({
   const [joinAudience, setJoinAudience] = useState<"guest" | "member">("guest");
   const [joinMaxUses, setJoinMaxUses] = useState(10);
   const [joinApproval, setJoinApproval] = useState(false);
+
+  // The header share menu / ?share=1 bumps this token to open the add-member
+  // dialog directly on the Members tab.
+  useEffect(() => {
+    if (autoOpenAdd && canManage) setMemberOpen(true);
+  }, [autoOpenAdd, canManage]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -705,36 +708,6 @@ export default function MembersPanel({
           </Space>
         </Space>
       </Card>
-      <Divider style={{ margin: "4px 0" }} />
-      <Title level={5} style={{ margin: 0 }}>
-        {t("apps.memberVisibleTables")}
-      </Title>
-      <Text type="secondary">{t("apps.memberVisibleTablesHint")}</Text>
-      {tables.length === 0 ? (
-        <Empty />
-      ) : (
-        tables.map((table) => (
-          <Space key={table.table_key} wrap>
-            <Text strong>{table.label || table.table_key}</Text>
-            <Text type="secondary">{table.table_key}</Text>
-            <Switch
-              checked={table.member_visible === true}
-              disabled={!canManage || busy}
-              onChange={(checked) =>
-                void run(async () => {
-                  const updated = await appsApi.setTableMemberVisible(
-                    appId,
-                    table.table_key,
-                    table.public_visible,
-                    checked,
-                  );
-                  onTableUpdated?.(updated);
-                }, t("apps.memberVisibleSaved"))
-              }
-            />
-          </Space>
-        ))
-      )}
     </Space>
   );
 

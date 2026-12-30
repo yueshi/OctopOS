@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App as AntdApp } from "antd";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppDetail } from "../../api/modules/apps";
@@ -16,6 +16,7 @@ const currentUser = vi.hoisted(() => ({
 }));
 const api = vi.hoisted(() => ({
   get: vi.fn(),
+  rows: vi.fn(),
   files: vi.fn(),
   listSources: vi.fn(),
   listBindings: vi.fn(),
@@ -70,6 +71,7 @@ vi.mock("react-i18next", async () => {
 vi.mock("../../api/modules/apps", () => ({
   appsApi: {
     get: api.get,
+    rows: api.rows,
     files: api.files,
     listSources: api.listSources,
     listBindings: api.listBindings,
@@ -122,10 +124,16 @@ const detail: AppDetail = {
   ],
 };
 
-function renderPage() {
+function LocationProbe() {
+  const loc = useLocation();
+  return <div data-testid="location" data-search={loc.search} />;
+}
+
+function renderPage(initialEntry = "/miniapps/app_1") {
   return render(
     <AntdApp>
-      <MemoryRouter initialEntries={["/miniapps/app_1"]}>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <LocationProbe />
         <Routes>
           <Route path="/miniapps/:appId" element={<AppDetailPage />} />
         </Routes>
@@ -140,6 +148,14 @@ beforeEach(() => {
   currentUser.value = { username: "alice", role: "user" };
   api.get.mockReset();
   api.get.mockResolvedValue(detail);
+  api.rows.mockReset();
+  api.rows.mockResolvedValue({
+    rows: [],
+    refs: {},
+    row_meta: [],
+    total: 0,
+    columns: [],
+  });
   api.files.mockReset();
   api.files.mockResolvedValue({ files: [] });
   api.listSources.mockReset();
@@ -170,10 +186,15 @@ describe("app detail header actions", () => {
     renderPage();
 
     expect(
-      await screen.findByRole("button", { name: "分享与发布" }),
+      await screen.findByRole("button", { name: "分享" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "AI 助手" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "信息" })).toBeInTheDocument();
+    // Owners configure the app from the Settings tab; the info button is for
+    // read-only viewers only.
+    expect(
+      screen.queryByRole("button", { name: "信息" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "设置" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "更多" })).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "返回小程序" }),
@@ -181,7 +202,7 @@ describe("app detail header actions", () => {
     // The owner does not need a permission badge.
     expect(screen.queryByText("所有者")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "分享与发布" }));
+    fireEvent.click(screen.getByRole("button", { name: "分享" }));
     expect(await screen.findByText("公开链接")).toBeInTheDocument();
     expect(
       screen.getByText("分享", {
@@ -200,7 +221,7 @@ describe("app detail header actions", () => {
     api.publication.mockResolvedValue({ active: true, url: "/p/tok_current" });
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "分享与发布" }));
+    fireEvent.click(await screen.findByRole("button", { name: "分享" }));
     fireEvent.click(
       await screen.findByText("公开链接", {
         selector: ".ant-dropdown-menu-title-content",
@@ -240,7 +261,7 @@ describe("app detail header actions", () => {
       await screen.findByRole("button", { name: "更多" }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "分享与发布" }),
+      screen.queryByRole("button", { name: "分享" }),
     ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
@@ -253,7 +274,7 @@ describe("app detail header actions", () => {
     renderPage();
 
     expect(
-      await screen.findByRole("button", { name: "分享与发布" }),
+      await screen.findByRole("button", { name: "分享" }),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     expect(await screen.findByText("删除小程序")).toBeInTheDocument();
@@ -298,7 +319,10 @@ describe("app detail header actions", () => {
     expect(screen.getByRole("button", { name: "AI 助手" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "信息" })).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "分享与发布" }),
+      screen.queryByRole("tab", { name: "设置" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "分享" }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "更多" }),
@@ -312,11 +336,27 @@ describe("app detail header actions", () => {
 
     expect(await screen.findByText("管理员")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "分享与发布" }),
+      screen.getByRole("button", { name: "分享" }),
     ).toBeInTheDocument();
   });
 
-  it("opens the details drawer with separated sections", async () => {
+  it("opens the Settings tab with separated sections for editors", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "设置" }));
+
+    // Anchor nav + section title both render each label.
+    expect((await screen.findAllByText("基本信息")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("页面能力")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("外部服务")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("入站入口")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("出站 Webhook")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("应用文件")).length).toBeGreaterThan(0);
+  });
+
+  it("opens the read-only info drawer for viewers", async () => {
+    currentUser.value = { username: "bob", role: "user" };
+    api.get.mockResolvedValue({ ...detail, permission: "view" });
+
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "信息" }));
 
@@ -324,15 +364,9 @@ describe("app detail header actions", () => {
     expect(screen.getByText("页面能力")).toBeInTheDocument();
     expect(screen.getByText("数据表")).toBeInTheDocument();
     expect(screen.getByText("应用文件")).toBeInTheDocument();
-    // The table card keeps its actions reachable below the table name.
-    expect(screen.getByText("客户表")).toBeInTheDocument();
-    expect(screen.getByText("主表")).toBeInTheDocument();
-    expect(screen.getByText("公开链接")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /导入/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /数据源/ })).toBeInTheDocument();
   });
 
-  it("lists every app file with its size in the details drawer", async () => {
+  it("lists every app file with its size in the Settings tab", async () => {
     api.files.mockResolvedValue({
       files: [
         { name: "app.html", path: "apps/app_1/app.html", size: 2048 },
@@ -345,7 +379,7 @@ describe("app detail header actions", () => {
       ],
     });
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "信息" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "设置" }));
 
     expect(await screen.findByText("app.html")).toBeInTheDocument();
     expect(screen.getByText("schema.json")).toBeInTheDocument();
@@ -375,7 +409,7 @@ describe("app detail header actions", () => {
     });
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "信息" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "设置" }));
 
     expect(await screen.findByText("douban")).toBeInTheDocument();
     expect(screen.getByText("fetch_json")).toBeInTheDocument();
@@ -385,7 +419,7 @@ describe("app detail header actions", () => {
   it("offers the built-in public HTTP source when adding a service", async () => {
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "信息" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "设置" }));
     fireEvent.click(await screen.findByRole("button", { name: "添加服务" }));
 
     expect(await screen.findByText("公开数据源")).toBeInTheDocument();
@@ -394,16 +428,15 @@ describe("app detail header actions", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows per-user tables as never public", async () => {
+  it("shows per-user tables as never public in the table settings", async () => {
     api.get.mockResolvedValue({
       ...detail,
       tables: [
-        ...detail.tables,
         {
-          table_key: "notes",
+          table_key: "main",
           label: "个人笔记",
           row_count: 2,
-          is_main: false,
+          is_main: true,
           public_visible: true,
           row_scope: "user",
           columns: [],
@@ -412,13 +445,14 @@ describe("app detail header actions", () => {
     });
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "信息" }));
-    expect(await screen.findByText("个人笔记")).toBeInTheDocument();
-    expect(screen.getByText("个人表")).toBeInTheDocument();
-    const switches = screen.getAllByRole("switch");
-    expect(switches[0]).not.toBeDisabled();
-    expect(switches[1]).not.toBeChecked();
-    expect(switches[1]).toBeDisabled();
+    fireEvent.click(await screen.findByRole("tab", { name: "数据" }));
+    fireEvent.click(await screen.findByRole("button", { name: /表设置/ }));
+    const switches = await screen.findAllByRole("switch");
+    // Public toggle is disabled for per-user tables and forced off; the
+    // member-visible toggle stays editable.
+    expect(switches[0]).toBeDisabled();
+    expect(switches[0]).not.toBeChecked();
+    expect(switches[1]).not.toBeDisabled();
   });
 
   it("keeps icon-only controls on mobile", async () => {
@@ -430,13 +464,13 @@ describe("app detail header actions", () => {
       await screen.findByRole("button", { name: "AI 助手" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "分享与发布" }),
+      screen.getByRole("button", { name: "分享" }),
     ).toBeInTheDocument();
     // Labels collapse to icons; the accessible name still carries them.
     await waitFor(() =>
       expect(screen.queryByText("AI 助手")).not.toBeInTheDocument(),
     );
-    expect(screen.queryByText("分享与发布")).not.toBeInTheDocument();
+    expect(screen.queryByText("分享")).not.toBeInTheDocument();
   });
 
   it("opens the AI assistant as a docked pane beside the app views", async () => {
@@ -451,6 +485,17 @@ describe("app detail header actions", () => {
     // The MiniApp views stay in the same page next to the assistant.
     expect(screen.getByRole("tab", { name: "界面" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "AI 助手" })).not.toBeInTheDocument();
+  });
+
+  it("writes the active tab into the URL", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "数据" }));
+    expect(screen.getByTestId("location").dataset.search).toBe("?tab=data");
+  });
+
+  it("opens the Settings tab directly from ?tab=settings", async () => {
+    renderPage("/miniapps/app_1?tab=settings");
+    expect((await screen.findAllByText("页面能力")).length).toBeGreaterThan(0);
   });
 });
 
@@ -469,7 +514,7 @@ describe("scoped personal link runtime", () => {
       screen.queryByRole("button", { name: "返回小程序" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "分享与发布" }),
+      screen.queryByRole("button", { name: "分享" }),
     ).not.toBeInTheDocument();
   });
 });

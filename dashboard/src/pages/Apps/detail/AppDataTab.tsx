@@ -3,17 +3,24 @@ import {
   Button,
   Input,
   Popconfirm,
+  Popover,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from "antd";
 import {
   Download,
   History as HistoryIcon,
+  Link2,
   Plus,
+  RefreshCw,
+  Settings2,
   Sparkles,
+  Trash2,
   Upload as UploadIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -22,6 +29,7 @@ import type {
   AppColumn,
   AppDetail,
   AppRowMeta,
+  AppSource,
 } from "../../../api/modules/apps";
 
 const { Text } = Typography;
@@ -83,6 +91,14 @@ interface Props {
   onDeleteRow: (meta: AppRowMeta | undefined) => void;
   onViewHistory?: (meta: AppRowMeta | undefined) => void;
   onRunTask?: (meta: AppRowMeta | undefined) => void;
+  table?: AppDetail["tables"][number];
+  source?: AppSource;
+  onSetTableVisibility?: (tableKey: string, checked: boolean) => void;
+  onSetTableMemberVisible?: (tableKey: string, checked: boolean) => void;
+  onOpenImport?: (tableKey: string) => void;
+  onOpenSourceModal?: (tableKey: string) => void;
+  onRunSource?: (source: AppSource) => void;
+  onRemoveSource?: (source: AppSource) => void;
 }
 
 export default function AppDataTab({
@@ -108,8 +124,24 @@ export default function AppDataTab({
   onDeleteRow,
   onViewHistory,
   onRunTask,
+  table,
+  source,
+  onSetTableVisibility,
+  onSetTableMemberVisible,
+  onOpenImport,
+  onOpenSourceModal,
+  onRunSource,
+  onRemoveSource,
 }: Props) {
   const { t } = useTranslation();
+  const hasTableSettings = Boolean(
+    table &&
+      (onSetTableVisibility ||
+        onSetTableMemberVisible ||
+        onOpenImport ||
+        onOpenSourceModal ||
+        source),
+  );
 
   return (
     <div
@@ -135,6 +167,158 @@ export default function AppDataTab({
             />
           </Space>
         )}
+        {hasTableSettings && table ? (
+          <Popover
+            trigger="click"
+            placement="bottomLeft"
+            content={
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                {onSetTableVisibility ? (
+                  <Tooltip
+                    title={
+                      table.row_scope === "user"
+                        ? t(
+                            "apps.userTableNotPublicHint",
+                            "Per-user tables are never shown on the public link.",
+                          )
+                        : undefined
+                    }
+                  >
+                    <Space size={8}>
+                      <Text style={{ fontSize: 13 }}>
+                        {t("apps.publicTable")}
+                      </Text>
+                      <Switch
+                        size="small"
+                        checked={
+                          Boolean(table.public_visible) &&
+                          table.row_scope !== "user"
+                        }
+                        disabled={table.row_scope === "user"}
+                        onChange={(checked) =>
+                          onSetTableVisibility(table.table_key, checked)
+                        }
+                      />
+                    </Space>
+                  </Tooltip>
+                ) : null}
+                {onSetTableMemberVisible ? (
+                  <Space size={8}>
+                    <Text style={{ fontSize: 13 }}>
+                      {t("apps.memberVisibleTables")}
+                    </Text>
+                    <Switch
+                      size="small"
+                      checked={table.member_visible === true}
+                      onChange={(checked) =>
+                        onSetTableMemberVisible(table.table_key, checked)
+                      }
+                    />
+                  </Space>
+                ) : null}
+                {onOpenImport || onOpenSourceModal || source ? (
+                  <Space wrap size={8}>
+                    {onOpenImport ? (
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<UploadIcon size={13} />}
+                        onClick={() => onOpenImport(table.table_key)}
+                      >
+                        {t("apps.importButton")}
+                      </Button>
+                    ) : null}
+                    {onOpenSourceModal ? (
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<Link2 size={13} />}
+                        onClick={() => onOpenSourceModal(table.table_key)}
+                      >
+                        {t("apps.sourceButton")}
+                      </Button>
+                    ) : null}
+                  </Space>
+                ) : null}
+                {source ? (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 8,
+                      paddingTop: 8,
+                      borderTop: "1px dashed rgba(5, 5, 5, 0.08)",
+                    }}
+                  >
+                    <Tag
+                      color={
+                        source.last_status === "error"
+                          ? "red"
+                          : source.last_status === "ok"
+                          ? "green"
+                          : "default"
+                      }
+                      style={{ marginInlineEnd: 0 }}
+                    >
+                      {source.last_status === "error"
+                        ? t("apps.sourceStatusError")
+                        : source.last_status === "ok"
+                        ? t("apps.sourceStatusOk")
+                        : t("apps.sourceStatusPending")}
+                    </Tag>
+                    <Text
+                      type="secondary"
+                      style={{ fontSize: 12, flex: "1 1 120px", minWidth: 0 }}
+                      ellipsis
+                    >
+                      {source.kind === "workspace_file"
+                        ? String(source.params.path || "")
+                        : String(source.params.tool || "")}
+                    </Text>
+                    {onRunSource ? (
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<RefreshCw size={13} />}
+                        onClick={() => onRunSource(source)}
+                      >
+                        {t("apps.sourceRun")}
+                      </Button>
+                    ) : null}
+                    {onRemoveSource ? (
+                      <Popconfirm
+                        title={t("apps.sourceDeleteTitle")}
+                        description={t("apps.sourceDeleteConfirm")}
+                        okButtonProps={{ danger: true }}
+                        okText={t("apps.delete")}
+                        cancelText={t("common.cancel")}
+                        onConfirm={() => onRemoveSource(source)}
+                      >
+                        <Button
+                          size="small"
+                          type="text"
+                          danger
+                          icon={<Trash2 size={13} />}
+                        />
+                      </Popconfirm>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            }
+          >
+            <Button size="small" icon={<Settings2 size={14} />}>
+              {t("apps.tableSettings", "Table settings")}
+            </Button>
+          </Popover>
+        ) : null}
         {canEditRows && (
           <Button
             type="primary"

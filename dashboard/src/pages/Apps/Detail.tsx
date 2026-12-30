@@ -101,18 +101,19 @@ import AppDataTab, {
   dataColumnWidth,
 } from "./detail/AppDataTab";
 import AppInfoDrawer from "./detail/AppInfoDrawer";
+import AppSettingsTab from "./detail/AppSettingsTab";
 import AppInterfaceTab from "./detail/AppInterfaceTab";
 import AppTasksPanel from "./detail/AppTasksPanel";
 import RunTaskModal from "./detail/RunTaskModal";
 import AppPublishModal from "./detail/AppPublishModal";
-import AppShareModal from "./detail/AppShareModal";
 import RowHistoryDrawer from "./detail/RowHistoryDrawer";
 import MembersPanel from "./MembersPanel";
 import styles from "./Detail.module.less";
 import { permissionLabel } from "./detail/shared";
-import type { ShareDraft } from "./detail/types";
 
 const { Text } = Typography;
+
+type AppDetailView = "ui" | "data" | "tasks" | "members" | "settings";
 
 const SOURCE_SCHEDULE_OPTIONS: { value: number; labelKey: string }[] = [
   { value: 0, labelKey: "apps.sourceScheduleManual" },
@@ -173,6 +174,14 @@ export default function AppDetailPage({
     detail?.agent_owner_user_id != null &&
     detail.agent_owner_user_id === currentUser.id;
   const canViewMembers = (canManage || isAgentOwner) && !portalReadOnly;
+  // Editors configure the app from a dedicated Settings tab; read-only
+  // viewers keep the read-only info drawer instead.
+  const canSeeSettings =
+    !portalReadOnly &&
+    detail != null &&
+    (canManage ||
+      detail.permission === "edit_structure" ||
+      detail.permission === "edit_data");
   const [capabilityDraft, setCapabilityDraft] = useState<string[]>([]);
   const [savingCapabilities, setSavingCapabilities] = useState(false);
   const [accessRequests, setAccessRequests] = useState<AppAccessRequest[]>([]);
@@ -229,7 +238,7 @@ export default function AppDetailPage({
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameForm] = Form.useForm<{ name: string; description: string }>();
-  const [shareOpen, setShareOpen] = useState(false);
+  const [memberAddToken, setMemberAddToken] = useState(0);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publication, setPublication] = useState<AppPublication | null>(null);
   const [publicationBusy, setPublicationBusy] = useState(false);
@@ -246,9 +255,6 @@ export default function AppDetailPage({
     if (!raw) return "";
     return raw.startsWith("/") ? `${window.location.origin}${raw}` : raw;
   }, [publication]);
-  const [shareLoading, setShareLoading] = useState(false);
-  const [savingShare, setSavingShare] = useState(false);
-  const [shares, setShares] = useState<ShareDraft[]>([]);
   const [infoOpen, setInfoOpen] = useState(false);
   const [files, setFiles] = useState<AppFile[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
@@ -261,9 +267,7 @@ export default function AppDetailPage({
   const [importBusy, setImportBusy] = useState(false);
   const [importIncludePii, setImportIncludePii] = useState(false);
 
-  const [activeView, setActiveView] = useState<
-    "ui" | "data" | "tasks" | "members"
-  >("ui");
+  const [activeView, setActiveView] = useState<AppDetailView>("ui");
   const [taskModal, setTaskModal] = useState<{
     tableKey: string;
     rowId: string;
@@ -275,11 +279,32 @@ export default function AppDetailPage({
       tab === "ui" ||
       tab === "data" ||
       tab === "tasks" ||
-      tab === "members"
+      tab === "members" ||
+      (tab === "settings" && canSeeSettings)
     ) {
       setActiveView(tab);
     }
-  }, [searchParams]);
+  }, [searchParams, canSeeSettings]);
+  const selectView = useCallback(
+    (key: string) => {
+      setActiveView(key as AppDetailView);
+      const next = new URLSearchParams(searchParams);
+      if (key === "ui") next.delete("tab");
+      else next.set("tab", key);
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+  const settingsSection = searchParams.get("section");
+  useEffect(() => {
+    if (activeView !== "settings" || !settingsSection) return;
+    const handle = window.requestAnimationFrame(() => {
+      document
+        .getElementById(`settings-${settingsSection}`)
+        ?.scrollIntoView({ block: "start" });
+    });
+    return () => window.cancelAnimationFrame(handle);
+  }, [activeView, settingsSection]);
   const [dataTable, setDataTable] = useState("main");
   const [dataSearch, setDataSearch] = useState("");
   const [dataRows, setDataRows] = useState<Record<string, string>[]>([]);
@@ -893,6 +918,34 @@ export default function AppDetailPage({
     }
   };
 
+  const setTableMemberVisible = async (
+    tableKey: string,
+    memberVisible: boolean,
+  ) => {
+    const table = detail?.tables.find((item) => item.table_key === tableKey);
+    try {
+      const updated = await appsApi.setTableMemberVisible(
+        appId,
+        tableKey,
+        table?.public_visible ?? false,
+        memberVisible,
+      );
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              tables: prev.tables.map((item) =>
+                item.table_key === tableKey ? updated : item,
+              ),
+            }
+          : prev,
+      );
+      message.success(t("apps.saveSuccess"));
+    } catch (err) {
+      message.error(apiErrorMessage(err, t("apps.saveFailed"), t));
+    }
+  };
+
   const openRename = () => {
     if (!detail) return;
     renameForm.setFieldsValue({
@@ -919,24 +972,11 @@ export default function AppDetailPage({
     }
   };
 
-  const openShare = useCallback(async () => {
-    setShareOpen(true);
-    setShareLoading(true);
-    try {
-      const data = await appsApi.shares(appId);
-      setShares(
-        data.shares.map((item) => ({
-          username: item.username,
-          permission: item.permission,
-        })),
-      );
-    } catch (err) {
-      message.error(apiErrorMessage(err, t("apps.loadFailed"), t));
-      setShareOpen(false);
-    } finally {
-      setShareLoading(false);
-    }
-  }, [appId, t]);
+  /** Share entry points funnel to the Members tab and its add-member dialog. */
+  const openShareMembers = useCallback(() => {
+    selectView("members");
+    setMemberAddToken((value) => value + 1);
+  }, [selectView]);
 
   const refreshAccessRequests = useCallback(async () => {
     try {
@@ -956,16 +996,17 @@ export default function AppDetailPage({
   }, [detail, canManage, refreshAccessRequests]);
 
   // The permission card links the owner here with ?share=1 to open the
-  // collaborator dialog directly.
+  // add-member dialog directly (Members tab).
   useEffect(() => {
     if (shareDeepLinkRef.current || !detail || !canManage) return;
     if (searchParams.get("share") !== "1") return;
     shareDeepLinkRef.current = true;
-    void openShare();
     const next = new URLSearchParams(searchParams);
     next.delete("share");
+    next.set("tab", "members");
     setSearchParams(next, { replace: true });
-  }, [detail, canManage, openShare, searchParams, setSearchParams]);
+    setMemberAddToken((value) => value + 1);
+  }, [detail, canManage, searchParams, setSearchParams]);
 
   const resolveAccess = async (request: AppAccessRequest, approve: boolean) => {
     setAccessBusy(true);
@@ -1126,8 +1167,7 @@ export default function AppDetailPage({
     }
   };
 
-  const openInfo = async () => {
-    setInfoOpen(true);
+  const loadInfoAssets = useCallback(async () => {
     setFilesLoading(true);
     try {
       const [filesData] = await Promise.all([
@@ -1144,7 +1184,19 @@ export default function AppDetailPage({
     } finally {
       setFilesLoading(false);
     }
+  }, [appId, t]);
+
+  const openInfo = async () => {
+    setInfoOpen(true);
+    await loadInfoAssets();
   };
+
+  // Editors open the Settings tab (files) and the Data tab's table settings
+  // (sources) directly, without going through the info drawer.
+  useEffect(() => {
+    if (!canSeeSettings) return;
+    void loadInfoAssets();
+  }, [canSeeSettings, loadInfoAssets]);
 
   const openImport = (tableKey: string) => {
     setImportTable(tableKey);
@@ -1370,25 +1422,6 @@ export default function AppDetailPage({
       setSources(sources.filter((item) => item.source_id !== source.source_id));
     } catch (err) {
       message.error(apiErrorMessage(err, t("apps.sourceDeleteFailed"), t));
-    }
-  };
-
-  const submitShare = async () => {
-    const payload = shares
-      .filter((item) => item.username.trim())
-      .map((item) => ({
-        username: item.username.trim(),
-        permission: item.permission,
-      }));
-    setSavingShare(true);
-    try {
-      await appsApi.setShares(appId, payload);
-      message.success(t("apps.saveSuccess"));
-      setShareOpen(false);
-    } catch (err) {
-      message.error(apiErrorMessage(err, t("apps.saveFailed"), t));
-    } finally {
-      setSavingShare(false);
     }
   };
 
@@ -1647,6 +1680,12 @@ export default function AppDetailPage({
   const canEditStructure =
     detail.permission === "edit_structure" && !portalReadOnly;
   const canEditData = detail.permission !== "view" && !portalReadOnly;
+  const dataTableObj = detail.tables.find(
+    (item) => item.table_key === dataTable,
+  );
+  const dataTableSource = sources.find(
+    (source) => source.table_key === dataTable,
+  );
   // `edit_structure` covers both the owner and admins; only the owner should
   // see the permissions tag, while admins get an explicit label.
   const permissionText = portalReadOnly
@@ -1667,7 +1706,7 @@ export default function AppDetailPage({
       },
     ],
     onClick: ({ key }) => {
-      if (key === "share") void openShare();
+      if (key === "share") openShareMembers();
       else if (key === "publish") void openPublish();
     },
   };
@@ -1752,16 +1791,18 @@ export default function AppDetailPage({
                 </Button>
               </Dropdown>
             )}
-            <Tooltip title={t("apps.infoTitle")}>
-              <Button
-                type="text"
-                icon={<Info size={16} />}
-                aria-label={t("apps.info")}
-                onClick={() => void openInfo()}
-              >
-                {isMobile ? null : t("apps.info")}
-              </Button>
-            </Tooltip>
+            {!canSeeSettings && (
+              <Tooltip title={t("apps.infoTitle")}>
+                <Button
+                  type="text"
+                  icon={<Info size={16} />}
+                  aria-label={t("apps.info")}
+                  onClick={() => void openInfo()}
+                >
+                  {isMobile ? null : t("apps.info")}
+                </Button>
+              </Tooltip>
+            )}
             {canEditStructure && (
               <Dropdown menu={moreMenu} trigger={["click"]}>
                 <Button
@@ -1799,9 +1840,7 @@ export default function AppDetailPage({
         )}
         <Tabs
           activeKey={activeView}
-          onChange={(key) =>
-            setActiveView(key as "ui" | "data" | "tasks" | "members")
-          }
+          onChange={selectView}
           items={[
             {
               key: "ui",
@@ -1847,23 +1886,9 @@ export default function AppDetailPage({
                       <MembersPanel
                         appId={appId}
                         agentId={detail.agent_id}
-                        tables={detail.tables}
                         canManage={canManage}
                         hostView={isAgentOwner && !canManage}
-                        onTableUpdated={(table) =>
-                          setDetail((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  tables: prev.tables.map((item) =>
-                                    item.table_key === table.table_key
-                                      ? table
-                                      : item,
-                                  ),
-                                }
-                              : prev,
-                          )
-                        }
+                        autoOpenAdd={memberAddToken}
                       />
                     ),
                   },
@@ -1880,6 +1905,34 @@ export default function AppDetailPage({
                     setDataTable(value);
                     setDataPage(1);
                   }}
+                  table={dataTableObj}
+                  source={dataTableSource}
+                  onSetTableVisibility={
+                    canManage
+                      ? (tableKey, checked) =>
+                          void setTableVisibility(tableKey, checked)
+                      : undefined
+                  }
+                  onSetTableMemberVisible={
+                    canManage
+                      ? (tableKey, checked) =>
+                          void setTableMemberVisible(tableKey, checked)
+                      : undefined
+                  }
+                  onOpenImport={canEditData ? openImport : undefined}
+                  onOpenSourceModal={
+                    canEditStructure ? openSourceModal : undefined
+                  }
+                  onRunSource={
+                    canEditData
+                      ? (source) => void runSourceNow(source)
+                      : undefined
+                  }
+                  onRemoveSource={
+                    canEditStructure
+                      ? (source) => void removeSource(source)
+                      : undefined
+                  }
                   canEditRows={canEditRows}
                   columns={dataColumns}
                   rows={visibleRows}
@@ -1932,6 +1985,27 @@ export default function AppDetailPage({
                         appId={appId}
                         canCancel={canManage || canEditRows}
                         refreshToken={tasksRefreshToken}
+                      />
+                    ),
+                  },
+                ]
+              : []),
+            ...(canSeeSettings
+              ? [
+                  {
+                    key: "settings",
+                    label: t("apps.settingsTab", "Settings"),
+                    children: (
+                      <AppSettingsTab
+                        detail={detail}
+                        permissionText={permissionText}
+                        canManage={canManage}
+                        capabilityDraft={capabilityDraft}
+                        savingCapabilities={savingCapabilities}
+                        onCapabilityDraftChange={setCapabilityDraft}
+                        onSaveCapabilities={() => void saveCapabilities()}
+                        files={files}
+                        filesLoading={filesLoading}
                       />
                     ),
                   },
@@ -2314,18 +2388,6 @@ export default function AppDetailPage({
           </Form.Item>
         </Form>
       </Modal>
-
-      <AppShareModal
-        open={shareOpen}
-        appName={detail.name}
-        columns={detail.columns}
-        shares={shares}
-        loading={shareLoading}
-        saving={savingShare}
-        onChange={setShares}
-        onClose={() => setShareOpen(false)}
-        onSave={() => void submitShare()}
-      />
 
       <AppAccessRequestsModal
         open={accessOpen}
