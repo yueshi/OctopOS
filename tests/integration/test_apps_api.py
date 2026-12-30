@@ -992,6 +992,123 @@ async def test_mcp_source_lifecycle_and_instance_ownership(
     assert (body["table"], body["imported"], body["skipped"]) == ("main", 2, 0)
 
 
+async def test_custom_mcp_server_source_and_service_flow(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.connectors.service import ConnectorService
+    from octop.infra.db.repos.secrets import SecretRepo
+    from octop.infra.db.repos.settings import SettingsRepo
+
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(
+        srv,
+        agent_id,
+        "alice",
+        capabilities=["data.read", "data.write", "external.fetch"],
+    )
+    assert srv.services is not None
+    alice = srv.services.user_repo.get_by_username("alice")
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert alice is not None and bob is not None
+    connectors = ConnectorService(
+        repo=srv.services.repos.connector_repo,
+        secret_repo=SecretRepo(srv.services.db),
+        settings_repo=SettingsRepo(srv.services.db),
+        config=srv.services.config,
+    )
+    connectors.put_custom_servers(
+        alice.id,
+        {"notes": {"transport": "streamable_http", "url": "https://mcp.example/mcp"}},
+    )
+    connectors.put_custom_servers(
+        bob.id,
+        {"bob-srv": {"transport": "streamable_http", "url": "https://mcp.example/b"}},
+    )
+    bob_parent = srv.services.repos.connector_repo.get_by_user_kind(bob.id, "custom-mcp")
+    assert bob_parent is not None
+    bob_srv_id = f"custom:{bob_parent.instance_id}:bob-srv"
+
+    async def fake_list(spec: dict[str, object]) -> list[dict[str, object]]:
+        assert spec["url"] == "https://mcp.example/mcp"
+        return [
+            {
+                "name": "read_note",
+                "description": "Read",
+                "read_only": True,
+                "input_schema": {},
+            }
+        ]
+
+    async def fake_call(spec: dict[str, object], tool: str, args: dict[str, object]) -> str:
+        assert spec["url"] == "https://mcp.example/mcp"
+        assert tool == "read_note"
+        return json.dumps([{"name": "note-1"}, {"name": "note-2"}])
+
+    monkeypatch.setattr("octop.infra.apps.sources._mcp_list_tools", fake_list)
+    monkeypatch.setattr("octop.infra.apps.sources._mcp_call_tool", fake_call)
+
+    # source-tools lists the custom server's read-only tools.
+    r = await client.get(
+        f"/api/apps/{app_id}/source-tools",
+        headers=alice_auth,
+        params={"instance_id": "custom:notes"},
+    )
+    assert r.status_code == 200, r.text
+    assert [t["name"] for t in r.json()["tools"]] == ["read_note"]
+
+    # Another user's unshared custom server is forbidden for Alice's app.
+    r = await client.get(
+        f"/api/apps/{app_id}/source-tools",
+        headers=alice_auth,
+        params={"instance_id": bob_srv_id},
+    )
+    assert r.status_code == 403
+
+    # Bind the custom server as a data source and run it.
+    r = await client.put(
+        f"/api/apps/{app_id}/sources/src_custom",
+        headers=alice_auth,
+        json={
+            "table_key": "main",
+            "kind": "external",
+            "mode": "append",
+            "params": {"instance_id": "custom:notes", "tool": "read_note"},
+            "mapping": {"name": "title"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    r = await client.post(f"/api/apps/{app_id}/sources/src_custom/run", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["table"], body["imported"], body["skipped"]) == ("main", 2, 0)
+
+    # Save a service bound to the custom server and call it.
+    r = await client.put(
+        f"/api/apps/{app_id}/services/notes",
+        headers=alice_auth,
+        json={
+            "provider": "connector",
+            "connector_instance_id": "custom:notes",
+            "allowed_tools": ["read_note"],
+            "cache_ttl_seconds": 0,
+            "max_calls_per_minute": 5,
+            "enabled": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["connector_instance_id"] == "custom:notes"
+
+    r = await client.post(
+        f"/api/apps/{app_id}/services/notes/call",
+        headers=alice_auth,
+        json={"tool": "read_note", "args": {"q": "x"}},
+    )
+    assert r.status_code == 200, r.text
+    called = r.json()
+    assert called["value"] == [{"name": "note-1"}, {"name": "note-2"}]
+
+
 async def test_schedule_api_lifecycle(
     env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
 ) -> None:

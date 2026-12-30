@@ -20,6 +20,10 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from octop.infra.connectors.catalog import get_catalog_entry, is_inprocess_gateway
+from octop.infra.connectors.custom_mcp import (
+    CUSTOM_MCP_KIND,
+    parse_synthetic_instance_id,
+)
 from octop.infra.connectors.gateway.registry import (
     call_gateway_tool,
     mcp_tools_for_kind,
@@ -109,8 +113,23 @@ class ConnectorToolRunner:
 
     # ----- async surface (gateway adapters + MCP connectors) ---------------
 
-    async def arun(self, *, instance_id: str, tool: str, args: dict[str, Any]) -> str:
+    async def arun(
+        self,
+        *,
+        instance_id: str,
+        tool: str,
+        args: dict[str, Any],
+        owner_user_id: int | None = None,
+    ) -> str:
         """Call one tool; MCP connectors are checked read-only before the call."""
+        if parse_synthetic_instance_id(instance_id) is not None:
+            return await self._arun_mcp(
+                instance_id,
+                tool,
+                args,
+                owner_user_id=owner_user_id,
+                kind=CUSTOM_MCP_KIND,
+            )
         inst = self._repo.get(instance_id)
         if inst is None:
             raise _invalid(f"unknown connector: {instance_id!r}")
@@ -123,16 +142,37 @@ class ConnectorToolRunner:
             )
         if entry.mcp_mode not in MCP_MODES:
             raise _invalid(f"connector kind {inst.kind!r} cannot be used as a data source")
-        meta = await self.atool_meta(instance_id, tool)
+        return await self._arun_mcp(
+            instance_id, tool, args, owner_user_id=owner_user_id, kind=inst.kind
+        )
+
+    async def _arun_mcp(
+        self,
+        instance_id: str,
+        tool: str,
+        args: dict[str, Any],
+        *,
+        owner_user_id: int | None,
+        kind: str,
+    ) -> str:
+        meta = await self.atool_meta(instance_id, tool, owner_user_id=owner_user_id)
         if meta is None:
-            raise _invalid(f"unknown tool: {tool!r} for kind {inst.kind!r}")
+            raise _invalid(f"unknown tool: {tool!r} for kind {kind!r}")
         if not meta["read_only"]:
             raise _invalid(f"tool {tool!r} is not read-only and cannot back a data source")
-        spec = await self._mcp_spec(instance_id)
+        spec = await self._mcp_spec(instance_id, owner_user_id=owner_user_id)
         return await _mcp_call_tool(spec, tool, args)
 
-    async def alist_tool_meta(self, instance_id: str) -> list[dict[str, Any]]:
-        """Normalized tool metadata for gateway and MCP connectors."""
+    async def alist_tool_meta(
+        self,
+        instance_id: str,
+        *,
+        owner_user_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Normalized tool metadata for gateway, catalog MCP, and custom MCP connectors."""
+        if parse_synthetic_instance_id(instance_id) is not None:
+            spec = await self._mcp_spec(instance_id, owner_user_id=owner_user_id)
+            return await _mcp_list_tools(spec)
         inst = self._repo.get(instance_id)
         if inst is None:
             raise _invalid(f"unknown connector: {instance_id!r}")
@@ -143,19 +183,32 @@ class ConnectorToolRunner:
             return self.list_tool_meta(instance_id)
         if entry.mcp_mode not in MCP_MODES:
             return []
-        spec = await self._mcp_spec(instance_id)
+        spec = await self._mcp_spec(instance_id, owner_user_id=owner_user_id)
         return await _mcp_list_tools(spec)
 
-    async def atool_meta(self, instance_id: str, tool: str) -> dict[str, Any] | None:
+    async def atool_meta(
+        self,
+        instance_id: str,
+        tool: str,
+        *,
+        owner_user_id: int | None = None,
+    ) -> dict[str, Any] | None:
         """One normalized entry for gateway or MCP connectors."""
-        for meta in await self.alist_tool_meta(instance_id):
+        for meta in await self.alist_tool_meta(instance_id, owner_user_id=owner_user_id):
             if meta["name"] == tool:
                 return meta
         return None
 
-    async def _mcp_spec(self, instance_id: str) -> dict[str, Any]:
+    async def _mcp_spec(
+        self,
+        instance_id: str,
+        *,
+        owner_user_id: int | None = None,
+    ) -> dict[str, Any]:
         try:
-            spec = await self._service.mcp_spec_for_instance(instance_id)
+            spec = await self._service.mcp_spec_for_instance(
+                instance_id, owner_user_id=owner_user_id
+            )
         except ValueError as exc:
             raise _invalid(str(exc)) from exc
         if spec is None:

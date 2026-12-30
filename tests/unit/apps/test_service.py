@@ -107,7 +107,9 @@ class FakeExternalToolRunner:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, object]]] = []
 
-    async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+    async def arun(
+        self, *, instance_id: str, tool: str, args: dict[str, object], owner_user_id: int | None = None
+    ) -> str:
         self.calls.append((instance_id, tool, dict(args)))
         return json.dumps({"ok": True, "tool": tool})
 
@@ -1493,7 +1495,9 @@ async def test_run_source_external_uses_runner(world: World) -> None:
     calls: list[dict[str, object]] = []
 
     class _Runner:
-        async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+        async def arun(
+            self, *, instance_id: str, tool: str, args: dict[str, object], owner_user_id: int | None = None
+        ) -> str:
             calls.append({"instance_id": instance_id, "tool": tool, "args": args})
             return json.dumps(
                 {
@@ -1549,7 +1553,9 @@ async def test_run_source_external_uses_runner(world: World) -> None:
     assert view.last_status == "ok" and view.last_row_count == 1
 
     class _Failing:
-        async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+        async def arun(
+            self, *, instance_id: str, tool: str, args: dict[str, object], owner_user_id: int | None = None
+        ) -> str:
             raise RuntimeError("network down")
 
     failing_service = _Svc(
@@ -1572,7 +1578,9 @@ async def test_external_source_cursor_advances_between_runs(world: World) -> Non
     calls: list[dict[str, object]] = []
 
     class _Runner:
-        async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+        async def arun(
+            self, *, instance_id: str, tool: str, args: dict[str, object], owner_user_id: int | None = None
+        ) -> str:
             del instance_id, tool
             calls.append(dict(args))
             return json.dumps(
@@ -1705,7 +1713,9 @@ async def test_external_source_auto_disables_after_repeated_failures(world: Worl
     row = world.service.get(app_id)
 
     class _Failing:
-        async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+        async def arun(
+            self, *, instance_id: str, tool: str, args: dict[str, object], owner_user_id: int | None = None
+        ) -> str:
             raise RuntimeError("network down")
 
     world.service._external_tool_runner = _Failing()  # type: ignore[assignment]
@@ -4897,11 +4907,18 @@ class _MetaRunner:
         self.metas = metas
 
     async def arun(
-        self, *, instance_id: str, tool: str, args: dict[str, object]
+        self,
+        *,
+        instance_id: str,
+        tool: str,
+        args: dict[str, object],
+        owner_user_id: int | None = None,
     ) -> str:
         raise AssertionError("validate_mcp_service_tools must not call the tool")
 
-    async def atool_meta(self, instance_id: str, tool: str) -> dict[str, object] | None:
+    async def atool_meta(
+        self, instance_id: str, tool: str, *, owner_user_id: int | None = None
+    ) -> dict[str, object] | None:
         del instance_id
         return self.metas.get(tool)
 
@@ -4971,3 +4988,114 @@ async def test_validate_mcp_service_tools_checks_live_meta(world: World) -> None
             is_admin=False,
         )
     _assert_code(exc, ErrorCode.APP_FORBIDDEN)
+
+
+async def test_validate_mcp_service_tools_handles_custom_mcp_servers(world: World) -> None:
+    from octop.config import OctopConfig
+    from octop.infra.connectors.service import ConnectorService
+    from octop.infra.db.repos.settings import SettingsRepo
+
+    connectors = ConnectorService(
+        repo=world.connector_repo,
+        secret_repo=SecretRepo(world.db),
+        settings_repo=SettingsRepo(world.db),
+        config=OctopConfig(),
+    )
+    connectors.put_custom_servers(
+        world.alice_id,
+        {
+            "notes": {"transport": "streamable_http", "url": "https://mcp.example/mcp"},
+            "off": {"transport": "stdio", "command": "x", "enabled": False},
+        },
+    )
+    world.service._external_tool_runner = _MetaRunner(  # type: ignore[assignment]
+        {
+            "read_note": {
+                "name": "read_note",
+                "description": "Read",
+                "read_only": True,
+                "input_schema": {},
+            },
+            "write_note": {
+                "name": "write_note",
+                "description": "Write",
+                "read_only": False,
+                "input_schema": {},
+            },
+        }
+    )
+
+    await world.service.validate_mcp_service_tools(
+        owner_user_id=world.alice_id,
+        connector_instance_id="custom:notes",
+        allowed_tools=["read_note"],
+        is_admin=False,
+    )
+    with pytest.raises(OctopError) as exc:
+        await world.service.validate_mcp_service_tools(
+            owner_user_id=world.alice_id,
+            connector_instance_id="custom:notes",
+            allowed_tools=["write_note"],
+            is_admin=False,
+        )
+    _assert_code(exc, ErrorCode.APP_SOURCE_INVALID)
+
+    # Disabled custom servers surface at save_service time.
+    await world.service.validate_mcp_service_tools(
+        owner_user_id=world.alice_id,
+        connector_instance_id="custom:off",
+        allowed_tools=["read_note"],
+        is_admin=False,
+    )
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    with pytest.raises(OctopError) as exc:
+        world.service.save_service(
+            row,
+            name="svc",
+            provider="connector",
+            connector_instance_id="custom:off",
+            allowed_tools=["read_note"],
+            allowed_url_prefixes=[],
+            cache_ttl_seconds=300,
+            max_calls_per_minute=30,
+            public_live=False,
+            enabled=True,
+            actor_user_id=world.alice_id,
+            is_admin=False,
+        )
+    _assert_code(exc, ErrorCode.APP_SOURCE_INVALID)
+
+    # Another user's unshared server is forbidden; sharing makes it bindable.
+    connectors.put_custom_servers(
+        world.bob_id,
+        {"bob-srv": {"transport": "streamable_http", "url": "https://mcp.example/b"}},
+    )
+    bob_parent = world.connector_repo.get_by_user_kind(world.bob_id, "custom-mcp")
+    assert bob_parent is not None
+    shared_form = f"custom:{bob_parent.instance_id}:bob-srv"
+    with pytest.raises(OctopError) as exc:
+        await world.service.validate_mcp_service_tools(
+            owner_user_id=world.alice_id,
+            connector_instance_id=shared_form,
+            allowed_tools=["read_note"],
+            is_admin=False,
+        )
+    _assert_code(exc, ErrorCode.APP_FORBIDDEN)
+
+    connectors.put_custom_servers(
+        world.bob_id,
+        {
+            "bob-srv": {
+                "transport": "streamable_http",
+                "url": "https://mcp.example/b",
+                "shared": True,
+            }
+        },
+    )
+    await world.service.validate_mcp_service_tools(
+        owner_user_id=world.alice_id,
+        connector_instance_id=shared_form,
+        allowed_tools=["read_note"],
+        is_admin=False,
+    )

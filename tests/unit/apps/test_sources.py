@@ -170,8 +170,10 @@ def _add_github_instance(repo: ConnectorRepo, instance_id: str = "gh1") -> None:
 
 
 def _patch_spec(runner: GatewayToolRunner, spec: dict[str, Any] | None) -> Any:
-    async def fake_spec(instance_id: str) -> dict[str, Any] | None:
-        del instance_id
+    async def fake_spec(
+        instance_id: str, *, owner_user_id: int | None = None
+    ) -> dict[str, Any] | None:
+        del instance_id, owner_user_id
         return spec
 
     return fake_spec
@@ -407,3 +409,49 @@ async def test_mcp_session_rejects_unknown_transport() -> None:
         async with sources._mcp_session({"transport": "ftp"}):
             pass
     _assert_code(exc, ErrorCode.APP_SOURCE_INVALID)
+
+
+async def test_custom_mcp_id_runs_through_mcp_helpers(
+    runner_env: tuple[GatewayToolRunner, ConnectorRepo],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner, _repo = runner_env
+    spec = {"transport": "streamable_http", "url": "https://mcp.example/mcp"}
+    seen: dict[str, Any] = {}
+
+    async def fake_spec(instance_id: str, *, owner_user_id: int | None = None) -> Any:
+        seen.update({"instance_id": instance_id, "owner_user_id": owner_user_id})
+        return spec
+
+    monkeypatch.setattr(runner._service, "mcp_spec_for_instance", fake_spec)
+
+    async def fake_list(spec_arg: dict[str, Any]) -> list[dict[str, Any]]:
+        del spec_arg
+        return [
+            {
+                "name": "read_note",
+                "description": "Read",
+                "read_only": True,
+                "input_schema": {},
+            }
+        ]
+
+    monkeypatch.setattr(sources, "_mcp_list_tools", fake_list)
+    called: dict[str, Any] = {}
+
+    async def fake_call(spec_arg: dict[str, Any], tool: str, args: dict[str, Any]) -> str:
+        called.update({"spec": spec_arg, "tool": tool, "args": args})
+        return "[]"
+
+    monkeypatch.setattr(sources, "_mcp_call_tool", fake_call)
+
+    meta = await runner.alist_tool_meta("custom:notes", owner_user_id=7)
+    assert [item["name"] for item in meta] == ["read_note"]
+    assert seen == {"instance_id": "custom:notes", "owner_user_id": 7}
+
+    output = await runner.arun(
+        instance_id="custom:notes", tool="read_note", args={"id": 1}, owner_user_id=7
+    )
+    assert output == "[]"
+    assert called["tool"] == "read_note" and called["args"] == {"id": 1}
+    assert called["spec"] == spec

@@ -47,7 +47,9 @@ from octop.infra.connectors.custom_mcp import (
     merge_preserved_oauth,
     oauth_configured,
     oauth_tokens_from_spec,
+    parse_synthetic_instance_id,
     redact_servers_for_api,
+    resolve_custom_server_instance,
     server_display_name,
     server_enabled,
     set_oauth_required_in_spec,
@@ -756,20 +758,7 @@ class ConnectorService:
 
     def _viewer_audience(self, user_id: int) -> tuple[bool, set[str]]:
         """Whether *user_id* is an admin, and which enabled groups they belong to."""
-        with self._repo._db.connect() as conn:
-            role = conn.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
-            is_admin = role is not None and str(role["role"]) == "admin"
-            rows = conn.execute(
-                """
-                SELECT m.user_group_id
-                FROM user_group_member m
-                JOIN user_group ug
-                  ON ug.user_group_id = m.user_group_id AND ug.enabled = 1
-                WHERE m.user_id = ?
-                """,
-                (user_id,),
-            ).fetchall()
-        return is_admin, {str(row["user_group_id"]) for row in rows}
+        return self._repo.viewer_audience(user_id)
 
     def list_instances_for_api(self, user_id: int) -> list[dict[str, Any]]:
         """Built-in rows + expanded custom servers (hide parent custom-mcp row)."""
@@ -1122,15 +1111,24 @@ class ConnectorService:
                     configs[shared_mcp_server_name(parent.instance_id, name)] = built
         return configs
 
-    async def mcp_spec_for_instance(self, instance_id: str) -> dict[str, Any] | None:
-        """Return the MCP connection spec for one catalog connector instance.
+    async def mcp_spec_for_instance(
+        self,
+        instance_id: str,
+        *,
+        owner_user_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Return the MCP connection spec for one connector instance.
 
-        Covers ``remote`` / ``internal`` / ``stdio`` connectors (the same spec
-        shape agents load through ``mcp_configs_for_user``). Returns ``None``
-        for in-process ``gateway`` connectors (call the Python adapter
-        directly), user-defined ``custom-mcp`` documents, unknown kinds, and
-        credentialed instances that have no usable credentials.
+        Covers catalog ``remote`` / ``internal`` / ``stdio`` connectors and
+        user-defined ``custom-mcp`` servers (synthetic ids ``custom:<server>``
+        resolve *owner_user_id*'s custom document; ``custom:<parent_id>:<server>``
+        resolves the parent by id). Returns ``None`` for in-process ``gateway``
+        connectors (call the Python adapter directly), unknown kinds, and
+        instances that have no usable credentials. Raises ``ValueError`` when a
+        custom MCP server exists but is disabled.
         """
+        if parse_synthetic_instance_id(instance_id) is not None:
+            return await self._custom_mcp_spec(instance_id, owner_user_id=owner_user_id)
         inst = self._repo.get(instance_id)
         if inst is None or is_custom_mcp_kind(inst.kind):
             return None
@@ -1146,6 +1144,29 @@ class ConnectorService:
             creds=creds,
             config=self._config,
         )
+
+    async def _custom_mcp_spec(
+        self,
+        instance_id: str,
+        *,
+        owner_user_id: int | None,
+    ) -> dict[str, Any] | None:
+        resolved = resolve_custom_server_instance(
+            self._repo,
+            self._secret_repo,
+            instance_id=instance_id,
+            owner_user_id=owner_user_id,
+        )
+        if resolved is None:
+            return None
+        parent, server_name, _spec = resolved
+        servers = await self.ensure_fresh_custom_servers(parent.user_id)
+        spec = servers.get(server_name)
+        if not isinstance(spec, dict):
+            return None
+        if not server_enabled(spec):
+            raise ValueError(f"custom MCP server {server_name!r} is disabled")
+        return harness_spec_for_server(spec)
 
     async def mcp_configs_for_user(self, user_id: int) -> dict[str, Any]:
         if not self._repo.connector_feature_allows(user_id):

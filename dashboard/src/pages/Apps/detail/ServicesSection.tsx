@@ -217,10 +217,7 @@ export default function ServicesSection({ appId, open, canManage }: Props) {
     if (!open || !canManage) return;
     connectorsApi
       .listInstances()
-      // Custom MCP servers cannot back MiniApp services yet.
-      .then((data) =>
-        setInstances(data.filter((item) => item.kind !== "custom-mcp")),
-      )
+      .then((data) => setInstances(data))
       .catch(() => setInstances([]));
   }, [open, canManage]);
 

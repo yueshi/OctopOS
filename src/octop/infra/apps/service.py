@@ -89,6 +89,14 @@ from octop.infra.apps.viewgen import render_multi_html, suggest_view
 from octop.infra.connectors.builder import mcp_server_name
 from octop.infra.connectors.catalog import get_catalog_entry
 from octop.infra.connectors.crypto import decrypt_credentials, encrypt_credentials
+from octop.infra.connectors.custom_mcp import (
+    CUSTOM_MCP_KIND,
+    custom_server_bindable,
+    resolve_custom_server_instance,
+)
+from octop.infra.connectors.custom_mcp import (
+    server_enabled as custom_server_enabled,
+)
 from octop.infra.connectors.gateway.adapters.douban import COVER_URL_PREFIXES
 from octop.infra.connectors.gateway.adapters.http_extract import normalize_request_headers
 from octop.infra.connectors.gateway.registry import mcp_tools_for_kind
@@ -4398,23 +4406,11 @@ class AppService:
                     "connector_instance_id is required for provider=connector",
                 )
             else:
-                if self._connector_repo is None:
-                    raise _invalid(
-                        ErrorCode.APP_SOURCE_INVALID,
-                        "connectors are not configured on this server",
-                    )
-                instance = self._connector_repo.get(instance_id)
-                if instance is None:
-                    raise _invalid(
-                        ErrorCode.APP_SOURCE_INVALID,
-                        f"unknown connector: {instance_id!r}",
-                    )
-                instance_kind = instance.kind
-                if not (is_admin or instance.user_id == owner_user_id or instance.shared):
-                    raise _invalid(
-                        ErrorCode.APP_FORBIDDEN,
-                        "only the connector owner can bind it to this app",
-                    )
+                instance_kind = self._resolve_connector_instance(
+                    instance_id,
+                    owner_user_id=owner_user_id,
+                    is_admin=is_admin,
+                )
             tools = [
                 str(item).strip() for item in (raw.get("allowed_tools") or []) if str(item).strip()
             ]
@@ -7701,6 +7697,62 @@ class AppService:
     def _gateway_tool_names(kind: str) -> set[str]:
         return {str(meta.get("name") or "") for meta in mcp_tools_for_kind(kind)}
 
+    def _resolve_connector_instance(
+        self,
+        instance_id: str,
+        *,
+        owner_user_id: int,
+        is_admin: bool,
+    ) -> str:
+        """Resolve a bindable connector id to its kind and enforce ownership.
+
+        Custom MCP servers use the synthetic ids from ``list_instances_for_api``:
+        ``custom:<server>`` resolves the app owner's custom document; the shared
+        form ``custom:<parent_id>:<server>`` resolves the parent by id.
+        """
+        if self._connector_repo is None:
+            raise _invalid(
+                ErrorCode.APP_SOURCE_INVALID,
+                "connectors are not configured on this server",
+            )
+        if instance_id.startswith("custom:"):
+            resolved = resolve_custom_server_instance(
+                self._connector_repo,
+                self._secret_repo,
+                instance_id=instance_id,
+                owner_user_id=owner_user_id,
+            )
+            if resolved is None:
+                raise _invalid(ErrorCode.APP_SOURCE_INVALID, f"unknown connector: {instance_id!r}")
+            parent, server_name, spec = resolved
+            if not custom_server_enabled(spec):
+                raise _invalid(
+                    ErrorCode.APP_SOURCE_INVALID,
+                    f"custom MCP server {server_name!r} is disabled",
+                )
+            _, member_group_ids = self._connector_repo.viewer_audience(owner_user_id)
+            if not custom_server_bindable(
+                parent.user_id,
+                spec,
+                owner_user_id=owner_user_id,
+                is_admin=is_admin,
+                member_group_ids=member_group_ids,
+            ):
+                raise OctopError(
+                    ErrorCode.APP_FORBIDDEN,
+                    "only the connector owner can bind it to this app",
+                )
+            return CUSTOM_MCP_KIND
+        instance = self._connector_repo.get(instance_id)
+        if instance is None:
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, f"unknown connector: {instance_id!r}")
+        if not (is_admin or instance.user_id == owner_user_id or instance.shared):
+            raise OctopError(
+                ErrorCode.APP_FORBIDDEN,
+                "only the connector owner can bind it to this app",
+            )
+        return instance.kind
+
     def _ensure_public_connector(self, user_id: int, kind: str) -> str:
         """Reuse or auto-create one credential-free gateway connector.
 
@@ -7761,16 +7813,21 @@ class AppService:
         instance_id = connector_instance_id.strip()
         if not instance_id or self._connector_repo is None:
             return
-        instance = self._connector_repo.get(instance_id)
-        if instance is None:
-            return  # save_service raises the not-found error
-        if not (is_admin or instance.user_id == owner_user_id or instance.shared):
-            raise OctopError(
-                ErrorCode.APP_FORBIDDEN,
-                "only the connector owner can bind it to this app",
+        try:
+            kind = self._resolve_connector_instance(
+                instance_id,
+                owner_user_id=owner_user_id,
+                is_admin=is_admin,
             )
-        entry = get_catalog_entry(instance.kind)
-        if entry is None or entry.mcp_mode not in _MCP_CONNECTOR_MODES:
+        except OctopError as exc:
+            if exc.code is ErrorCode.APP_SOURCE_INVALID:
+                return  # save_service reports the unknown/disabled instance
+            raise
+        entry = get_catalog_entry(kind)
+        is_mcp = kind == CUSTOM_MCP_KIND or (
+            entry is not None and entry.mcp_mode in _MCP_CONNECTOR_MODES
+        )
+        if not is_mcp:
             return
         runner = self._external_tool_runner
         atool_meta = getattr(runner, "atool_meta", None)
@@ -7778,7 +7835,7 @@ class AppService:
             return
         unknown: list[str] = []
         for tool in allowed_tools:
-            meta = await atool_meta(instance_id, tool)
+            meta = await atool_meta(instance_id, tool, owner_user_id=owner_user_id)
             if meta is None:
                 unknown.append(tool)
             elif not meta.get("read_only"):
@@ -7789,7 +7846,7 @@ class AppService:
         if unknown:
             raise _invalid(
                 ErrorCode.APP_SOURCE_INVALID,
-                f"connector {instance.kind!r} does not provide tools: "
+                f"connector {kind!r} does not provide tools: "
                 f"{', '.join(sorted(unknown))}",
             )
 
@@ -7929,15 +7986,11 @@ class AppService:
         elif not instance_id:
             raise _invalid(ErrorCode.APP_SOURCE_INVALID, "connector_instance_id is required")
         elif self._connector_repo is not None:
-            instance = self._connector_repo.get(instance_id)
-            if instance is None:
-                raise _invalid(ErrorCode.APP_SOURCE_INVALID, f"unknown connector: {instance_id!r}")
-            instance_kind = instance.kind
-            if not (is_admin or instance.user_id == row.owner_user_id or instance.shared):
-                raise OctopError(
-                    ErrorCode.APP_FORBIDDEN,
-                    "only the connector owner can bind it to this app",
-                )
+            instance_kind = self._resolve_connector_instance(
+                instance_id,
+                owner_user_id=row.owner_user_id,
+                is_admin=is_admin,
+            )
         tools = list(dict.fromkeys(item.strip() for item in allowed_tools if item.strip()))
         if not tools:
             raise _invalid(ErrorCode.APP_SOURCE_INVALID, "at least one read-only tool is required")
@@ -8500,6 +8553,7 @@ class AppService:
                     instance_id=declaration.connector_instance_id,
                     tool=clean_tool,
                     args=runner_args,
+                    owner_user_id=row.owner_user_id,
                 )
         if not isinstance(output, str):
             output = str(output)
@@ -10292,6 +10346,7 @@ class AppService:
             instance_id=instance_id,
             tool=tool,
             args={str(k): v for k, v in args.items()},
+            owner_user_id=row.owner_user_id,
         )
         records = _extract_records(output, result_path)
         result = await self.import_rows(

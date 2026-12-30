@@ -154,6 +154,23 @@ class ConnectorRepo:
             ).fetchone()
         return ConnectorRow.from_row(r) if r else None
 
+    def viewer_audience(self, user_id: int) -> tuple[bool, set[str]]:
+        """Whether *user_id* is an admin, and which enabled groups they belong to."""
+        with self._db.connect() as conn:
+            role = conn.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
+            is_admin = role is not None and str(role["role"]) == "admin"
+            rows = conn.execute(
+                """
+                SELECT m.user_group_id
+                FROM user_group_member m
+                JOIN user_group ug
+                  ON ug.user_group_id = m.user_group_id AND ug.enabled = 1
+                WHERE m.user_id = ?
+                """,
+                (user_id,),
+            ).fetchall()
+        return is_admin, {str(row["user_group_id"]) for row in rows}
+
     def list_all(self) -> list[ConnectorRow]:
         with self._db.connect() as conn:
             rows = conn.execute(

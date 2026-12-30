@@ -1299,6 +1299,35 @@ def _assert_connector_instance_usable(
     """App owner / shared / admin may bind a connector instance (same rule as services)."""
     if server.services is None:
         return
+    if instance_id.startswith("custom:"):
+        from octop.infra.connectors.custom_mcp import (  # noqa: PLC0415
+            custom_server_bindable,
+            resolve_custom_server_instance,
+        )
+
+        repo = server.services.repos.connector_repo
+        resolved = resolve_custom_server_instance(
+            repo,
+            server.services.secret_repo,
+            instance_id=instance_id,
+            owner_user_id=row.owner_user_id,
+        )
+        if resolved is None:
+            return  # the runner raises the unknown-connector error
+        parent, _server_name, spec = resolved
+        _, member_group_ids = repo.viewer_audience(row.owner_user_id)
+        if not custom_server_bindable(
+            parent.user_id,
+            spec,
+            owner_user_id=row.owner_user_id,
+            is_admin=user.is_admin,
+            member_group_ids=member_group_ids,
+        ):
+            raise OctopError(
+                ErrorCode.APP_FORBIDDEN,
+                "only the connector owner can bind it to this app",
+            )
+        return
     instance = server.services.repos.connector_repo.get(instance_id)
     if instance is None:
         return  # the runner raises the unknown-connector error
@@ -5357,7 +5386,9 @@ async def save_app_source(
         instance_id = str(body.params.get("instance_id") or "")
         tool = str(body.params.get("tool") or "")
         _assert_connector_instance_usable(server, user, row, instance_id)
-        meta = await _tool_runner(server).atool_meta(instance_id, tool)
+        meta = await _tool_runner(server).atool_meta(
+            instance_id, tool, owner_user_id=row.owner_user_id
+        )
         if meta is None:
             raise OctopError(
                 ErrorCode.APP_SOURCE_INVALID,
@@ -5453,7 +5484,9 @@ async def list_app_source_tools(
                 read_only=bool(meta["read_only"]),
                 input_schema=dict(meta.get("input_schema") or {}),
             )
-            for meta in await runner.alist_tool_meta(instance_id)
+            for meta in await runner.alist_tool_meta(
+                instance_id, owner_user_id=row.owner_user_id
+            )
         ]
     )
 

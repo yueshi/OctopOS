@@ -1278,10 +1278,7 @@ export default function AppDetailPage({
     setSourceOpen(true);
     void connectorsApi
       .listInstances()
-      // Custom MCP servers cannot back MiniApp data sources yet.
-      .then((data) =>
-        setSourceInstances(data.filter((item) => item.kind !== "custom-mcp")),
-      )
+      .then((data) => setSourceInstances(data))
       .catch(() => setSourceInstances([]));
     if (existing?.kind === "external") {
       void loadSourceTools(String(existing.params.instance_id || ""));

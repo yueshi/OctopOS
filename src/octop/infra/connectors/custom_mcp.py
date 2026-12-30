@@ -8,6 +8,7 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 from octop.i18n.domains.errors import error_message
+from octop.infra.connectors.crypto import decrypt_credentials
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.utils.secret_fields import blank_secret
 from octop.infra.utils.ssrf_guard import (
@@ -77,6 +78,58 @@ def parse_synthetic_instance_id(instance_id: str) -> str | None:
         return None
     name = instance_id.removeprefix("custom:")
     return name if name else None
+
+
+def resolve_custom_server_instance(
+    repo: Any,
+    secret_repo: Any,
+    *,
+    instance_id: str,
+    owner_user_id: int | None,
+) -> tuple[Any, str, dict[str, Any]] | None:
+    """Resolve a synthetic custom-MCP id to ``(parent_row, server_name, spec)``.
+
+    ``custom:<parent_id>:<server>`` (shared viewer form) resolves the parent by
+    id; ``custom:<server>`` (own form) resolves *owner_user_id*'s custom MCP
+    document. Returns ``None`` when the id, parent, or server cannot be found.
+    """
+    if repo is None or secret_repo is None:
+        return None
+    rest = parse_synthetic_instance_id(instance_id)
+    if not rest:
+        return None
+    if ":" in rest:
+        parent_id, server_name = rest.split(":", 1)
+        parent = repo.get(parent_id) if parent_id else None
+        if parent is None or not is_custom_mcp_kind(parent.kind):
+            return None
+    else:
+        if owner_user_id is None:
+            return None
+        server_name = rest
+        parent = repo.get_by_user_kind(owner_user_id, CUSTOM_MCP_KIND)
+        if parent is None:
+            return None
+    blob = getattr(parent, "credential_blob", None)
+    payload = decrypt_credentials(secret_repo, blob) if blob else {}
+    spec = extract_servers(payload).get(server_name)
+    if not isinstance(spec, dict):
+        return None
+    return parent, server_name, spec
+
+
+def custom_server_bindable(
+    parent_user_id: int,
+    spec: dict[str, Any],
+    *,
+    owner_user_id: int,
+    is_admin: bool,
+    member_group_ids: set[str],
+) -> bool:
+    """Whether an app owned by *owner_user_id* may bind this custom MCP server."""
+    if is_admin or parent_user_id == owner_user_id:
+        return True
+    return shared_server_visible(spec, is_admin=is_admin, member_group_ids=member_group_ids)
 
 
 def server_enabled(spec: dict[str, Any]) -> bool:

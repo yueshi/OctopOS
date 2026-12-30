@@ -547,11 +547,18 @@ class _MetaRunner:
         self.metas = metas
 
     async def arun(
-        self, *, instance_id: str, tool: str, args: dict[str, object]
+        self,
+        *,
+        instance_id: str,
+        tool: str,
+        args: dict[str, object],
+        owner_user_id: int | None = None,
     ) -> str:
         raise AssertionError("setup-plan preflight must not call the tool")
 
-    async def atool_meta(self, instance_id: str, tool: str) -> dict[str, object] | None:
+    async def atool_meta(
+        self, instance_id: str, tool: str, *, owner_user_id: int | None = None
+    ) -> dict[str, object] | None:
         del instance_id
         return self.metas.get(tool)
 
