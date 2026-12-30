@@ -538,3 +538,132 @@ async def test_supersede_closes_the_plan_and_audits_it(world: World) -> None:
     assert superseded.status == "superseded"
     actions = {row.action for row in world.audit_repo.query(target=plan.plan_id, limit=50)}
     assert "miniapp.setup_plan.supersede" in actions
+
+
+class _MetaRunner:
+    """Runner double exposing live MCP metadata for setup-plan preflight."""
+
+    def __init__(self, metas: dict[str, dict[str, object]]) -> None:
+        self.metas = metas
+
+    async def arun(
+        self, *, instance_id: str, tool: str, args: dict[str, object]
+    ) -> str:
+        raise AssertionError("setup-plan preflight must not call the tool")
+
+    async def atool_meta(self, instance_id: str, tool: str) -> dict[str, object] | None:
+        del instance_id
+        return self.metas.get(tool)
+
+
+@pytest.mark.asyncio
+async def test_mcp_service_preflight_propose_confirm_execute(world: World) -> None:
+    from octop.infra.db.repos.app_bindings import LightAppBindingRepo
+    from octop.infra.db.repos.app_services import LightAppServiceRepo
+    from octop.infra.db.repos.connectors import ConnectorRepo
+
+    await world.workspace.awrite_text("inbound/imports/books.csv", CSV)
+    connector_repo = ConnectorRepo(world.db)
+    connector_repo.create(
+        instance_id="gh1",
+        user_id=world.user_id,
+        kind="github",
+        display_name="GitHub",
+        mcp_server_name="github__gh1",
+    )
+    read_meta = {
+        "name": "search_repos",
+        "description": "Search",
+        "read_only": True,
+        "input_schema": {},
+    }
+    write_meta = {
+        "name": "create_issue",
+        "description": "Write",
+        "read_only": False,
+        "input_schema": {},
+    }
+    runner = _MetaRunner({"search_repos": read_meta, "create_issue": write_meta})
+    service = AppService(
+        app_repo=world.repo,
+        agent_repo=AgentRepo(world.db),
+        user_repo=UserRepo(world.db),
+        workspaces=_Workspaces(world.agent_id, world.workspace),
+        secret_repo=SecretRepo(world.db),
+        audit_repo=AuditRepo(world.db),
+        setup_plan_repo=world.plan_repo,
+        connector_repo=connector_repo,
+        service_repo=LightAppServiceRepo(world.db),
+        binding_repo=LightAppBindingRepo(world.db),
+        external_tool_runner=runner,
+    )
+    columns = [
+        {"name": "title", "label": "书名", "type": "string"},
+        {"name": "author", "label": "作者", "type": "string"},
+    ]
+    base_service = {
+        "name": "gh",
+        "provider": "connector",
+        "connector_instance_id": "gh1",
+        "allowed_tools": ["search_repos"],
+    }
+
+    for tools in (["create_issue"], ["missing_tool"]):
+        with pytest.raises(OctopError):
+            await service.propose_setup_plan(
+                agent_id=world.agent_id,
+                user_id=world.user_id,
+                thread_id=None,
+                path="inbound/imports/books.csv",
+                name="读书记录",
+                columns=columns,
+                services=[{**base_service, "allowed_tools": tools}],
+            )
+
+    plan = await service.propose_setup_plan(
+        agent_id=world.agent_id,
+        user_id=world.user_id,
+        thread_id=None,
+        path="inbound/imports/books.csv",
+        name="读书记录",
+        columns=columns,
+        services=[base_service],
+    )
+    assert plan.table["services"][0]["allowed_tools"] == ["search_repos"]
+
+    # Confirm re-checks the stored services against live MCP metadata.
+    full_metas = dict(runner.metas)
+    runner.metas = {"create_issue": write_meta}
+    with pytest.raises(OctopError):
+        await service.confirm_setup_plan(
+            plan.plan_id,
+            user_id=world.user_id,
+            revision=plan.revision,
+            name="读书记录",
+            columns=_main_columns(plan),
+        )
+    runner.metas = full_metas
+
+    ready = await service.confirm_setup_plan(
+        plan.plan_id,
+        user_id=world.user_id,
+        revision=plan.revision,
+        name="读书记录",
+        columns=_main_columns(plan),
+    )
+    assert ready.status == PLAN_DRY_RUN_READY
+
+    # Execute also re-checks before importing or applying extras.
+    runner.metas = {"create_issue": write_meta}
+    with pytest.raises(OctopError):
+        await service.execute_setup_plan(
+            plan.plan_id, user_id=world.user_id, revision=ready.revision
+        )
+    runner.metas = full_metas
+
+    imported = await service.execute_setup_plan(
+        plan.plan_id, user_id=world.user_id, revision=ready.revision
+    )
+    assert imported.status == PLAN_IMPORTED
+    services = LightAppServiceRepo(world.db).list_for_app(imported.app_id)
+    assert [item.name for item in services] == ["gh"]

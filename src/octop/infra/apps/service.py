@@ -281,7 +281,7 @@ class ExternalToolRunner(Protocol):
     kept as a protocol so the app service stays free of connector imports.
     """
 
-    def run(self, *, instance_id: str, tool: str, args: dict[str, Any]) -> str: ...
+    async def arun(self, *, instance_id: str, tool: str, args: dict[str, Any]) -> str: ...
 
 
 class AppRecord(Protocol):
@@ -491,6 +491,7 @@ IMPORT_MODES = (IMPORT_MODE_APPEND, IMPORT_MODE_REPLACE)
 
 SERVICE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 SERVICE_PROVIDERS = ("connector", "external", "extension")
+_MCP_CONNECTOR_MODES = frozenset({"remote", "internal", "stdio"})
 SERVICE_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 SERVICE_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 SERVICE_MEDIA_TOKEN_TTL_SECONDS = 1800
@@ -4605,6 +4606,11 @@ class AppService:
             owner_user_id=user_id,
             is_admin=self.is_admin(user_id),
         )
+        await self._validate_plan_services_mcp(
+            clean_services,
+            owner_user_id=user_id,
+            is_admin=self.is_admin(user_id),
+        )
         clean_capabilities = (
             list(app_capabilities.validate_agent_settable(capabilities))
             if capabilities is not None
@@ -4772,6 +4778,11 @@ class AppService:
             elif "capabilities" in plan.table:
                 extras["capabilities"] = plan.table["capabilities"]
         table = {"tables": normalized, **extras}
+        await self._validate_plan_services_mcp(
+            _plan_services_from_payload(table),
+            owner_user_id=plan.user_id,
+            is_admin=self.is_admin(user_id),
+        )
         main_table = normalized[0]
         next_revision = plan.revision + 1 if plan.status == PLAN_DRY_RUN_FAILED else plan.revision
         confirmed = self._plan_repo().transition(
@@ -4937,6 +4948,11 @@ class AppService:
         if app is None:
             raise OctopError.localized(ErrorCode.APP_NOT_FOUND)
         source_data = await self._plan_source_data(plan)
+        await self._validate_plan_services_mcp(
+            _plan_services_from_payload(plan.table),
+            owner_user_id=plan.user_id,
+            is_admin=self.is_admin(user_id),
+        )
         importing = self._plan_repo().transition(
             plan_id,
             expected_status=plan.status,
@@ -7728,6 +7744,86 @@ class AppService:
             )
         return instance_id
 
+    async def validate_mcp_service_tools(
+        self,
+        *,
+        owner_user_id: int,
+        connector_instance_id: str,
+        allowed_tools: Sequence[str],
+        is_admin: bool,
+    ) -> None:
+        """Validate declared tool names against an MCP connector instance.
+
+        Gateway connectors are validated synchronously in ``save_service`` from
+        their static tool list. MCP connectors (remote/internal/stdio) need a
+        live ``tools/list`` call, so callers await this before saving.
+        """
+        instance_id = connector_instance_id.strip()
+        if not instance_id or self._connector_repo is None:
+            return
+        instance = self._connector_repo.get(instance_id)
+        if instance is None:
+            return  # save_service raises the not-found error
+        if not (is_admin or instance.user_id == owner_user_id or instance.shared):
+            raise OctopError(
+                ErrorCode.APP_FORBIDDEN,
+                "only the connector owner can bind it to this app",
+            )
+        entry = get_catalog_entry(instance.kind)
+        if entry is None or entry.mcp_mode not in _MCP_CONNECTOR_MODES:
+            return
+        runner = self._external_tool_runner
+        atool_meta = getattr(runner, "atool_meta", None)
+        if atool_meta is None:
+            return
+        unknown: list[str] = []
+        for tool in allowed_tools:
+            meta = await atool_meta(instance_id, tool)
+            if meta is None:
+                unknown.append(tool)
+            elif not meta.get("read_only"):
+                raise _invalid(
+                    ErrorCode.APP_SOURCE_INVALID,
+                    f"tool {tool!r} is not read-only and cannot back a service",
+                )
+        if unknown:
+            raise _invalid(
+                ErrorCode.APP_SOURCE_INVALID,
+                f"connector {instance.kind!r} does not provide tools: "
+                f"{', '.join(sorted(unknown))}",
+            )
+
+    async def _validate_plan_services_mcp(
+        self,
+        services: Sequence[Mapping[str, Any]],
+        *,
+        owner_user_id: int,
+        is_admin: bool,
+    ) -> None:
+        """Live MCP tool validation for setup-plan services.
+
+        ``_normalize_plan_services`` mirrors the synchronous ``save_service``
+        checks (gateway tool lists are static). MCP connectors need a live
+        ``tools/list`` call, so the async plan stages await this after it.
+        """
+        for item in services:
+            if not isinstance(item, Mapping):
+                continue
+            instance_id = str(item.get("connector_instance_id") or "").strip()
+            if not instance_id:
+                continue
+            tools = [
+                str(tool).strip()
+                for tool in (item.get("allowed_tools") or [])
+                if str(tool).strip()
+            ]
+            await self.validate_mcp_service_tools(
+                owner_user_id=owner_user_id,
+                connector_instance_id=instance_id,
+                allowed_tools=tools,
+                is_admin=is_admin,
+            )
+
     def save_service(
         self,
         row: AppRecord,
@@ -8400,8 +8496,7 @@ class AppService:
                         ErrorCode.APP_SOURCE_INVALID,
                         "external services are not available on this server",
                     )
-                output = await asyncio.to_thread(
-                    runner.run,
+                output = await runner.arun(
                     instance_id=declaration.connector_instance_id,
                     tool=clean_tool,
                     args=runner_args,
@@ -10193,8 +10288,7 @@ class AppService:
         cursor = params.get("cursor")
         if cursor_arg and cursor not in (None, ""):
             args[cursor_arg] = cursor
-        output = await asyncio.to_thread(
-            self._external_tool_runner.run,
+        output = await self._external_tool_runner.arun(
             instance_id=instance_id,
             tool=tool,
             args={str(k): v for k, v in args.items()},

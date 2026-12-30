@@ -106,7 +106,7 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 
 - `app_inspect_file` 只读检查；`app_propose_plan` 生成 `app_setup_plans` 中的 `draft` 计划，**不创建应用**。
 - 对话里的计划卡承载确认、预检和导入：确认后后端创建空应用并 dry-run；用户再点“执行导入”才写数据。所有步骤幂等（`plan_id + revision + source_hash + dry_run_hash`）。
-- 计划支持多 sheet/多表：`tables` 列表一次确认、一次导入，每张表独立 dry-run 结果；服务/能力可随计划一起声明，计划卡内可编辑，确认时按 `save_service` / `set_capabilities` 的同等约束预检（连接器归属、工具白名单、URL 前缀、请求头、TTL/限流、Owner-only 能力），导入后按同一确认执行。
+- 计划支持多 sheet/多表：`tables` 列表一次确认、一次导入，每张表独立 dry-run 结果；服务/能力可随计划一起声明，计划卡内可编辑，确认时按 `save_service` / `set_capabilities` 的同等约束预检（连接器归属、工具白名单、URL 前缀、请求头、TTL/限流、Owner-only 能力），导入后按同一确认执行。外部 MCP 连接器的工具名与只读性在提议、确认、执行各阶段现场 `tools/list` 预检。
 - 计划进行中 `app_create` / `app_import_rows` 会被工具拒绝（`app_cancel_plan` 可退出）；`dry_run=true` 不再触发 HITL，正式导入仍走 HITL（非计划路径）。
 - 破坏性/安全操作（删除、改结构、删行、公开/分享、集成写操作）不能并入计划，仍逐项强制审批。
 - 旧 `app_inspect_card` 只读；计划卡从 `GET /api/apps/setup-plans/{plan_id}` 回显状态，历史刷新不会重复出现“确认并继续”。
@@ -251,14 +251,14 @@ orders            public_visible=false   全量内部数据
 | 类型 | `kind` | 行为 |
 |---|---|---|
 | 工作区文件 | `workspace_file` | 按路径重新导入；支持 `upsert_key`、`include_pii` |
-| 外部连接器 | `external` | 调一个只读 MCP/连接器工具，取结果 JSON，按 `result_path` 提取记录 |
+| 外部连接器 | `external` | 调一个只读连接器工具（gateway adapter 或 `remote`/`internal`/`stdio` MCP connector），取结果 JSON，按 `result_path` 提取记录 |
 | 手动运行 | — | `POST /api/apps/{id}/sources/{source_id}/run` |
 | 定时运行 | — | 保存 `schedule_seconds > 0` 自动生成 `light_app_schedules`（`sync_source`）；30 秒扫描 + DB 租约/心跳领取；失败指数退避，上限 24h |
 
 约束：
 
 - 一张表只能绑定一个数据源。
-- 外部工具必须是只读（`_require_read_only`）；参数与结果路径可配置；支持 `cursor_arg` / `cursor_path` 增量游标，成功后写回 `params_json`。
+- 外部工具必须是只读（gateway adapter 工具表或 MCP 工具 `readOnlyHint is not False`；调用时再次复查）；参数与结果路径可配置；支持 `cursor_arg` / `cursor_path` 增量游标，成功后写回 `params_json`。用户自定义 `custom-mcp` 暂不支持作为数据源/服务。
 - `mode=append|replace`；`replace` 在导入结果为空时拒绝，避免把表清空。
 - 数据源同步按 `(source_id, table, mapping, 批次内容)` 生成 `client_request_id`：超时/崩溃后重试同一批次会跳过已写入行；内容或映射变化视为新批次。追加型“全量快照”源仍应配置 `upsert_key`，否则每次新批次都会追加整表。
 - 外部数据源与 `light_app_services` 是两条路径：数据源同步到表；服务调用按次读取并缓存。
@@ -268,7 +268,7 @@ orders            public_visible=false   全量内部数据
 - **声明**：`light_app_services`（schema v36）记录页面可调用的服务名、provider、connector 实例、只读工具白名单、URL 前缀、缓存 TTL、每分钟调用上限；owner/admin 通过 `/apps/{id}/services` 管理，保存时同步一个同名 connector/external binding。
 - **公开 HTTP 一等公民**：保存服务时 `connector_instance_id` 可留空，服务端复用或自动创建当前 owner 的 `http-extract` 实例；工具为 `fetch_json` / `fetch_text` / `fetch_html`，必须配置 URL 前缀。服务声明还可设置受限请求头（`User-Agent`、`Referer`、`Accept`、`Accept-Language`），用于有反爬默认头要求的公开页面。`public_live` 仍只读缓存、不会发起 live 调用。这样简单公开 JSON/文本接口不需要先手工创建连接器。
 - **页面调用**：`octopApp.service("douban").call("fetch_json", {url})` → bridge 检查 `external.fetch` → `POST /apps/{id}/services/{name}/call`。需要展示“是否缓存/何时过期”时用 `.callDetailed(...)`，返回 `{value, cached, expires_at}`。
-- **约束**：只支持 in-process gateway connector 的只读工具；参数中的 `url` 必须命中声明的前缀；适配器自带 SSRF/5 MB/20 s 限制；每服务默认 30 次/分钟；结果按 TTL 缓存到 `light_app_service_cache`，缓存命中不占实时配额。
+- **约束**：支持 in-process gateway connector（adapter 直调）与 `remote` / `internal` / `stdio` MCP connector（经 connector 凭证与 spec 开 MCP 会话；工具须存在且非只读标记不为 false，列表超时 15s、调用 20s）；用户自定义 `custom-mcp` 暂不支持；gateway 工具参数中的 `url` 必须命中声明的前缀；适配器自带 SSRF/5 MB/20 s 限制；每服务默认 30 次/分钟；结果按 TTL 缓存到 `light_app_service_cache`，缓存命中不占实时配额。
 - **图片**：`service(name).image(url)` → 服务端按同一前缀/SSRF/5 MB 规则拉取 → 存 `assets/` → 页面用 `octopApp.asset(name)`；公开链接新增 `GET /api/public/apps/{token}/assets/{name}`。
 - **公开链接**：`public_live=true` 的服务可经公开页 `service(name).call()` 读取 **缓存**；端点只查 `light_app_service_cache`，不会发起 live 调用。
 - **豆瓣 adapter（2026-11-18）**：`douban` gateway connector 提供 `search_books` / `get_book` / `get_cover`；读书记录工作台声明 `douban` 服务即可查询，封面走 `serviceImage`，服务未填 URL 前缀时自动带 `img*.doubanio.com` 白名单。
@@ -350,7 +350,7 @@ owner/admin 可以让 Agent 使用两组工具：
 
 ### 2.9 工作台看板（Board）
 
-- 每个用户多个 Board；独立 URL `/apps/boards/{board_id}` 与全屏 `/apps/boards/{board_id}/view`。
+- 每个用户多个 Board；独立 URL `/miniapps/boards/{board_id}` 与全屏 `/miniapps/boards/{board_id}/view`。
 - 12 列网格；每个单元格 `{app_id,x,y,w,h,locked,z}`；最多 24 个应用。
 - 卡片可自由重叠：拖动、缩放或点击卡片把手会把卡片提到最前；卡片「层级」菜单可上调一层/下调一层；聚焦卡片后方向键逐格移动、Shift+方向键逐格调整大小。层叠顺序写入 `z` 随布局保存；自动排列仍可一键整理成不重叠的紧凑网格。
 - 工具栏「操作提示」汇总拖动、缩放、键盘微调、层级、重叠、锁定、添加移除与自动排列等操作；画布底部保留一行精简提示。
@@ -368,7 +368,7 @@ owner/admin 可以让 Agent 使用两组工具：
 | 服务端持久化 | `miniapp_boards.layout_json` + CAS 版本，冲突提示并重载 | ✅ |
 | 布局操作 | 12 列网格、自由重叠（`z` 层叠序，上调/下调一层）、拖拽、缩放、键盘逐格微调、锁定、撤销（历史 20 步）、自动排列 | ✅ |
 | 多板 | 板列表 + 图库（预览图、创建/改名/删除）+ 切换器 | ✅ |
-| 全屏展示 | `/apps/boards/{board_id}/view`，独立路由、懒加载、ESC 退出 | ✅ |
+| 全屏展示 | `/miniapps/boards/{board_id}/view`，独立路由、懒加载、ESC 退出 | ✅ |
 | 单元格内容 | 仅渲染 MiniApp（复用 `MiniAppFrame`，继承能力位与桥） | ⚠️ 不能放标题/文本/分隔线/指标卡 |
 | 单元格上限 | 24（`MAX_BOARD_ITEMS`） | ⚠️ 「每屏一应用」的墙会撞顶 |
 | 自动刷新 | 无板级 `refresh_seconds`（原设计有），依赖每个 MiniApp 自身的 `data_version` 轮询（5 秒） | ◐ 可接受 |
@@ -1445,7 +1445,7 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 7. IM 私聊 `/bind` 绑定 owner → `app_share_link` 返回一次性链接 → 兑换后只能访问该 app。
 8. 配一个数据源 + `sync_source` 调度 → 观察 `last_status` / `next_run_at`；再发一条入站 Webhook 测试事件。
 9. 成员页：owner 添加平台成员 / guest、创建邀请与加入码、逐表开启 `member_visible`；agent 宿主只读审批。
-10. 非成员打开 `/apps/{id}` → 403「申请加入 / 使用加入码」；受邀 guest 走 `/join` → `/my` → 应用，只看到可见表和自己的行。
+10. 非成员打开 `/miniapps/{id}` → 403「申请加入 / 使用加入码」；受邀 guest 走 `/join` → `/my` → 应用，只看到可见表和自己的行。
 11. IM 边界：群聊 / 未绑定私聊只应拿到链接 / 加入码，app 数据工具应被拒绝；guest 在 `/my` 生成 `/link` 码，私聊发送后 `app_share_link` 返回个人入口。
 12. 公开分享卡片：`/p/{token}` 用 `view-source` 看 `og:*` 与 `og:image`；直接访问 `share.png` 拿到 300×300 PNG；把链接贴进微信聊天，看是否出卡片与缩略图；改封面后等缓存或用 `?v=2` 绕过。
 13. 扩展写服务（V1-B）：管理员在「服务」面板配 `provider=extension` 的 `base_url` / token / 读写工具 → 建 `video-workbench` 应用 → 上传视频（> 4 MB 走分片）→ 触发审片写工具 → 重复同一 `idempotencyKey` 确认不重复写 → 同 key 改参数应 409 → 播放用 `mediaUrl` 取到的短时 URL 验证 Range/206。

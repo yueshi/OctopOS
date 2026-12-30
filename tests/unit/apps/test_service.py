@@ -107,7 +107,7 @@ class FakeExternalToolRunner:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, object]]] = []
 
-    def run(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+    async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
         self.calls.append((instance_id, tool, dict(args)))
         return json.dumps({"ok": True, "tool": tool})
 
@@ -1493,7 +1493,7 @@ async def test_run_source_external_uses_runner(world: World) -> None:
     calls: list[dict[str, object]] = []
 
     class _Runner:
-        def run(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+        async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
             calls.append({"instance_id": instance_id, "tool": tool, "args": args})
             return json.dumps(
                 {
@@ -1549,7 +1549,7 @@ async def test_run_source_external_uses_runner(world: World) -> None:
     assert view.last_status == "ok" and view.last_row_count == 1
 
     class _Failing:
-        def run(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+        async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
             raise RuntimeError("network down")
 
     failing_service = _Svc(
@@ -1572,7 +1572,7 @@ async def test_external_source_cursor_advances_between_runs(world: World) -> Non
     calls: list[dict[str, object]] = []
 
     class _Runner:
-        def run(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+        async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
             del instance_id, tool
             calls.append(dict(args))
             return json.dumps(
@@ -1705,7 +1705,7 @@ async def test_external_source_auto_disables_after_repeated_failures(world: Worl
     row = world.service.get(app_id)
 
     class _Failing:
-        def run(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+        async def arun(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
             raise RuntimeError("network down")
 
     world.service._external_tool_runner = _Failing()  # type: ignore[assignment]
@@ -4888,3 +4888,86 @@ async def test_agent_owner_gets_read_only_view_of_member_apps(world: World) -> N
         for row, permission in world.service.list_for_user(world.alice_id, is_admin=False)
     }
     assert alice_apps[app.app_id] == "view"
+
+
+class _MetaRunner:
+    """Runner double exposing live MCP metadata for validate_mcp_service_tools."""
+
+    def __init__(self, metas: dict[str, dict[str, object]]) -> None:
+        self.metas = metas
+
+    async def arun(
+        self, *, instance_id: str, tool: str, args: dict[str, object]
+    ) -> str:
+        raise AssertionError("validate_mcp_service_tools must not call the tool")
+
+    async def atool_meta(self, instance_id: str, tool: str) -> dict[str, object] | None:
+        del instance_id
+        return self.metas.get(tool)
+
+
+async def test_validate_mcp_service_tools_checks_live_meta(world: World) -> None:
+    await _create(world)
+    instance_id = _connector_instance(world, owner_id=world.alice_id, kind="github")
+    world.service._external_tool_runner = _MetaRunner(  # type: ignore[assignment]
+        {
+            "search_repos": {
+                "name": "search_repos",
+                "description": "Search",
+                "read_only": True,
+                "input_schema": {},
+            },
+            "create_issue": {
+                "name": "create_issue",
+                "description": "Write",
+                "read_only": False,
+                "input_schema": {},
+            },
+        }
+    )
+
+    await world.service.validate_mcp_service_tools(
+        owner_user_id=world.alice_id,
+        connector_instance_id=instance_id,
+        allowed_tools=["search_repos"],
+        is_admin=False,
+    )
+
+    with pytest.raises(OctopError) as exc:
+        await world.service.validate_mcp_service_tools(
+            owner_user_id=world.alice_id,
+            connector_instance_id=instance_id,
+            allowed_tools=["search_repos", "missing"],
+            is_admin=False,
+        )
+    _assert_code(exc, ErrorCode.APP_SOURCE_INVALID)
+    assert "missing" in exc.value.message
+
+    with pytest.raises(OctopError) as exc:
+        await world.service.validate_mcp_service_tools(
+            owner_user_id=world.alice_id,
+            connector_instance_id=instance_id,
+            allowed_tools=["create_issue"],
+            is_admin=False,
+        )
+    _assert_code(exc, ErrorCode.APP_SOURCE_INVALID)
+
+    # Gateway connectors are validated synchronously in save_service.
+    gateway_id = _connector_instance(world, owner_id=world.alice_id, kind="baidu-map")
+    await world.service.validate_mcp_service_tools(
+        owner_user_id=world.alice_id,
+        connector_instance_id=gateway_id,
+        allowed_tools=["anything"],
+        is_admin=False,
+    )
+
+    # Another user's connector cannot be bound by the app owner.
+    bob_instance = _connector_instance(world, owner_id=world.bob_id, kind="github")
+    with pytest.raises(OctopError) as exc:
+        await world.service.validate_mcp_service_tools(
+            owner_user_id=world.alice_id,
+            connector_instance_id=bob_instance,
+            allowed_tools=["search_repos"],
+            is_admin=False,
+        )
+    _assert_code(exc, ErrorCode.APP_FORBIDDEN)

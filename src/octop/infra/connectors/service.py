@@ -1122,6 +1122,31 @@ class ConnectorService:
                     configs[shared_mcp_server_name(parent.instance_id, name)] = built
         return configs
 
+    async def mcp_spec_for_instance(self, instance_id: str) -> dict[str, Any] | None:
+        """Return the MCP connection spec for one catalog connector instance.
+
+        Covers ``remote`` / ``internal`` / ``stdio`` connectors (the same spec
+        shape agents load through ``mcp_configs_for_user``). Returns ``None``
+        for in-process ``gateway`` connectors (call the Python adapter
+        directly), user-defined ``custom-mcp`` documents, unknown kinds, and
+        credentialed instances that have no usable credentials.
+        """
+        inst = self._repo.get(instance_id)
+        if inst is None or is_custom_mcp_kind(inst.kind):
+            return None
+        entry = get_catalog_entry(inst.kind)
+        if entry is None or entry.mcp_mode not in {"remote", "internal", "stdio"}:
+            return None
+        creds = await self.ensure_fresh_credentials(inst.instance_id, inst.kind)
+        if not creds and entry.auth_kind != "none":
+            return None
+        return build_http_mcp_spec(
+            entry=entry,
+            instance_id=inst.instance_id,
+            creds=creds,
+            config=self._config,
+        )
+
     async def mcp_configs_for_user(self, user_id: int) -> dict[str, Any]:
         if not self._repo.connector_feature_allows(user_id):
             return {}

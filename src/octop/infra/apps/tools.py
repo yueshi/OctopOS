@@ -1150,6 +1150,13 @@ def build_app_tools(
             row = _get_for_actor(
                 service, app_id, agent_id, user_id, "edit_structure", action=Action.MANAGE_BINDINGS
             )
+            if connector_instance_id and str(provider).strip().lower() != "extension":
+                await service.validate_mcp_service_tools(
+                    owner_user_id=row.owner_user_id,
+                    connector_instance_id=connector_instance_id,
+                    allowed_tools=allowed_tools,
+                    is_admin=service.is_admin(user_id),
+                )
             view = service.save_service(
                 row,
                 name=name,

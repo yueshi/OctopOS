@@ -889,6 +889,109 @@ async def test_sources_lifecycle_and_permissions(
     assert r.status_code == 404
 
 
+async def test_mcp_source_lifecycle_and_instance_ownership(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.connectors.service import ConnectorService
+    from octop.infra.db.repos.secrets import SecretRepo
+    from octop.infra.db.repos.settings import SettingsRepo
+
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    assert srv.services is not None
+    alice = srv.services.user_repo.get_by_username("alice")
+    bob = srv.services.user_repo.get_by_username("bob")
+    assert alice is not None and bob is not None
+    repo = srv.services.repos.connector_repo
+    repo.create(
+        instance_id="gh1",
+        user_id=alice.id,
+        kind="github",
+        display_name="GitHub",
+        mcp_server_name="github__gh1",
+    )
+    ConnectorService(
+        repo=repo,
+        secret_repo=SecretRepo(srv.services.db),
+        settings_repo=SettingsRepo(srv.services.db),
+        config=srv.services.config,
+    ).encrypt_and_store(instance_id="gh1", payload={"token": "ghp_test"})
+    repo.create(
+        instance_id="gh_bob",
+        user_id=bob.id,
+        kind="github",
+        display_name="Bob GitHub",
+        mcp_server_name="github__gh_bob",
+    )
+
+    async def fake_list(spec: dict[str, object]) -> list[dict[str, object]]:
+        assert "api.githubcopilot.com" in str(spec["url"])
+        return [
+            {
+                "name": "search_repos",
+                "description": "Search repos",
+                "read_only": True,
+                "input_schema": {"type": "object"},
+            }
+        ]
+
+    async def fake_call(
+        spec: dict[str, object], tool: str, args: dict[str, object]
+    ) -> str:
+        assert tool == "search_repos"
+        assert "api.githubcopilot.com" in str(spec["url"])
+        assert args == {"q": "octop"}
+        return json.dumps([{"name": "octop"}, {"name": "octopos"}])
+
+    monkeypatch.setattr("octop.infra.apps.sources._mcp_list_tools", fake_list)
+    monkeypatch.setattr("octop.infra.apps.sources._mcp_call_tool", fake_call)
+
+    # Tool listing for the binding dialog goes through the MCP connector.
+    r = await client.get(
+        f"/api/apps/{app_id}/source-tools", headers=alice_auth, params={"instance_id": "gh1"}
+    )
+    assert r.status_code == 200, r.text
+    assert [t["name"] for t in r.json()["tools"]] == ["search_repos"]
+    assert r.json()["tools"][0]["read_only"] is True
+
+    # Another user's connector cannot be inspected or bound.
+    r = await client.get(
+        f"/api/apps/{app_id}/source-tools",
+        headers=alice_auth,
+        params={"instance_id": "gh_bob"},
+    )
+    assert r.status_code == 403
+    r = await client.put(
+        f"/api/apps/{app_id}/sources/src_mcp",
+        headers=alice_auth,
+        json={
+            "table_key": "main",
+            "kind": "external",
+            "params": {"instance_id": "gh_bob", "tool": "search_repos"},
+        },
+    )
+    assert r.status_code == 403
+
+    # Bind the MCP connector as a data source and run it.
+    r = await client.put(
+        f"/api/apps/{app_id}/sources/src_mcp",
+        headers=alice_auth,
+        json={
+            "table_key": "main",
+            "kind": "external",
+            "mode": "append",
+            "params": {"instance_id": "gh1", "tool": "search_repos", "args": {"q": "octop"}},
+            "mapping": {"name": "title"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    r = await client.post(f"/api/apps/{app_id}/sources/src_mcp/run", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["table"], body["imported"], body["skipped"]) == ("main", 2, 0)
+
+
 async def test_schedule_api_lifecycle(
     env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
 ) -> None:
@@ -3599,6 +3702,98 @@ async def test_service_declaration_crud(
     assert r.json()["services"] == []
     r = await client.get(f"/api/apps/{app_id}/bindings", headers=alice_auth)
     assert [item["binding_id"] for item in r.json()["bindings"]] == ["dataset"]
+
+
+async def test_mcp_service_declaration_validates_live_tools_and_calls(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.connectors.service import ConnectorService
+    from octop.infra.db.repos.secrets import SecretRepo
+    from octop.infra.db.repos.settings import SettingsRepo
+
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(
+        srv,
+        agent_id,
+        "alice",
+        capabilities=["data.read", "data.write", "external.fetch"],
+    )
+    assert srv.services is not None
+    alice = srv.services.user_repo.get_by_username("alice")
+    assert alice is not None
+    repo = srv.services.repos.connector_repo
+
+    async def fake_list(spec: dict[str, object]) -> list[dict[str, object]]:
+        assert "api.githubcopilot.com" in str(spec["url"])
+        return [
+            {
+                "name": "search_repos",
+                "description": "Search",
+                "read_only": True,
+                "input_schema": {},
+            },
+            {
+                "name": "create_issue",
+                "description": "Write",
+                "read_only": False,
+                "input_schema": {},
+            },
+        ]
+
+    async def fake_call(spec: dict[str, object], tool: str, args: dict[str, object]) -> str:
+        assert "api.githubcopilot.com" in str(spec["url"])
+        assert tool == "search_repos" and args == {"q": "octop"}
+        return json.dumps({"items": [{"name": "octop"}]})
+
+    monkeypatch.setattr("octop.infra.apps.sources._mcp_list_tools", fake_list)
+    monkeypatch.setattr("octop.infra.apps.sources._mcp_call_tool", fake_call)
+
+    repo.create(
+        instance_id="gh1",
+        user_id=alice.id,
+        kind="github",
+        display_name="GitHub",
+        mcp_server_name="github__gh1",
+    )
+    ConnectorService(
+        repo=repo,
+        secret_repo=SecretRepo(srv.services.db),
+        settings_repo=SettingsRepo(srv.services.db),
+        config=srv.services.config,
+    ).encrypt_and_store(instance_id="gh1", payload={"token": "ghp_test"})
+
+    body = {
+        "provider": "connector",
+        "connector_instance_id": "gh1",
+        "allowed_tools": ["search_repos"],
+        "cache_ttl_seconds": 0,
+        "max_calls_per_minute": 5,
+        "enabled": True,
+    }
+    # Unknown and write tools are rejected at bind time from live MCP metadata.
+    for tools in (["missing_tool"], ["create_issue"]):
+        r = await client.put(
+            f"/api/apps/{app_id}/services/gh",
+            headers=alice_auth,
+            json={**body, "allowed_tools": tools},
+        )
+        assert r.status_code == 400, r.text
+        assert r.json()["error"]["code"] == "APP_SOURCE_INVALID"
+
+    r = await client.put(f"/api/apps/{app_id}/services/gh", headers=alice_auth, json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["allowed_tools"] == ["search_repos"]
+
+    r = await client.post(
+        f"/api/apps/{app_id}/services/gh/call",
+        headers=alice_auth,
+        json={"tool": "search_repos", "args": {"q": "octop"}},
+    )
+    assert r.status_code == 200, r.text
+    called = r.json()
+    assert called["value"] == {"items": [{"name": "octop"}]}
+    assert called["cached"] is False
 
 
 async def test_extension_service_invoke_api(

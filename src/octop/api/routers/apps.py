@@ -55,7 +55,7 @@ from octop.infra.apps.service import (
     SourceView,
 )
 from octop.infra.apps.session import app_card_ids
-from octop.infra.apps.sources import GatewayToolRunner
+from octop.infra.apps.sources import ConnectorToolRunner
 from octop.infra.apps.task_types import list_task_types
 from octop.infra.apps.tasks import AppTaskService
 from octop.infra.apps.upload_sessions import UPLOAD_CHUNK_BYTES
@@ -1004,6 +1004,7 @@ def _service(server: OctopServer) -> AppService:
     return build_app_service(
         repos=server.services.repos,
         workspaces=server.app_runtime.agent_registry,
+        external_tool_runner=_tool_runner(server),
     )
 
 
@@ -1276,12 +1277,12 @@ def _task_service(server: OctopServer) -> AppTaskService:
     )
 
 
-def _tool_runner(server: OctopServer) -> GatewayToolRunner:
+def _tool_runner(server: OctopServer) -> ConnectorToolRunner:
     if server.services is None:
         raise OctopError(ErrorCode.INTERNAL_ERROR, "server is not started")
     from octop.infra.connectors.service import ConnectorService  # noqa: PLC0415
 
-    return GatewayToolRunner(
+    return ConnectorToolRunner(
         repo=server.services.repos.connector_repo,
         service=ConnectorService(
             repo=server.services.repos.connector_repo,
@@ -1290,6 +1291,22 @@ def _tool_runner(server: OctopServer) -> GatewayToolRunner:
             config=server.services.config,
         ),
     )
+
+
+def _assert_connector_instance_usable(
+    server: OctopServer, user: User, row: Any, instance_id: str
+) -> None:
+    """App owner / shared / admin may bind a connector instance (same rule as services)."""
+    if server.services is None:
+        return
+    instance = server.services.repos.connector_repo.get(instance_id)
+    if instance is None:
+        return  # the runner raises the unknown-connector error
+    if not (user.is_admin or instance.user_id == row.owner_user_id or instance.shared):
+        raise OctopError(
+            ErrorCode.APP_FORBIDDEN,
+            "only the connector owner can bind it to this app",
+        )
 
 
 def _setup_plan_out(
@@ -1441,14 +1458,8 @@ def _setup_plan_audit(server: OctopServer, plan_id: str) -> list[SetupPlanAuditO
 
 
 def _service_with_runner(server: OctopServer) -> AppService:
-    """AppService wired with the gateway tool runner (external sources)."""
-    if server.services is None or server.app_runtime is None:
-        raise OctopError(ErrorCode.INTERNAL_ERROR, "server is not started")
-    return build_app_service(
-        repos=server.services.repos,
-        workspaces=server.app_runtime.agent_registry,
-        external_tool_runner=_tool_runner(server),
-    )
+    """Compatibility alias: ``_service`` always carries the connector tool runner."""
+    return _service(server)
 
 
 def _require_thread_access(server: OctopServer, agent_id: str, thread_id: str, user: User) -> None:
@@ -2641,6 +2652,13 @@ async def save_app_service(
     server: OctopServer = Depends(get_server),
 ) -> AppServiceOut:
     service, row, _decision = _authorize(server, user, app_id, Action.MANAGE_BINDINGS)
+    if body.connector_instance_id and body.provider != "extension":
+        await service.validate_mcp_service_tools(
+            owner_user_id=row.owner_user_id,
+            connector_instance_id=body.connector_instance_id,
+            allowed_tools=body.allowed_tools,
+            is_admin=user.is_admin,
+        )
     view = service.save_service(
         row,
         name=name,
@@ -5338,7 +5356,8 @@ async def save_app_source(
         # read-only on every call).
         instance_id = str(body.params.get("instance_id") or "")
         tool = str(body.params.get("tool") or "")
-        meta = _tool_runner(server).tool_meta(instance_id, tool)
+        _assert_connector_instance_usable(server, user, row, instance_id)
+        meta = await _tool_runner(server).atool_meta(instance_id, tool)
         if meta is None:
             raise OctopError(
                 ErrorCode.APP_SOURCE_INVALID,
@@ -5413,8 +5432,8 @@ async def run_app_source(
     response_model=SourceToolsResponse,
     summary="List connector tools usable as data sources",
     description=(
-        "Tools of one in-process gateway connector instance (query: instance_id), "
-        "for the binding dialog. Requires edit_structure."
+        "Tools of one connector instance (query: instance_id) — in-process gateway "
+        "or MCP — for the binding dialog. Requires edit_structure."
     ),
 )
 async def list_app_source_tools(
@@ -5423,7 +5442,8 @@ async def list_app_source_tools(
     user: User = Depends(current_user),
     server: OctopServer = Depends(get_server),
 ) -> SourceToolsResponse:
-    _authorize(server, user, app_id, Action.MANAGE_STRUCTURE)
+    _, row, _decision = _authorize(server, user, app_id, Action.MANAGE_STRUCTURE)
+    _assert_connector_instance_usable(server, user, row, instance_id)
     runner = _tool_runner(server)
     return SourceToolsResponse(
         tools=[
@@ -5433,7 +5453,7 @@ async def list_app_source_tools(
                 read_only=bool(meta["read_only"]),
                 input_schema=dict(meta.get("input_schema") or {}),
             )
-            for meta in runner.list_tool_meta(instance_id)
+            for meta in await runner.alist_tool_meta(instance_id)
         ]
     )
 
