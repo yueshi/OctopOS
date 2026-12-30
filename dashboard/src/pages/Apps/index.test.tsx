@@ -1,5 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { appsApi, type AppSummary } from "../../api/modules/apps";
@@ -8,7 +13,6 @@ import {
   type BoardDetail,
   type BoardItem,
 } from "../../api/modules/boards";
-import { pluginsApi, type PluginAppItem } from "../../api/modules/plugins";
 import AppsPage from "./index";
 
 vi.mock("react-i18next", async () => {
@@ -77,10 +81,6 @@ vi.mock("../../api/modules/boards", () => ({
   },
 }));
 
-vi.mock("../../api/modules/plugins", () => ({
-  pluginsApi: { listApps: vi.fn() },
-}));
-
 vi.mock("../../components/MiniAppFrame", () => ({
   default: ({ appId }: { appId: string }) => (
     <div data-testid="mini-app-frame" data-app-id={appId} />
@@ -118,22 +118,6 @@ const app1: AppSummary = {
 
 const app2 = { ...app1, app_id: "app_2", name: "本月业绩看板" };
 
-const pluginWorkbench: PluginAppItem = {
-  key: "app:expert-workbench-app:workbench",
-  permission: "plugin_app:expert-workbench-app:workbench",
-  plugin_id: "expert-workbench-app",
-  app_id: "workbench",
-  name: "专家工作台",
-  labels: { zh: "专家工作台", en: "Expert Workbench" },
-  description: "实时监控专家状态",
-  icon: "monitor",
-  mode: "iframe",
-  entry: "ui/workbench/index.html",
-  entry_url: "/api/plugins/expert-workbench-app/ui/workbench/index.html",
-  asset_base_url: "/api/plugins/expert-workbench-app/ui/",
-  order: 10,
-};
-
 const board: BoardDetail = {
   board_id: "board_1",
   name: "我的看板",
@@ -154,18 +138,26 @@ function savedBoard(items: BoardItem[], version = 2): BoardDetail {
   };
 }
 
+function LocationProbe() {
+  const loc = useLocation();
+  return (
+    <div
+      data-testid="location"
+      data-pathname={loc.pathname}
+      data-search={loc.search}
+    />
+  );
+}
+
 function renderPage(initialEntry = "/miniapps/boards/board_1") {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
+      <LocationProbe />
       <Routes>
         <Route path="/miniapps" element={<AppsPage />} />
         <Route path="/miniapps/all" element={<AppsPage />} />
         <Route path="/miniapps/desktop" element={<AppsPage />} />
         <Route path="/miniapps/boards/:boardId" element={<AppsPage />} />
-        <Route
-          path="/apps/:pluginId/:appId"
-          element={<div data-testid="plugin-app-route" />}
-        />
       </Routes>
     </MemoryRouter>,
   );
@@ -182,7 +174,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   window.open = vi.fn();
   vi.mocked(appsApi.list).mockResolvedValue({ apps: [app1, app2] });
-  vi.mocked(pluginsApi.listApps).mockResolvedValue([]);
   vi.mocked(boardsApi.list).mockResolvedValue([board]);
   vi.mocked(boardsApi.get).mockResolvedValue(board);
   vi.mocked(boardsApi.setLayout).mockImplementation(async (_id, input) =>
@@ -200,22 +191,24 @@ describe("workbench board", () => {
     expect(screen.getByText("我的看板")).toBeInTheDocument();
     expect(screen.getByText("看板")).toBeInTheDocument();
     expect(screen.getByText("桌面")).toBeInTheDocument();
+    // Creating belongs to the catalog; the board gallery has its own
+    // New-board card instead.
     expect(
-      screen.getByRole("button", { name: "新建小程序" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "新建小程序" }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(cards[0]);
 
     expect(await screen.findByText(/看板上还没有小程序/)).toBeInTheDocument();
   });
 
-  it("opens the full MiniApp catalog from the gallery", async () => {
-    renderPage("/miniapps");
-
-    await screen.findByTestId("board-gallery");
-    fireEvent.click(screen.getByText("所有小程序"));
+  it("renders the full MiniApp catalog on its own route", async () => {
+    renderPage("/miniapps/all");
 
     expect(await screen.findByTestId("all-apps-gallery")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "新建小程序" }),
+    ).toBeInTheDocument();
     expect(screen.getByText("客户跟进台账")).toBeInTheDocument();
     expect(screen.getByText("本月业绩看板")).toBeInTheDocument();
     expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2);
@@ -269,18 +262,16 @@ describe("workbench board", () => {
   it("loads the selected board and lists every MiniApp", async () => {
     renderPage();
     expect(
-      await screen.findByRole("heading", { name: "小程序" }),
+      await screen.findByRole("heading", { name: "工作台" }),
     ).toBeInTheDocument();
     await screen.findByText(/看板上还没有小程序/);
     expect(boardsApi.get).toHaveBeenCalledWith("board_1");
-    // The global view switcher stays available on a board; board actions live
-    // in the second toolbar row.
-    expect(screen.getByText("看板")).toBeInTheDocument();
-    expect(screen.getByText("所有小程序")).toBeInTheDocument();
-    expect(screen.getByText("桌面")).toBeInTheDocument();
+    // Board actions live in the second toolbar row; the catalog has its own
+    // nav entry now, so no in-page view switcher is needed here.
+    expect(screen.queryByText("所有小程序")).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "新建小程序" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "新建小程序" }),
+    ).not.toBeInTheDocument();
 
     // The catalog stays closed until the top button opens it.
     expect(screen.queryByText("客户跟进台账")).not.toBeInTheDocument();
@@ -642,88 +633,42 @@ describe("workbench board", () => {
   });
 });
 
-describe("unified app catalog", () => {
-  beforeEach(() => {
-    vi.mocked(pluginsApi.listApps).mockResolvedValue([pluginWorkbench]);
-  });
-
-  it("lists MiniApps and plugin apps together on /miniapps/all", async () => {
+describe("app catalog", () => {
+  it("lists every MiniApp on /miniapps/all", async () => {
     renderPage("/miniapps/all");
     expect(await screen.findByTestId("all-apps-gallery")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2),
     );
-    expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
-    expect(screen.getByText("专家工作台")).toBeInTheDocument();
-    expect(screen.getByTestId("miniapp-section")).toBeInTheDocument();
-    expect(screen.getByTestId("plugin-app-section")).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "我的小程序" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "插件应用" }),
-    ).toBeInTheDocument();
-  });
-
-  it("filters by source tabs", async () => {
-    renderPage("/miniapps/all");
-    expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "我的小程序" }),
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("app-source-plugin_apps"));
-    expect(screen.getByTestId("plugin-app-card")).toBeInTheDocument();
-    expect(screen.queryByTestId("all-apps-card")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("miniapp-section")).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "插件应用" })).toBeNull();
-
-    fireEvent.click(screen.getByTestId("app-source-miniapps"));
-    expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2);
+    // The catalog is MiniApp-only: plugin panels live in their own nav group.
     expect(screen.queryByTestId("plugin-app-card")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("plugin-app-section")).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "我的小程序" })).toBeNull();
-
-    fireEvent.click(screen.getByTestId("app-source-all"));
-    expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2);
-    expect(screen.getByTestId("plugin-app-card")).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "我的小程序" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "插件应用" }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   });
 
-  it("searches across both sources and shows an empty state", async () => {
+  it("reads the catalog search from the URL", async () => {
+    renderPage("/miniapps/all?q=%E5%AE%A2%E6%88%B7%E8%B7%9F%E8%BF%9B");
+    expect(await screen.findByTestId("all-apps-gallery")).toBeInTheDocument();
+
+    expect(screen.getByTestId("app-catalog-search")).toHaveValue("客户跟进");
+    expect(screen.getAllByTestId("all-apps-card")).toHaveLength(1);
+  });
+
+  it("searches MiniApps and shows an empty state", async () => {
     renderPage("/miniapps/all");
-    expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByTestId("all-apps-card")).toHaveLength(2),
+    );
 
     const search = screen.getByTestId("app-catalog-search");
-    fireEvent.change(search, { target: { value: "专家工作台" } });
-    expect(screen.getByTestId("plugin-app-card")).toBeInTheDocument();
-    expect(screen.queryByTestId("all-apps-card")).not.toBeInTheDocument();
-
     fireEvent.change(search, { target: { value: "客户跟进" } });
     expect(screen.getAllByTestId("all-apps-card")).toHaveLength(1);
-    expect(screen.queryByTestId("plugin-app-card")).not.toBeInTheDocument();
+    const searchParam = new URLSearchParams(
+      screen.getByTestId("location").dataset.search,
+    ).get("q");
+    expect(searchParam).toBe("客户跟进");
 
     fireEvent.change(search, { target: { value: "不存在的应用" } });
     expect(screen.getByTestId("apps-catalog-empty")).toBeInTheDocument();
     expect(screen.getByText("没有匹配的应用")).toBeInTheDocument();
-  });
-
-  it("opens a plugin app from its card", async () => {
-    renderPage("/miniapps/all");
-    fireEvent.click(await screen.findByTestId("plugin-app-card"));
-    expect(await screen.findByTestId("plugin-app-route")).toBeInTheDocument();
-  });
-
-  it("keeps the gallery when only plugin apps exist", async () => {
-    vi.mocked(appsApi.list).mockResolvedValue({ apps: [] });
-    renderPage("/miniapps/all");
-    expect(await screen.findByTestId("all-apps-gallery")).toBeInTheDocument();
-    expect(await screen.findByTestId("plugin-app-card")).toBeInTheDocument();
-    expect(screen.queryByText(/还没有小程序/)).not.toBeInTheDocument();
   });
 });

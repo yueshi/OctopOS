@@ -197,10 +197,11 @@ describe("board presentation path", () => {
 });
 
 describe("miniapp selected keys", () => {
-  it("highlights the apps nav item for /miniapps routes", () => {
-    expect(resolveSelectedKey("/miniapps")).toBe("apps");
+  it("highlights workspace for boards/desktop and apps for the catalog", () => {
+    expect(resolveSelectedKey("/miniapps")).toBe("workspace");
+    expect(resolveSelectedKey("/miniapps/desktop")).toBe("workspace");
+    expect(resolveSelectedKey("/miniapps/boards/board_1")).toBe("workspace");
     expect(resolveSelectedKey("/miniapps/all")).toBe("apps");
-    expect(resolveSelectedKey("/miniapps/boards/board_1")).toBe("apps");
     expect(resolveSelectedKey("/miniapps/app_1")).toBe("apps");
   });
 

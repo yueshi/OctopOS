@@ -378,7 +378,18 @@
     "APP_ROW_IN_USE": "该记录仍被 {{table}}.{{column}} 引用，请先解除引用。",
     "APP_CONFLICT": "该记录已被修改，请刷新后重试。"
   },
+  "pluginPanel": {
+    "errorTitle": "无法打开插件面板",
+    "sessionFailed": "无法启动应用会话",
+    "loadFailed": "加载插件面板失败",
+    "renderFailed": "插件面板渲染出错",
+    "notFoundTitle": "面板不存在，或你没有访问权限",
+    "notFoundHint": "可联系管理员授权后重试。",
+    "retry": "重试",
+    "backToCatalog": "返回应用目录"
+  },
   "nav": {
+    "workspace": "工作台",
     "miniapps": "小程序",
     "tokens": "终端接入",
     "chat": "对话",
@@ -465,7 +476,7 @@
     "dragToReorder": "拖动排序",
     "chatHistory": "会话列表",
     "passkeys": "通行密钥",
-    "apps": "工作台",
+    "apps": "插件面板",
     "adminSetupPlans": "小程序方案",
     "externalEvents": "外部事件"
   },
@@ -9903,7 +9914,9 @@
   },
   "apps": {
     "title": "小程序",
-    "subtitle": "由专家在对话中搭建的小程序：清单、追踪表和轻量看板，数据保存在专家工作区，可分享给同事一起用",
+    "subtitle": "由专家在对话里搭建的小程序：清单、追踪表和轻量看板，数据保存在专家工作区，可分享给同事一起用",
+    "workspaceTitle": "工作台",
+    "workspaceSubtitle": "我的小程序空间：看板与桌面",
     "system": {
       "usage": {
         "title": "用量与预算",
@@ -10277,16 +10290,8 @@
     },
     "all": {
       "title": "添加已有小程序",
-      "sourceLabel": "来源",
-      "sourceAll": "全部",
-      "sourceMiniapps": "小程序",
-      "sourcePluginApps": "插件应用",
-      "sectionMiniapps": "我的小程序",
-      "sectionPluginApps": "插件应用",
       "searchPlaceholder": "搜索应用",
-      "searchEmpty": "没有匹配的应用",
-      "pluginEmpty": "还没有可用的插件应用。",
-      "pluginNoDescription": "暂无描述"
+      "searchEmpty": "没有匹配的应用"
     },
     "empty": "还没有小程序。在对话里让专家帮你做一个吧。",
     "emptyHint": "例如：“做一个读书清单，包含书名、作者和状态”",

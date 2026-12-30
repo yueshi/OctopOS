@@ -97,10 +97,18 @@ describe("sidebarNav", () => {
 
     expect(items.map(({ key, path }) => [key, path])).toEqual([
       ["chat", "/chat"],
+      ["workspace", "/miniapps"],
       ["apps", "/miniapps/all"],
       ["personalization", "/personalization/memory"],
       ["external-events", "/external-events"],
     ]);
+  });
+
+  it("opens the workspace on the boards page", () => {
+    const workspace = buildNavSections(adminUser, { mobileEnabled: true })
+      .flatMap((section) => section.items)
+      .find((item) => item.key === "workspace");
+    expect(workspace?.path).toBe("/miniapps");
   });
 
   it("renders plugin apps under the apps section with localized labels", () => {

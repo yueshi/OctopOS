@@ -44,6 +44,13 @@ const BUILTIN_ID_BY_LABEL: Record<string, string> = {
 
 const NAV_KEY_SET = new Set<string>(SIDEBAR_NAV_KEYS);
 
+/**
+ * Built-in keys added after layouts were saved: place them at their default
+ * spot instead of sending them to hidden (other missing catalog keys stay
+ * hidden).
+ */
+const DEFAULT_PLACED_NEW_KEYS = new Set<string>(["workspace"]);
+
 export function catalogItems(sections: NavSection[]): Map<string, NavItem> {
   const items = new Map<string, NavItem>();
   for (const section of sections) {
@@ -124,7 +131,7 @@ export function editorFromCatalog(
   }
   for (const key of defaultKeyOrder(base)) {
     if (seen.has(key)) continue;
-    if (isPluginAppNavKey(key)) {
+    if (isPluginAppNavKey(key) || DEFAULT_PLACED_NEW_KEYS.has(key)) {
       const targetGroup = defaultGroupByKey.get(key) ?? null;
       if (targetGroup) {
         if (!groupIds.has(targetGroup)) {

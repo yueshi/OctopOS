@@ -190,6 +190,7 @@ export interface NavSection {
 /** Every nav item key the sidebar can show. Keep in sync with `SIDEBAR_NAV_KEYS` in `octop.infra.users.preferences`. */
 export const SIDEBAR_NAV_KEYS = [
   "chat",
+  "workspace",
   "apps",
   "experts",
   "tasks",
@@ -296,6 +297,12 @@ export function buildNavSections(
       path: "/chat",
       icon: <MessageSquareText size={iconSize} strokeWidth={iconStroke} />,
       labelKey: "nav.chat",
+    },
+    {
+      key: "workspace",
+      path: "/miniapps",
+      icon: <LayoutGrid size={iconSize} strokeWidth={iconStroke} />,
+      labelKey: "nav.workspace",
     },
     {
       key: "apps",

@@ -36,6 +36,7 @@ describe("sidebarNavLayout", () => {
     const editor = editorFromCatalog(sections, null);
     expect(editor.ungrouped).toEqual([
       "chat",
+      "workspace",
       "apps",
       "experts",
       "tasks",
@@ -69,7 +70,10 @@ describe("sidebarNavLayout", () => {
       "settings",
       "control",
     ]);
-    expect(applied[0]?.items.map((item) => item.key)).toEqual(["chat"]);
+    expect(applied[0]?.items.map((item) => item.key)).toEqual([
+      "chat",
+      "workspace",
+    ]);
     expect(applied[1]?.title).toBe("配置");
     expect(applied[1]?.items.map((item) => item.key)).toEqual([
       "personalization",
@@ -82,7 +86,7 @@ describe("sidebarNavLayout", () => {
       groups: [{ id: "settings" }],
       items: [{ key: "chat" }],
     });
-    expect(editor.ungrouped).toEqual(["chat"]);
+    expect(editor.ungrouped).toEqual(["chat", "workspace"]);
     expect(editor.hidden).toContain("experts");
     expect(editor.hidden).toContain("personalization");
     expect(
@@ -93,6 +97,21 @@ describe("sidebarNavLayout", () => {
         .flatMap((section) => section.items.map((item) => item.key))
         .includes("experts"),
     ).toBe(false);
+  });
+
+  it("places the new workspace key at its default spot for saved layouts", () => {
+    const editor = editorFromCatalog(catalog(), {
+      groups: [{ id: "settings" }],
+      items: [{ key: "chat" }],
+    });
+    expect(editor.ungrouped).toContain("workspace");
+    expect(editor.hidden).not.toContain("workspace");
+    const shown = sectionsFromLayout(catalog(), {
+      groups: [{ id: "settings" }],
+      items: [{ key: "chat" }],
+    })
+      .flatMap((section) => section.items.map((item) => item.key));
+    expect(shown).toContain("workspace");
   });
 
   it("moves a deleted group's items to the front of the ungrouped list", () => {

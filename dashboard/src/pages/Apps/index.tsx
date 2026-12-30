@@ -15,7 +15,6 @@ import {
   Input,
   Modal,
   Popover,
-  Segmented,
   Select,
   Space,
   Spin,
@@ -36,6 +35,7 @@ import {
   LayoutGrid,
   Maximize2,
   MessageSquareText,
+  Monitor,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -46,7 +46,12 @@ import {
 } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import {
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 import { message } from "../../utils/antdMessage";
 import { fullscreenContainer } from "../../utils/overlayContainer";
 
@@ -57,8 +62,6 @@ import {
   type RestorePreflight,
 } from "../../api/modules/apps";
 import { getAppsScope } from "../../api";
-import { pluginsApi, type PluginAppItem } from "../../api/modules/plugins";
-import { PLUGINS_CHANGED_EVENT } from "../Admin/Plugins/pluginsEvents";
 import {
   boardsApi,
   type BoardDetail,
@@ -96,7 +99,7 @@ import { useAgent } from "../../context/AgentContext";
 import styles from "./index.module.less";
 
 const { Text } = Typography;
-type AppsView = "board" | "all" | "desktop";
+type AppsView = "board" | "desktop";
 
 type BoardDialog = { mode: "create" } | { mode: "rename"; board: BoardSummary };
 
@@ -191,13 +194,13 @@ export default function AppsPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { boardId: routeBoardId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const timeZone = useServerTimezone();
   const isMobile = useIsMobile();
   const { agents } = useAgent();
   const portalReadOnly = Boolean(getAppsScope());
 
   const [apps, setApps] = useState<AppSummary[]>([]);
-  const [pluginApps, setPluginApps] = useState<PluginAppItem[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [boardsLoading, setBoardsLoading] = useState(!portalReadOnly);
@@ -215,15 +218,9 @@ export default function AppsPage() {
   >({});
   const allAppsVisible = location.pathname === "/miniapps/all";
   const desktopVisible = location.pathname === "/miniapps/desktop";
-  const viewValue: AppsView = allAppsVisible
-    ? "all"
-    : desktopVisible
-    ? "desktop"
-    : "board";
   const changeView = useCallback(
     (next: AppsView) => {
-      if (next === "all") navigate("/miniapps/all");
-      else if (next === "desktop") navigate("/miniapps/desktop");
+      if (next === "desktop") navigate("/miniapps/desktop");
       else navigate("/miniapps");
     },
     [navigate],
@@ -518,41 +515,6 @@ export default function AppsPage() {
 
   const openApp = useCallback(
     (appId: string) => navigate(`/miniapps/${appId}`),
-    [navigate],
-  );
-
-  useEffect(() => {
-    if (portalReadOnly) {
-      setPluginApps([]);
-      return;
-    }
-    let cancelled = false;
-    const loadPluginApps = () => {
-      void pluginsApi
-        .listApps()
-        .then((items) => {
-          if (!cancelled) setPluginApps(items);
-        })
-        .catch(() => {
-          /* plugin apps are optional */
-        });
-    };
-    loadPluginApps();
-    window.addEventListener(PLUGINS_CHANGED_EVENT, loadPluginApps);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(PLUGINS_CHANGED_EVENT, loadPluginApps);
-    };
-  }, [portalReadOnly]);
-
-  const openPluginApp = useCallback(
-    (app: PluginAppItem) => {
-      navigate(
-        `/apps/${encodeURIComponent(app.plugin_id)}/${encodeURIComponent(
-          app.app_id,
-        )}`,
-      );
-    },
     [navigate],
   );
 
@@ -997,36 +959,59 @@ export default function AppsPage() {
     </div>
   );
 
+  const catalogQuery = searchParams.get("q") ?? "";
+  const updateCatalogQuery = useCallback(
+    (query: string) => {
+      const params = new URLSearchParams(searchParams);
+      if (query.trim()) params.set("q", query);
+      else params.delete("q");
+      setSearchParams(params, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+  const pageTitle = allAppsVisible
+    ? t("apps.title", "MiniApps")
+    : t("apps.workspaceTitle", "Workspace");
+  const pageSubtitle = allAppsVisible
+    ? t(
+        "apps.subtitle",
+        "MiniApps your experts build from chat — lists, trackers and dashboards backed by their own data, shareable with teammates",
+      )
+    : t(
+        "apps.workspaceSubtitle",
+        "My MiniApp space — boards and desktop",
+      );
+  const workspacePathTabs =
+    !allAppsVisible && !boardDetailVisible
+      ? {
+          value: desktopVisible ? "desktop" : "board",
+          onChange: (value: string | number) =>
+            changeView(value as AppsView),
+          options: [
+            {
+              value: "board",
+              label: t("apps.viewMode.board", "Board"),
+              icon: <LayoutGrid size={14} />,
+            },
+            {
+              value: "desktop",
+              label: t("apps.viewMode.desktop", "Desktop"),
+              icon: <Monitor size={14} />,
+            },
+          ],
+        }
+      : undefined;
+
   return (
     <PageShell
       flush
       fill
-      title={t("apps.title", "MiniApps")}
-      subtitle={t(
-        "apps.subtitle",
-        "MiniApps your experts build from chat — lists, trackers and dashboards backed by their own data, shareable with teammates",
-      )}
+      title={pageTitle}
+      subtitle={pageSubtitle}
+      pathTabs={workspacePathTabs}
       actions={
-        portalReadOnly ? undefined : (
+        portalReadOnly || !allAppsVisible ? undefined : (
           <Space wrap size={12} align="center">
-            <Segmented
-              value={viewValue}
-              onChange={(value) => changeView(value as AppsView)}
-              options={[
-                {
-                  label: t("apps.viewMode.board", "Board"),
-                  value: "board",
-                },
-                {
-                  label: t("apps.viewMode.all", "All MiniApps"),
-                  value: "all",
-                },
-                {
-                  label: t("apps.viewMode.desktop", "Desktop"),
-                  value: "desktop",
-                },
-              ]}
-            />
             <Button type="primary" onClick={() => setCreateOpen(true)}>
               {t("apps.create.button", "New MiniApp")}
             </Button>
@@ -1126,7 +1111,7 @@ export default function AppsPage() {
           <Spin />
         </div>
       ) : allAppsVisible ? (
-        apps.length === 0 && pluginApps.length === 0 ? (
+        apps.length === 0 ? (
           <div className={styles.boardState}>
             <Empty
               image={<AppWindow size={48} strokeWidth={1.2} opacity={0.45} />}
@@ -1142,10 +1127,10 @@ export default function AppsPage() {
         ) : (
           <AllAppsGallery
             apps={apps}
-            pluginApps={pluginApps}
             timeZone={timeZone}
+            query={catalogQuery}
+            onQueryChange={updateCatalogQuery}
             onOpen={openApp}
-            onOpenPluginApp={openPluginApp}
           />
         )
       ) : desktopVisible ? (

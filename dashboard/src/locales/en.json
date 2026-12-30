@@ -378,7 +378,18 @@
     "APP_ROW_IN_USE": "This row is referenced by {{table}}.{{column}}; remove those references first.",
     "APP_CONFLICT": "The row changed since you loaded it; refresh and retry."
   },
+  "pluginPanel": {
+    "errorTitle": "Couldn't open this plugin panel",
+    "sessionFailed": "Could not start the app session",
+    "loadFailed": "Could not load the plugin panel",
+    "renderFailed": "The plugin panel failed to render",
+    "notFoundTitle": "This panel doesn't exist, or you don't have access",
+    "notFoundHint": "Ask an administrator for access, then retry.",
+    "retry": "Retry",
+    "backToCatalog": "Back to app catalog"
+  },
   "nav": {
+    "workspace": "Workspace",
     "miniapps": "MiniApps",
     "tokens": "Terminal access",
     "chat": "Conversation",
@@ -465,7 +476,7 @@
     "dragToReorder": "Drag to reorder",
     "chatHistory": "Session list",
     "passkeys": "Passkeys",
-    "apps": "Workbench",
+    "apps": "Plugin panels",
     "adminSetupPlans": "MiniApp plans",
     "externalEvents": "External events"
   },
@@ -9904,6 +9915,8 @@
   "apps": {
     "title": "MiniApps",
     "subtitle": "MiniApps your experts build from chat — lists, trackers and dashboards backed by their own data, shareable with teammates",
+    "workspaceTitle": "Workspace",
+    "workspaceSubtitle": "My MiniApp space — boards and desktop",
     "system": {
       "usage": {
         "title": "Usage & budget",
@@ -10277,16 +10290,8 @@
     },
     "all": {
       "title": "Add existing MiniApps",
-      "sourceLabel": "Source",
-      "sourceAll": "All",
-      "sourceMiniapps": "MiniApps",
-      "sourcePluginApps": "Plugin apps",
-      "sectionMiniapps": "My MiniApps",
-      "sectionPluginApps": "Plugin apps",
       "searchPlaceholder": "Search apps",
-      "searchEmpty": "No matching apps",
-      "pluginEmpty": "No plugin apps available.",
-      "pluginNoDescription": "No description"
+      "searchEmpty": "No matching apps"
     },
     "empty": "No MiniApps yet. Ask an expert in chat to build one.",
     "emptyHint": "Try: \"Create a reading tracker with title, author and status\"",

@@ -82,7 +82,9 @@ export interface RouteConfig {
 
 export const pathToKey: Record<string, string> = {
   "/chat": "chat",
-  "/miniapps": "apps",
+  "/miniapps": "workspace",
+  "/miniapps/all": "apps",
+  "/miniapps/desktop": "workspace",
   // Common
   "/experts": "experts",
   "/tasks": "tasks",
@@ -193,6 +195,11 @@ export function resolveSelectedKey(pathname: string): string {
     }
   }
   if (pathname.startsWith("/chat/")) return "chat";
+  if (
+    pathname.startsWith("/miniapps/desktop") ||
+    pathname.startsWith("/miniapps/boards/")
+  )
+    return "workspace";
   if (pathname.startsWith("/miniapps/")) return "apps";
   if (pathname.startsWith("/teams/")) return "experts";
   if (pathname.endsWith("/board") && pathname.startsWith("/agents/"))
